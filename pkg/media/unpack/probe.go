@@ -111,6 +111,12 @@ type ValidateOptions struct {
 	// container header; anything it cannot settle in the small window falls
 	// back to the permissive heuristic exactly as an ffprobe error would.
 	QuickHeader bool
+	// FailInconclusive rejects a probe that found neither a video track nor
+	// a container duration, instead of letting it pass as inconclusive. For
+	// a download-client ingest: the client is about to be told the file is
+	// complete and will read it at once, and a file ffprobe cannot make out
+	// is one it cannot either.
+	FailInconclusive bool
 }
 
 // ValidateMediaStreamHasVideoWithFFprobeCtx inspects the stream with ffprobe (if configured/available),
@@ -158,6 +164,9 @@ func ValidateMediaStreamWithOptions(ctx context.Context, stream ReadSeekCloser, 
 			// open — the same rule article checks follow.
 			conclusive := res.DurationSeconds > 0
 			if !conclusive && !res.HasVideo {
+				if opts.FailInconclusive {
+					return res, fmt.Errorf("FFprobe found no video track and no container duration (file=%s): the file could not be read as media", fileName)
+				}
 				logger.Warn("FFprobe reported no video track and no container duration; treating the probe as inconclusive rather than rejecting the release",
 					"file", fileName, "audio_codec", res.AudioCodec, "audio_streams", res.AudioStreams)
 				return res, nil
