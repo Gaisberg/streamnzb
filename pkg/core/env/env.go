@@ -36,6 +36,7 @@ const (
 	NFSPortEnv                         = "NFS_PORT"
 	SabnzbdEnabledEnv                  = "SABNZBD_ENABLED"
 	SabnzbdCompleteDirEnv              = "SABNZBD_COMPLETE_DIR"
+	SabnzbdCategoriesEnv               = "SABNZBD_CATEGORIES"
 	TZVar                              = "TZ"
 	ProviderPrefix                     = "PROVIDER_"
 	IndexerPrefix                      = "INDEXER_"
@@ -82,6 +83,7 @@ const (
 	KeyNFSPort                    = "nfs_port"
 	KeySabnzbdEnabled             = "sabnzbd_enabled"
 	KeySabnzbdCompleteDir         = "sabnzbd_complete_dir"
+	KeySabnzbdCategories          = "sabnzbd_categories"
 	KeyProviders                  = "providers"
 	KeyIndexers                   = "indexers"
 	KeyAvailNZBURL                = "availnzb_url"
@@ -348,6 +350,7 @@ var booleanEnvNames = []string{
 	JellyfinResolveOnOpenEnv,
 	NFSEnabledEnv,
 	SabnzbdEnabledEnv,
+	SabnzbdCategoriesEnv,
 	AdminForcePasswordResetEnv,
 	EasynewsAdvancedSearchEnv,
 	StreamNZBEasynewsAdvancedSearchEnv,
@@ -443,6 +446,7 @@ type ConfigOverrides struct {
 	NFSPort                    int
 	SabnzbdEnabled             bool
 	SabnzbdCompleteDir         string
+	SabnzbdCategories          string
 	AdminUsername              string
 	AdminMustChangePwd         bool
 	TrustedProxyAuthHeader     string
@@ -555,6 +559,7 @@ func ReadConfigOverrides() (ConfigOverrides, []string) {
 		r.keys = append(r.keys, KeySabnzbdEnabled)
 	}
 	r.str(&o.SabnzbdCompleteDir, KeySabnzbdCompleteDir, SabnzbdCompleteDirEnv)
+	r.str(&o.SabnzbdCategories, KeySabnzbdCategories, SabnzbdCategoriesEnv)
 	r.str(&o.AdminUsername, KeyAdminUsername, AdminUsernameEnv)
 	r.str(&o.DatabaseDriver, KeyDatabaseDriver, StreamNZBDatabaseDriverEnv, DatabaseDriverEnv)
 	r.str(&o.DatabaseURL, KeyDatabaseURL, StreamNZBDatabaseURLEnv, DatabaseURLEnv)

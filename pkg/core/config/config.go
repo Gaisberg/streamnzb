@@ -883,6 +883,12 @@ type Config struct {
 	// completed path it is given is this directory plus the export path.
 	// Empty means DefaultSabnzbdCompleteDir.
 	SabnzbdCompleteDir string `json:"sabnzbd_complete_dir,omitempty"`
+	// SabnzbdCategories lists extra category names get_config advertises,
+	// comma-separated. An *arr refuses to save a download client whose
+	// category the client does not list, so a name beyond the usual ones
+	// (tv, movies, anime, sonarr, radarr) has to be declared here, or have
+	// been seen on an earlier job. Env only (SABNZBD_CATEGORIES).
+	SabnzbdCategories string `json:"sabnzbd_categories,omitempty"`
 
 	AvailNZBURL    string `json:"-"`
 	AvailNZBAPIKey string `json:"-"`
@@ -1887,6 +1893,7 @@ var envFieldCopiers = map[string]func(dst, src *Config){
 	env.KeyNFSPort:                    func(d, s *Config) { d.NFSPort = s.NFSPort },
 	env.KeySabnzbdEnabled:             func(d, s *Config) { d.SabnzbdEnabled = s.SabnzbdEnabled },
 	env.KeySabnzbdCompleteDir:         func(d, s *Config) { d.SabnzbdCompleteDir = s.SabnzbdCompleteDir },
+	env.KeySabnzbdCategories:          func(d, s *Config) { d.SabnzbdCategories = s.SabnzbdCategories },
 	env.KeyAdminUsername:              func(d, s *Config) { d.AdminUsername = s.AdminUsername },
 	env.KeyAdminMustChangePwd:         func(d, s *Config) { d.AdminMustChangePassword = s.AdminMustChangePassword },
 	env.KeyTrustedProxyAuthHeader:     func(d, s *Config) { d.TrustedProxyAuthHeader = s.TrustedProxyAuthHeader },
@@ -1979,6 +1986,7 @@ func envOverridesAsConfig(o env.ConfigOverrides) *Config {
 		NFSPort:                    o.NFSPort,
 		SabnzbdEnabled:             o.SabnzbdEnabled,
 		SabnzbdCompleteDir:         o.SabnzbdCompleteDir,
+		SabnzbdCategories:          o.SabnzbdCategories,
 		AdminUsername:              o.AdminUsername,
 		AdminMustChangePassword:    o.AdminMustChangePwd,
 		TrustedProxyAuthHeader:     o.TrustedProxyAuthHeader,

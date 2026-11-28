@@ -105,6 +105,7 @@ The endpoint is always served; see [Jellyfin endpoint](jellyfin.md).
 | `NFS_PORT` | TCP port for the export (default 2049; Linux and macOS clients name it in the mount options, Windows asks port 111, which is answered alongside when it can be bound) |
 | `SABNZBD_ENABLED` | Serve a SABnzbd-compatible download-client API for Radarr and Sonarr (default off) — see [Download client API](sabnzbd.md) |
 | `SABNZBD_COMPLETE_DIR` | Where the *arr host has the NFS export mounted; completed downloads are reported under it (default `/mnt/streamnzb`) |
+| `SABNZBD_CATEGORIES` | Extra download-client category names to advertise, comma-separated, beyond `tv`, `movies`, `anime`, `sonarr`, `radarr` and any a job has used |
 
 ### Outbound User-Agent headers
 

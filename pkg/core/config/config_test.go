@@ -872,7 +872,7 @@ func TestEnvFieldCopiersCoverEveryKey(t *testing.T) {
 		env.KeyProxyAuthPass, env.KeyNewznabEnabled, env.KeyNewznabAPIKey,
 		env.KeyJellyfinMaxPlaybackSources, env.KeyJellyfinResolveOnOpen,
 		env.KeyNFSEnabled, env.KeyNFSHost, env.KeyNFSPort,
-		env.KeySabnzbdEnabled, env.KeySabnzbdCompleteDir,
+		env.KeySabnzbdEnabled, env.KeySabnzbdCompleteDir, env.KeySabnzbdCategories,
 		env.KeyProviders, env.KeyIndexers, env.KeyAvailNZBURL,
 		env.KeyAvailNZBAPIKey, env.KeyTMDBAPIKey, env.KeyTVDBAPIKey, env.KeySimklClientID,
 		env.KeyMDBListClientID,
