@@ -533,6 +533,11 @@ type byteBufferUnpackableFile struct {
 	data []byte
 }
 
+// Reconstructed reports that this volume's bytes came from PAR2 recovery
+// data, not from the post: there are no articles behind it to ask for. The
+// article census skips such a volume instead of refusing the release.
+func (b *byteBufferUnpackableFile) Reconstructed() bool { return true }
+
 type par2NopReadSeekCloser struct {
 	*bytes.Reader
 }

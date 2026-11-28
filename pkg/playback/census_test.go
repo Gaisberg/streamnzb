@@ -359,3 +359,33 @@ func TestVerifyAllArticlesReportsProgress(t *testing.T) {
 		t.Fatalf("final report must say every article was asked: %v", reports[len(reports)-1])
 	}
 }
+
+type rebuiltVol struct{ censusVol }
+
+func (r *rebuiltVol) Reconstructed() bool { return true }
+
+func TestVerifyAllArticlesCensusesSplitSevenZip(t *testing.T) {
+	v1 := &censusVol{name: "a.7z.001", segments: 500, fetchW: 48}
+	v2 := &censusVol{name: "a.7z.002", segments: 500, fetchW: 48, missing: map[int]bool{250: true}}
+	bp := &unpack.SevenZipBlueprint{MainFileName: "movie.mkv", Files: []unpack.UnpackableFile{v1, v2}}
+	if err := VerifyAllArticles(context.Background(), bp, nil); !errors.Is(err, ErrFirstSegmentUnavailable) {
+		t.Fatalf("a hole in a 7z volume must reject as a bad release, got %v", err)
+	}
+	clean := &unpack.SevenZipBlueprint{MainFileName: "movie.mkv", Files: []unpack.UnpackableFile{
+		&censusVol{name: "b.7z.001", segments: 300, fetchW: 48}, &censusVol{name: "b.7z.002", segments: 300, fetchW: 48}}}
+	if err := VerifyAllArticles(context.Background(), clean, nil); err != nil {
+		t.Fatalf("clean 7z: %v", err)
+	}
+}
+
+func TestVerifyAllArticlesSkipsReconstructedVolumes(t *testing.T) {
+	rebuilt := &rebuiltVol{censusVol{name: "v.part01.rar", segments: 100, missing: map[int]bool{0: true, 1: true}}}
+	rest := &censusVol{name: "v.part02.rar", segments: 100, fetchW: 48}
+	bp := &unpack.ArchiveBlueprint{MainFileName: "movie.mkv", Parts: []unpack.VirtualPartDef{{VolFile: rebuilt}, {VolFile: rest}}}
+	if err := VerifyAllArticles(context.Background(), bp, nil); err != nil {
+		t.Fatalf("a PAR2-rebuilt first volume must not fail the census: %v", err)
+	}
+	if rebuilt.statCount() != 0 || rest.statCount() != 100 {
+		t.Fatalf("rebuilt volume asked %d times, rest %d", rebuilt.statCount(), rest.statCount())
+	}
+}
