@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,11 +118,30 @@ func (s *Server) IngestLibraryRelease(ctx context.Context, stream *auth.Stream, 
 
 	parsed := parser.ParseReleaseTitle(name)
 	contentType, season, episode := ingestContentType(req.ContentType, parsed)
+	airDate := releaseAirDate(name)
+	if airDate != "" && !strings.EqualFold(strings.TrimSpace(req.ContentType), "movie") {
+		// A daily show is released under its air date, not a season and
+		// episode; the parser sees no numbering and would call it a film.
+		contentType = "series"
+	}
 	title, year := name, 0
 	if parsed != nil && parsed.Result != nil && strings.TrimSpace(parsed.Title) != "" {
 		title, year = strings.TrimSpace(parsed.Title), parsed.Year
 	}
+	if airDate != "" && parsed != nil {
+		// The parser leaves the date's year on the title as the release
+		// year; a daily show's title has none.
+		title = strings.TrimSpace(strings.TrimSuffix(title, strconv.Itoa(year)))
+		year = 0
+	}
 	imdbID, tmdbID, tvdbID := s.resolveReleaseIdentity(title, year, contentType == "movie")
+	if airDate != "" && season == 0 && episode == 0 {
+		// TVDB knows which episode aired that day; the row then matches the
+		// episode Stremio asks for, and the *arr's import agrees with it.
+		if se, ep, ok := s.episodeByAirDate(tvdbID, airDate); ok {
+			season, episode = se, ep
+		}
+	}
 	contentID := libraryContentID(imdbID, tmdbID, tvdbID, "")
 	if contentID == "" {
 		// No provider could place it; keyed by title so the row still has
@@ -191,7 +211,7 @@ func (s *Server) IngestLibraryRelease(ctx context.Context, stream *auth.Stream, 
 		}
 		lead := set[0]
 		setSeason, setEpisode := episodeMetaForSet(contentType, season, episode, lead, len(sets) > 1)
-		meta := &session.AvailReportMeta{ImdbID: imdbID, TmdbID: tmdbID, TvdbID: tvdbID, Season: setSeason, Episode: setEpisode, File: lead.Filename}
+		meta := &session.AvailReportMeta{ImdbID: imdbID, TmdbID: tmdbID, TvdbID: tvdbID, Season: setSeason, Episode: setEpisode, AirDate: airDate, File: lead.Filename}
 		if contentType == "series" && setSeason == 0 && setEpisode == 0 {
 			meta.Seasonless = true
 		}
@@ -580,6 +600,44 @@ func (s *Server) ingestedLibraryItem(contentType, contentID string, season, epis
 		}
 	}
 	return nil, fmt.Errorf("validated release was not stored (library auto-save may be off and the save failed)")
+}
+
+// airDateRe matches a release named by its air date: Show.2026.11.26.Guest,
+// with dots, dashes, underscores or spaces between the parts.
+var airDateRe = regexp.MustCompile(`(?:^|[. _-])((?:19|20)\d{2})[. _-](0[1-9]|1[0-2])[. _-](0[1-9]|[12]\d|3[01])(?:[. _-]|$)`)
+
+// releaseAirDate is the air date a release is named by, YYYY-MM-DD, or ""
+// when it carries none.
+func releaseAirDate(name string) string {
+	m := airDateRe.FindStringSubmatch(name)
+	if m == nil {
+		return ""
+	}
+	return m[1] + "-" + m[2] + "-" + m[3]
+}
+
+// episodeByAirDate asks TVDB which episode of the series aired on date.
+// False when TVDB is not configured, the series is unknown, or no episode
+// aired that day (a special, say, or a date TVDB has not filed yet).
+func (s *Server) episodeByAirDate(tvdbID, date string) (season, episode int, ok bool) {
+	if s == nil || tvdbID == "" || date == "" {
+		return 0, 0, false
+	}
+	rt := s.runtime()
+	if rt.tvdbClient == nil {
+		return 0, 0, false
+	}
+	episodes, err := rt.tvdbClient.GetSeriesEpisodes(tvdbID)
+	if err != nil {
+		logger.Debug("Library ingest could not list episodes for an air date", "tvdb_id", tvdbID, "date", date, "err", err)
+		return 0, 0, false
+	}
+	for _, ep := range episodes {
+		if ep.Aired == date && ep.SeasonNumber > 0 && ep.Number > 0 {
+			return ep.SeasonNumber, ep.Number, true
+		}
+	}
+	return 0, 0, false
 }
 
 // ingestContentType decides movie or series, and the episode a series

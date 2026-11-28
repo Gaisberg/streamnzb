@@ -2512,7 +2512,10 @@ func (s *Server) saveSessionToLibrary(sess *session.Session, bp unpack.Blueprint
 		contentID = libraryContentID(imdbID, tmdbID, tvdbID, kitsuID)
 		season = sess.ContentIDs.Season
 		episode = sess.ContentIDs.Episode
-		if season > 0 || episode > 0 {
+		// A series row has an episode, or is a season-less or air-dated
+		// one (a daily show whose date TVDB could not place). Only a play
+		// with none of those is a film.
+		if season > 0 || episode > 0 || sess.ContentIDs.Seasonless || sess.ContentIDs.AirDate != "" {
 			contentType = "series"
 		}
 	}

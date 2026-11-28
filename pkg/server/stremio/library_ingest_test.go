@@ -168,3 +168,19 @@ func TestIngestParallelism(t *testing.T) {
 		t.Fatalf("no sets still yields a worker: %d", got)
 	}
 }
+
+func TestReleaseAirDate(t *testing.T) {
+	cases := map[string]string{
+		"Jimmy.Fallon.2026.11.26.Justin.Timberlake.1080p.WEB.h264-JOAN": "2026-11-26",
+		"WWE.Raw.2026-11-24.1080p.WEB.h264-HEEL":                        "2026-11-24",
+		"The Daily Show 2026 11 25 720p WEB":                            "2026-11-25",
+		"House.of.the.Dragon.S03E01.1080p.WEB-DL":                       "",
+		"Blade.Runner.2049.2017.2160p.BluRay":                           "",
+		"Show.2026.13.40.1080p":                                         "",
+	}
+	for name, want := range cases {
+		if got := releaseAirDate(name); got != want {
+			t.Errorf("releaseAirDate(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
