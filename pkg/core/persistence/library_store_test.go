@@ -1,6 +1,7 @@
 package persistence
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -476,5 +477,32 @@ func TestLibraryListingIsCoveredBySQLiteIndex(t *testing.T) {
 	}
 	if len(plan) == 0 || !strings.Contains(plan[0], "idx_library_nzbs_listing") {
 		t.Fatalf("listing should be served by the covering index, plan: %v", plan)
+	}
+}
+
+func TestEnforceQuotaSparesExportedRows(t *testing.T) {
+	m := openTestManager(t)
+	ls, es := m.LibraryStore(), m.ExportStore()
+	_ = es.EnsureRoots()
+	for i := 0; i < 4; i++ {
+		item := &LibraryItem{ID: fmt.Sprintf("movie:tt%d:x", i), ContentType: "movie", ContentID: fmt.Sprintf("tt%d", i), ReleaseTitle: fmt.Sprintf("Movie.%d-GRP", i), NZBData: []byte("<nzb/>"), Status: LibraryStatusGood}
+		if err := ls.StoreItem(item); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = ls.wdb.Exec(`UPDATE library_nzbs SET last_accessed_at = ? WHERE id = ?`, int64(1000+i), item.ID)
+	}
+	downloads, _, _ := es.Child(0, ExportRootDownloads)
+	job, _ := es.Mkdir(downloads.ID, "Movie.0-GRP")
+	if _, err := es.AddFile(job.ID, "movie.mkv", "movie:tt0:x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.EnforceQuota(2, 0); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]bool{"movie:tt0:x": true, "movie:tt1:x": false, "movie:tt2:x": true, "movie:tt3:x": true} {
+		item, _ := ls.GetItem(id)
+		if (item != nil) != want {
+			t.Errorf("%s present=%v, want %v", id, item != nil, want)
+		}
 	}
 }

@@ -741,6 +741,13 @@ func (ls *LibraryStore) GetStats() (LibraryStats, error) {
 	return stats, nil
 }
 
+// notExportedSQL keeps the quota away from rows a download client's folder
+// on the NFS export still points at. An *arr imported those as files; the
+// quota evicting one would make the file vanish from its library with no
+// word to anyone. Rows the generated library/ tree shows are not aliases
+// and stay subject to the quota.
+const notExportedSQL = `id NOT IN (SELECT item_id FROM export_nodes WHERE item_id IS NOT NULL AND item_id <> '')`
+
 func (ls *LibraryStore) EnforceQuota(maxItems int, maxSizeMB int) error {
 	if ls == nil || ls.db == nil {
 		return nil
@@ -751,7 +758,7 @@ func (ls *LibraryStore) EnforceQuota(maxItems int, maxSizeMB int) error {
 	// 1. Count-based: evict the oldest non-pinned rows beyond maxItems.
 	if maxItems > 0 {
 		var count int
-		_ = ls.db.QueryRow(`SELECT COUNT(*) FROM library_nzbs WHERE pinned = 0`).Scan(&count)
+		_ = ls.db.QueryRow(`SELECT COUNT(*) FROM library_nzbs WHERE pinned = 0 AND ` + notExportedSQL).Scan(&count)
 		if count > maxItems {
 			ls.deleteItemsLocked(ls.oldestNonPinnedIDsLocked(count - maxItems))
 		}
@@ -765,7 +772,7 @@ func (ls *LibraryStore) EnforceQuota(maxItems int, maxSizeMB int) error {
 		var total int64
 		_ = ls.db.QueryRow(`SELECT COALESCE(CAST(SUM(length(nzb_data)) AS BIGINT), 0) FROM library_nzbs`).Scan(&total)
 		if total > limit {
-			rows, err := ls.db.Query(`SELECT id, length(nzb_data) FROM library_nzbs WHERE pinned = 0 ORDER BY last_accessed_at ASC`)
+			rows, err := ls.db.Query(`SELECT id, length(nzb_data) FROM library_nzbs WHERE pinned = 0 AND ` + notExportedSQL + ` ORDER BY last_accessed_at ASC`)
 			if err == nil {
 				var ids []string
 				for total > limit && rows.Next() {
@@ -790,7 +797,7 @@ func (ls *LibraryStore) oldestNonPinnedIDsLocked(n int) []string {
 	if n <= 0 {
 		return nil
 	}
-	rows, err := ls.db.Query(`SELECT id FROM library_nzbs WHERE pinned = 0 ORDER BY last_accessed_at ASC LIMIT ?`, n)
+	rows, err := ls.db.Query(`SELECT id FROM library_nzbs WHERE pinned = 0 AND `+notExportedSQL+` ORDER BY last_accessed_at ASC LIMIT ?`, n)
 	if err != nil {
 		return nil
 	}
