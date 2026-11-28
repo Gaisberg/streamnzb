@@ -269,3 +269,29 @@ func TestGetIndexerMetricsSummaryFallsBackToLastKnownAverages(t *testing.T) {
 		t.Fatalf("AvgGrabMS = %v, want 400", summary[0].AvgGrabMS)
 	}
 }
+
+func TestPruneMetricsBefore(t *testing.T) {
+	m := openTestManager(t)
+	old := time.Now().Add(-48 * time.Hour)
+	recent := time.Now()
+	for _, at := range []time.Time{old, recent} {
+		if err := m.RecordMetricsSnapshot(
+			[]ProviderMetric{{CollectedAt: at, ProviderName: "p", Host: "h"}},
+			[]IndexerMetric{{CollectedAt: at, IndexerName: "i"}},
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deleted, err := m.PruneMetricsBefore(time.Now().Add(-24 * time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 2 {
+		t.Fatalf("expected the two old samples gone, deleted %d", deleted)
+	}
+	var left int
+	_ = m.db.QueryRow(`SELECT COUNT(*) FROM provider_metrics`).Scan(&left)
+	if left != 1 {
+		t.Fatalf("recent provider sample must remain, %d rows", left)
+	}
+}
