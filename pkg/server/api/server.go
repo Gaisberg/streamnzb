@@ -72,6 +72,9 @@ type Server struct {
 	metricsMu       sync.Mutex
 	lastMetricsAt   time.Time
 	metricsInFlight bool
+	// lastMetricsPruneAt is when old metric samples were last deleted; the
+	// prune runs with a snapshot, at most once an hour.
+	lastMetricsPruneAt time.Time
 
 	// Config reloads are serialized through one worker; rapid saves coalesce
 	// so only the most recent pending config is applied.

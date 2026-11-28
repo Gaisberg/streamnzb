@@ -322,5 +322,33 @@ func (s *Server) maybePersistMetrics(mgr *persistence.StateManager, stats System
 	s.metricsMu.Lock()
 	s.lastMetricsAt = now
 	s.metricsInFlight = false
+	prune := now.Sub(s.lastMetricsPruneAt) >= metricsPruneInterval
+	if prune {
+		s.lastMetricsPruneAt = now
+	}
 	s.metricsMu.Unlock()
+	if prune {
+		s.pruneMetrics(mgr, now)
+	}
+}
+
+// metricsPruneInterval is how often old samples are deleted while running;
+// startup prunes as well, so a restart never waits an hour.
+const metricsPruneInterval = time.Hour
+
+// pruneMetrics deletes samples older than the NZB history retention, the one
+// horizon the dashboard's history already lives by.
+func (s *Server) pruneMetrics(mgr *persistence.StateManager, now time.Time) {
+	cfg := s.Config()
+	if cfg == nil || cfg.NZBHistoryRetentionDays <= 0 {
+		return
+	}
+	cutoff := now.AddDate(0, 0, -cfg.NZBHistoryRetentionDays)
+	deleted, err := mgr.PruneMetricsBefore(cutoff)
+	switch {
+	case err != nil:
+		logger.Warn("Failed to prune dashboard metrics", "err", err)
+	case deleted > 0:
+		logger.Info("Pruned dashboard metrics", "retention_days", cfg.NZBHistoryRetentionDays, "deleted", deleted)
+	}
 }

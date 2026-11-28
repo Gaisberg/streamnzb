@@ -2,6 +2,7 @@ package persistence
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -840,4 +841,26 @@ func (m *StateManager) DeleteProviderMetrics(name string, from, to *time.Time) e
 
 func (m *StateManager) DeleteIndexerMetrics(name string, from, to *time.Time) error {
 	return m.deleteMetricRows("indexer_metrics", "indexer_name", name, from, to)
+}
+
+// PruneMetricsBefore deletes dashboard metric samples collected before
+// cutoff, from every metrics table. Returns how many rows went. Nothing
+// else bounds these tables: a snapshot lands every half minute per provider
+// and indexer, and an instance left alone for months reads millions of rows
+// to draw a week's chart.
+func (m *StateManager) PruneMetricsBefore(cutoff time.Time) (int64, error) {
+	var total int64
+	err := m.withWriteLock(func(db *connRef) error {
+		for _, table := range []string{"provider_metrics", "indexer_metrics", "performance_metrics"} {
+			res, err := db.Exec(`DELETE FROM `+table+` WHERE collected_at < ?`, cutoff.Unix())
+			if err != nil {
+				return fmt.Errorf("prune %s: %w", table, err)
+			}
+			if n, err := res.RowsAffected(); err == nil {
+				total += n
+			}
+		}
+		return nil
+	})
+	return total, err
 }
