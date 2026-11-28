@@ -23,6 +23,7 @@ greys the fields out:
 |---|---|---|
 | `SABNZBD_ENABLED` | `false` | Serve the endpoint at `/sabnzbd/api` |
 | `SABNZBD_COMPLETE_DIR` | `/mnt/streamnzb` | Where the *arr host has the NFS export mounted. Completed downloads are reported under it |
+| `SABNZBD_CATEGORIES` | none | Extra category names to advertise, comma-separated, for *arr instances that need a category of their own (`series4k,anime-sonarr`) |
 
 The log says `SABnzbd-compatible download client API enabled` at startup and
 `SABnzbd API accepted release` for every NZB handed in.
@@ -38,7 +39,7 @@ The log says `SABnzbd-compatible download client API enabled` at startup and
 | Use SSL | as your addon URL is served |
 | URL Base | `/sabnzbd` |
 | API Key | a **stream token** — each stream card under Settings → Streams shows it in its Download client panel |
-| Category | `movies` in Radarr, `tv` in Sonarr — any name works |
+| Category | `movies` in Radarr, `tv` in Sonarr. The *arr's **Test** checks the name is one the client lists: `tv`, `movies`, `anime`, `sonarr`, `radarr` always are, any name set in `SABNZBD_CATEGORIES` (comma-separated) is, and so is any name an earlier job arrived with |
 | Remote Path Mappings | none needed when `SABNZBD_COMPLETE_DIR` matches where the *arr sees the mount |
 
 **Test** runs version, config, queue and history calls and should pass. The
@@ -186,3 +187,22 @@ a client off.
 - **Jobs sit in Queued** — one validation runs at a time and each can take a
   minute on a large release. A stuck job times out after thirty minutes and
   is recorded as failed.
+
+## Daily shows
+
+A release named by its air date (`Show.2026.11.26.Guest.1080p.WEB`) has no
+season or episode to parse. The ingest reads the date off the name, types
+the release as a series, and asks TVDB which episode aired that day; the row
+is stored under that episode so Stremio finds it, and the *arr imports it by
+the date as it always does. Without TVDB, or when TVDB has no episode on
+that date, the row is stored under the series with no episode number and the
+import still goes through.
+
+## The library quota
+
+The library keeps at most `library_max_items` rows and `library_max_size_mb`
+of stored NZBs, evicting the least recently played first. A row a download
+client's folder on the export still points at is never evicted: the *arr
+imported it as a file, and the file disappearing would be a silent loss in
+its library. Rows shown only under the generated `library/` tree remain
+subject to the quota.

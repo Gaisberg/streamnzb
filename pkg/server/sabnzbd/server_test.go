@@ -411,3 +411,30 @@ func TestQueueReportsSetProgress(t *testing.T) {
 	}
 	close(release)
 }
+
+func TestGetConfigListsConfiguredAndLearnedCategories(t *testing.T) {
+	h := newHarness(t, func(req stremio.IngestRequest) ([]*persistence.LibraryItem, error) {
+		return []*persistence.LibraryItem{{ID: "x", ReleaseTitle: req.Name, MediaFileName: "a.mkv", MediaFileSize: 1, Status: "good"}}, nil
+	})
+	h.s.opts.Categories = func() []string { return []string{"Series4K", " tv ", ""} }
+	names := func() map[string]bool {
+		cfg := h.get(url.Values{"mode": {"get_config"}, "apikey": {h.token}})["config"].(map[string]interface{})
+		out := map[string]bool{}
+		for _, c := range cfg["categories"].([]interface{}) {
+			out[c.(map[string]interface{})["name"].(string)] = true
+		}
+		return out
+	}
+	if n := names(); !n["series4k"] || !n["tv"] || n[""] {
+		t.Fatalf("configured categories missing or blank listed: %v", n)
+	}
+	h.addfile("Show.S01E01-GRP", "anime-sonarr", h.token)
+	<-h.ingests
+	if n := names(); !n["anime-sonarr"] {
+		t.Fatalf("a job's category must be listed afterwards: %v", n)
+	}
+	var stored []string
+	if found, _ := h.state.Get(categoriesStateKey, &stored); !found || len(stored) != 1 || stored[0] != "anime-sonarr" {
+		t.Fatalf("learned category must be persisted: found=%v %v", found, stored)
+	}
+}

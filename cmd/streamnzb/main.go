@@ -444,7 +444,10 @@ func main() {
 			}
 			return liveCfg.GetAdminUsername(), liveCfg.AdminToken
 		},
-		CompleteDir:   func() string { return apiServer.Config().EffectiveSabnzbdCompleteDir() },
+		CompleteDir: func() string { return apiServer.Config().EffectiveSabnzbdCompleteDir() },
+		Categories: func() []string {
+			return strings.Split(apiServer.Config().SabnzbdCategories, ",")
+		},
 		Ingest:        stremioServer.IngestLibraryRelease,
 		ExportEnabled: func() bool { return apiServer.Config().NFSEnabled },
 		// Read live: the export can be switched on or rebound after startup.

@@ -91,7 +91,10 @@ type Options struct {
 	Admin func() (username, token string)
 	// CompleteDir is the directory the client is told downloads land in:
 	// where the NFS export is mounted on the client's host. Read per job.
-	CompleteDir   func() string
+	CompleteDir func() string
+	// Categories are extra category names get_config lists, beyond the
+	// usual ones and those jobs have arrived with. Read per request.
+	Categories    func() []string
 	Ingest        IngestFunc
 	Publish       PublishFunc
 	ExportEnabled func() bool
@@ -161,6 +164,9 @@ type Server struct {
 	mu      sync.Mutex
 	queue   []*job // waiting, in order; the active job is queue[0] while Started is set
 	history []*job // newest first
+	// learned are category names jobs have arrived with, beyond the known
+	// ones; persisted under categoriesStateKey.
+	learned []string
 	wake    chan struct{}
 
 	stopOnce sync.Once
@@ -343,14 +349,79 @@ func (s *Server) completeDir() string {
 	return "/mnt/streamnzb"
 }
 
-// knownCategories is what get_config lists. Clients test that their
-// configured category exists; the usual names are here, and any category a
-// job arrives with is accepted regardless.
+// knownCategories is what get_config always lists. An *arr tests that its
+// configured category exists before it will save the client, so the usual
+// names are here; names configured by the operator and names earlier jobs
+// arrived with are listed too. Any category a job arrives with is accepted
+// regardless of the list.
 var knownCategories = []string{"*", "tv", "movies", "anime", "sonarr", "radarr"}
 
+const categoriesStateKey = "sabnzbd_categories"
+
+// categories is the list get_config advertises: the known names, the
+// configured ones, and every name a job has arrived with, in that order
+// without repeats.
+func (s *Server) categories() []string {
+	out := append([]string(nil), knownCategories...)
+	seen := make(map[string]bool, len(out))
+	for _, c := range out {
+		seen[c] = true
+	}
+	add := func(name string) {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	if s.opts.Categories != nil {
+		for _, c := range s.opts.Categories() {
+			add(c)
+		}
+	}
+	s.mu.Lock()
+	learned := append([]string(nil), s.learned...)
+	s.mu.Unlock()
+	for _, c := range learned {
+		add(c)
+	}
+	return out
+}
+
+// learnCategory remembers a category a job arrived with, so get_config
+// lists it from then on, across restarts.
+func (s *Server) learnCategory(name string) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return
+	}
+	for _, c := range knownCategories {
+		if c == name {
+			return
+		}
+	}
+	s.mu.Lock()
+	for _, c := range s.learned {
+		if c == name {
+			s.mu.Unlock()
+			return
+		}
+	}
+	s.learned = append(s.learned, name)
+	snapshot := append([]string(nil), s.learned...)
+	s.mu.Unlock()
+	if s.opts.State != nil {
+		if err := s.opts.State.Set(categoriesStateKey, snapshot); err != nil {
+			logger.Debug("SABnzbd API could not persist categories", "err", err)
+		}
+	}
+}
+
 func (s *Server) handleGetConfig(w http.ResponseWriter) {
-	cats := make([]map[string]interface{}, 0, len(knownCategories))
-	for i, name := range knownCategories {
+	names := s.categories()
+	cats := make([]map[string]interface{}, 0, len(names))
+	for i, name := range names {
 		cats = append(cats, map[string]interface{}{
 			"name": name, "dir": "", "priority": 0, "pp": "", "script": "Default", "newzbin": "", "order": i,
 		})
@@ -605,6 +676,7 @@ func (s *Server) handleAddURL(w http.ResponseWriter, r *http.Request, stream *au
 }
 
 func (s *Server) enqueue(w http.ResponseWriter, stream *auth.Stream, name, category string, data []byte, remote string) {
+	s.learnCategory(category)
 	name = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(name), ".nzb"))
 	if name == "" {
 		writeError(w, "the NZB has no name")
@@ -856,6 +928,12 @@ func (s *Server) loadHistory() {
 		return
 	}
 	var stored []*job
+	var cats []string
+	if found, err := s.opts.State.Get(categoriesStateKey, &cats); err == nil && found {
+		s.mu.Lock()
+		s.learned = cats
+		s.mu.Unlock()
+	}
 	if found, err := s.opts.State.Get(historyStateKey, &stored); err != nil || !found {
 		return
 	}
