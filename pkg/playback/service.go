@@ -880,8 +880,9 @@ func (p *Service) Preload(ctx context.Context, sess *session.Session) (bool, err
 
 	logger.Info("Preloading executing FFprobe validation", "slot", sess.ID, "file", name)
 	probeRes, err := unpack.ValidateMediaStreamWithOptions(ctx, streamReader, name, p.ffprobePath(), unpack.ValidateOptions{
-		ForceDecode:   !ingestValidation(ctx),
-		StrictFFprobe: true,
+		ForceDecode:      !ingestValidation(ctx),
+		StrictFFprobe:    true,
+		FailInconclusive: ingestValidation(ctx),
 	})
 	if err != nil {
 		logger.Warn("Preloading rejected audio-only or unplayable stream via FFprobe", "slot", sess.ID, "name", name, "err", err)
