@@ -134,14 +134,37 @@ func censusVolumesFor(bp unpack.Blueprint, files []unpack.UnpackableFile) []stat
 		}
 		return []statCapableFile{f}
 	}
-	ab, ok := bp.(*unpack.ArchiveBlueprint)
-	if !ok || ab == nil || len(ab.Parts) == 0 {
+	var parts []unpack.UnpackableFile
+	switch b := bp.(type) {
+	case *unpack.ArchiveBlueprint:
+		if b == nil {
+			return nil
+		}
+		for _, p := range b.Parts {
+			parts = append(parts, p.VolFile)
+		}
+	case *unpack.SevenZipBlueprint:
+		// A split 7z: its volumes are the session's files, in order.
+		if b == nil {
+			return nil
+		}
+		parts = b.Files
+	default:
+		return nil
+	}
+	if len(parts) == 0 {
 		return nil
 	}
 	var vols []statCapableFile
-	seen := make(map[string]struct{}, len(ab.Parts))
-	for _, p := range ab.Parts {
-		f, ok := p.VolFile.(statCapableFile)
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		if r, ok := part.(reconstructedVolume); ok && r.Reconstructed() {
+			// Rebuilt from PAR2 recovery data: its articles are the ones
+			// that were missing, and the rebuilt bytes are what plays. Not
+			// the census's to ask about.
+			continue
+		}
+		f, ok := part.(statCapableFile)
 		if !ok || f == nil {
 			return nil
 		}
@@ -152,6 +175,12 @@ func censusVolumesFor(bp unpack.Blueprint, files []unpack.UnpackableFile) []stat
 		vols = append(vols, f)
 	}
 	return vols
+}
+
+// reconstructedVolume marks a volume that was rebuilt from PAR2 recovery data
+// rather than read from the post; unpack's repaired first volume says so.
+type reconstructedVolume interface {
+	Reconstructed() bool
 }
 
 // censusOrder lays out the emission order: anchors, then a bit-reversal
@@ -415,7 +444,7 @@ func VerifyAllArticles(ctx context.Context, bp unpack.Blueprint, files []unpack.
 func VerifyAllArticlesWithProgress(ctx context.Context, bp unpack.Blueprint, files []unpack.UnpackableFile, progress func(checked, planned int)) error {
 	vols := censusVolumesFor(bp, files)
 	if len(vols) == 0 {
-		return fmt.Errorf("%w: the file's articles cannot be enumerated", ErrArticlesUnverified)
+		return fmt.Errorf("%w: the file's articles cannot be enumerated from a %T", ErrArticlesUnverified, bp)
 	}
 	order := censusOrder(vols)
 	if len(order) == 0 {
