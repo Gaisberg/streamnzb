@@ -2178,7 +2178,9 @@ func (s *Server) commitGoodAttemptIfQualified(stream *auth.Stream, sess *session
 	if committed && (sess.OnceDone(onceTransportStarted) || (rs != nil && rs.startDecided.Load())) {
 		return true
 	}
-	serveDuration := time.Since(serveStartedAt)
+	// Measured over the whole session, not just this serve, so the logs and
+	// the recorded reason agree with the threshold check.
+	serveDuration := availnzb.PlayedDuration(sess, time.Since(serveStartedAt))
 	minBytes := availnzb.DefaultMinBytesToReportGood
 	minDuration := availnzb.DefaultMinDurationToReportGood
 	if rt.availReporter != nil {

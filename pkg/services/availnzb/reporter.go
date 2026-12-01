@@ -63,8 +63,19 @@ func QualifiesGood(sess *session.Session, serveDuration time.Duration, minBytes 
 		return false
 	}
 	bytesOk := minBytes <= 0 || sess.BytesRead() >= minBytes
-	durationOk := minDuration <= 0 || serveDuration >= minDuration
+	durationOk := minDuration <= 0 || PlayedDuration(sess, serveDuration) >= minDuration
 	return bytesOk && durationOk
+}
+
+// PlayedDuration is the playback time the good threshold is measured against:
+// the longer of this serve and the session's total served time. A player that
+// splits playback over several short range requests (parallel connections)
+// never has one serve that lasts, so the session total has to count.
+func PlayedDuration(sess *session.Session, serveDuration time.Duration) time.Duration {
+	if served := sess.ServedDuration(); served > serveDuration {
+		return served
+	}
+	return serveDuration
 }
 
 func (r *Reporter) ReportGood(sess *session.Session, serveDuration time.Duration) ReportOutcome {

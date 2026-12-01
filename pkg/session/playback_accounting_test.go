@@ -246,3 +246,57 @@ func TestEndPlaybackWithoutStartDoesNotGoNegative(t *testing.T) {
 	var nilSess *Session
 	nilSess.AddBytesRead(1)
 }
+
+// TestServedDurationSumsSpansAndCountsOverlapOnce covers players that open
+// several connections per play (issue #422): overlapping serves count their
+// wall time once, separate spans add up, and startup before a serve begins
+// delivering media does not count.
+func TestServedDurationSumsSpansAndCountsOverlapOnce(t *testing.T) {
+	m := newAccountingManager(t)
+	s := newSlotSession(t, m, "slot-served", "https://indexer/a.nzb")
+	backdate := func(d time.Duration) {
+		s.mu.Lock()
+		s.servingSince = s.servingSince.Add(-d)
+		s.mu.Unlock()
+	}
+	near := func(got, want time.Duration) bool {
+		return got >= want && got < want+time.Second
+	}
+
+	// A play that is open but still starting up has served nothing.
+	m.StartPlayback(s, "1.2.3.4")
+	s.mu.Lock()
+	s.PlaybackStartedAt = s.PlaybackStartedAt.Add(-30 * time.Second)
+	s.mu.Unlock()
+	if got := s.ServedDuration(); got != 0 {
+		t.Fatalf("startup counted as served: ServedDuration = %v, want 0", got)
+	}
+
+	// Two overlapping serves spanning ~8s count once.
+	s.BeginServeProviderTracking()
+	s.BeginServeProviderTracking()
+	backdate(8 * time.Second)
+	s.EndServeProviderTracking()
+	s.EndServeProviderTracking()
+	if got := s.ServedDuration(); !near(got, 8*time.Second) {
+		t.Fatalf("after one overlapping span ServedDuration = %v, want ~8s", got)
+	}
+
+	// A later span adds to it, and an open one counts while it runs.
+	s.BeginServeProviderTracking()
+	backdate(5 * time.Second)
+	if got := s.ServedDuration(); !near(got, 13*time.Second) {
+		t.Fatalf("with an open span ServedDuration = %v, want ~13s", got)
+	}
+	s.EndServeProviderTracking()
+	m.EndPlayback(s, "1.2.3.4")
+	if got := s.ServedDuration(); !near(got, 13*time.Second) {
+		t.Fatalf("after two spans ServedDuration = %v, want ~13s", got)
+	}
+
+	// An unmatched end does not underflow or add time.
+	s.EndServeProviderTracking()
+	if got := s.ServedDuration(); !near(got, 13*time.Second) {
+		t.Fatalf("after an unmatched end ServedDuration = %v, want ~13s", got)
+	}
+}

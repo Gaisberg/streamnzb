@@ -128,6 +128,11 @@ type Session struct {
 	usedProviders      map[string]struct{}
 	servedProviders    map[string]struct{}
 	serveTrackingDepth int
+	// servingSince is when serveTrackingDepth last went from 0 to 1, and
+	// servedFor the wall time of every finished span with it above 0. See
+	// ServedDuration.
+	servingSince time.Time
+	servedFor    time.Duration
 
 	bytesRead atomic.Int64 // bytes read during playback; used for AvailNZB good-report threshold
 	playback  *playbackStreamState
@@ -409,18 +414,47 @@ func (s *Session) RecordServedProviderHost(host string) {
 	addHostsLocked(&s.servedProviders, host)
 }
 
+// BeginServeProviderTracking marks a serve as delivering media: called once
+// the range is primed, so startup time is not counted as served.
 func (s *Session) BeginServeProviderTracking() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.serveTrackingDepth == 0 {
+		s.servingSince = time.Now()
+	}
 	s.serveTrackingDepth++
 }
 
 func (s *Session) EndServeProviderTracking() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.serveTrackingDepth > 0 {
-		s.serveTrackingDepth--
+	if s.serveTrackingDepth == 0 {
+		return
 	}
+	s.serveTrackingDepth--
+	if s.serveTrackingDepth == 0 && !s.servingSince.IsZero() {
+		s.servedFor += time.Since(s.servingSince)
+		s.servingSince = time.Time{}
+	}
+}
+
+// ServedDuration is how long the session has been serving media in total:
+// the wall time during which at least one serve was between
+// BeginServeProviderTracking and EndServeProviderTracking, summed over every
+// span so far. Concurrent serves count once, so a player that splits playback
+// over several parallel or back-to-back range requests — none of which lasts
+// long on its own — still accrues the time it played.
+func (s *Session) ServedDuration() time.Duration {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.servedFor
+	if s.serveTrackingDepth > 0 && !s.servingSince.IsZero() {
+		d += time.Since(s.servingSince)
+	}
+	return d
 }
 
 func (s *Session) IsServeProviderTrackingEnabled() bool {
