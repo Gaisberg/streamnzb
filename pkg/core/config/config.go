@@ -156,6 +156,23 @@ type Provider struct {
 	// because the useful depth follows the round-trip time to that particular
 	// server, which a local primary and an overseas backup do not share.
 	PipelineDepth *int `json:"pipeline_depth,omitempty"`
+
+	// SubscriptionExpiresAt is the date (YYYY-MM-DD) the account runs out.
+	// Informational only, like the indexer field of the same name: the UI
+	// shows it, nothing here acts on it.
+	SubscriptionExpiresAt string `json:"subscription_expires_at,omitempty"`
+}
+
+// RuntimeProviders returns a copy of list with the fields that only inform the
+// UI cleared, so comparing two lists sees only what reaches a provider pool.
+// Editing a subscription date must not rebuild the running pools.
+func RuntimeProviders(list []Provider) []Provider {
+	out := make([]Provider, len(list))
+	for i, p := range list {
+		p.SubscriptionExpiresAt = ""
+		out[i] = p
+	}
+	return out
 }
 
 // SameDialTarget reports whether both entries log in to the same server as the
@@ -398,7 +415,8 @@ func RuntimeIndexers(list []IndexerConfig) []IndexerConfig {
 	return out
 }
 
-// SubscriptionDateLayout is the date-only format of IndexerConfig.SubscriptionExpiresAt.
+// SubscriptionDateLayout is the date-only format of the SubscriptionExpiresAt
+// fields on IndexerConfig and Provider.
 const SubscriptionDateLayout = "2006-01-02"
 
 // ValidateSubscriptionExpiresAt returns nil if raw is empty or a YYYY-MM-DD date.
@@ -2039,6 +2057,8 @@ func envOverridesAsConfig(o env.ConfigOverrides) *Config {
 			Enabled:       p.Enabled,
 			Backup:        p.Backup,
 			PipelineDepth: p.PipelineDepth,
+
+			SubscriptionExpiresAt: p.SubscriptionExpiresAt,
 		}
 	}
 	cfg.Indexers = make([]IndexerConfig, len(o.Indexers))

@@ -415,6 +415,8 @@ type Provider struct {
 	Enabled       *bool
 	Backup        *bool
 	PipelineDepth *int
+
+	SubscriptionExpiresAt string
 }
 
 type Indexer struct {
@@ -628,6 +630,8 @@ func readProvidersFromEnv() []Provider {
 			Enabled:       &enabled,
 			Backup:        &backup,
 			PipelineDepth: pipelineDepth,
+
+			SubscriptionExpiresAt: strings.TrimSpace(os.Getenv(prefix + "SUBSCRIPTION_EXPIRES_AT")),
 		})
 	}
 	return list
