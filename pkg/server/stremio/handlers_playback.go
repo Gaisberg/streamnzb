@@ -1045,7 +1045,7 @@ func (s *Server) handleNextRelease(w http.ResponseWriter, r *http.Request, strea
 	if currentIndex == 0 {
 		// The "next release" stream URL is always anchored to slot :0 regardless of how many times the
 		// user has already clicked "next". Use a cursor so successive clicks advance through the list.
-		nextSlotID, err = s.advanceNextReleaseCursor(r.Context(), key, stream)
+		nextSlotID, err = s.advanceNextReleaseCursor(r.Context(), key, stream, isResumeRange(r.Header.Get("Range")))
 	} else {
 		// Called from a specific non-zero slot (e.g. AIOStreams failover order progression).
 		nextSlotID, err = s.deriveNextSlotID(r.Context(), sessionID, stream)
@@ -1072,8 +1072,9 @@ type nextReleaseCursor struct {
 // It is commit-gated: after redirecting to a slot, all subsequent calls return the same slot
 // until it either commits (was successfully served, tracked by onceSuccessRecorded) or
 // fails (marked by SetSlotFailedDuringPlayback). This prevents Stremio's automatic re-requests
-// of the /next/ URL from prematurely advancing through the playlist.
-func (s *Server) advanceNextReleaseCursor(ctx context.Context, key StreamSlotKey, stream *auth.Stream) (string, error) {
+// of the /next/ URL from prematurely advancing through the playlist. A resuming request
+// (see nextReleaseCursor.pick) stays on the pending slot even after it committed.
+func (s *Server) advanceNextReleaseCursor(ctx context.Context, key StreamSlotKey, stream *auth.Stream, resuming bool) (string, error) {
 	if key.StreamID == "" {
 		key.StreamID = defaultStreamID
 	}
@@ -1086,10 +1087,17 @@ func (s *Server) advanceNextReleaseCursor(ctx context.Context, key StreamSlotKey
 	if list == nil {
 		return "", nil
 	}
-	n := len(list.Candidates)
-	useSlotPaths := len(list.SlotPaths) == n
+	slots := make([]string, len(list.Candidates))
+	useSlotPaths := len(list.SlotPaths) == len(slots)
+	for i := range slots {
+		if useSlotPaths {
+			slots[i] = list.SlotPaths[i]
+		} else {
+			slots[i] = key.SlotPath(i)
+		}
+	}
 
-	stateKey := streamToken(stream) + "|" + key.CacheKey()
+	stateKey := nextReleaseCursorKey(stream, key)
 	// Stamped at creation, not left zero: the sweep reads lastTouched, and a
 	// brand-new cursor would otherwise look idle forever between the store and
 	// the lock below.
@@ -1099,44 +1107,107 @@ func (s *Server) advanceNextReleaseCursor(ctx context.Context, key StreamSlotKey
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	cursor.lastTouched = time.Now()
+	return cursor.pick(slots, s.sessionManager.GetSlotFailedDuringPlayback, s.slotCommitted, resuming), nil
+}
 
-	// If we have a pending slot, decide whether to stay or advance.
-	if cursor.pendingSlot != "" {
-		if s.sessionManager.GetSlotFailedDuringPlayback(cursor.pendingSlot) {
-			// Pending slot failed; fall through to find the next.
-			cursor.pendingSlot = ""
-		} else if !s.slotCommitted(cursor.pendingSlot) {
-			// Pending slot is alive but not yet committed (still loading/probing).
-			// This is a Stremio automatic retry of the /next/ URL – return the same slot
-			// so we don't prematurely skip to the next release.
-			return cursor.pendingSlot, nil
-		} else {
-			// Committed successfully; the user is intentionally advancing. Fall through.
-			cursor.pendingSlot = ""
-		}
+func nextReleaseCursorKey(stream *auth.Stream, key StreamSlotKey) string {
+	if key.StreamID == "" {
+		key.StreamID = defaultStreamID
 	}
+	return streamToken(stream) + "|" + key.CacheKey()
+}
 
-	// Find the next non-failed slot starting from nextIndex.
-	startIdx := cursor.nextIndex
-	if startIdx < 1 {
-		startIdx = 1
-	}
-	for i := startIdx; i < n; i++ {
-		slotPath := key.SlotPath(i)
-		if useSlotPaths {
-			slotPath = list.SlotPaths[i]
+// pick decides which slot the /next/ URL sends the client to. slots is the
+// playlist in exposed order; slot 0 is the anchor the URL itself names and is
+// never picked. Callers hold c.mu.
+//
+// The pending slot is held while it is still loading, and also while the
+// client is resuming it: a Range that starts past zero is a byte offset into
+// the file the client was already playing — a player re-opening the URL after
+// a pause — and the same offset into another release is meaningless. Only a
+// fresh open of a committed slot is the user asking for the next release.
+func (c *nextReleaseCursor) pick(slots []string, failed, committed func(string) bool, resuming bool) string {
+	start := c.nextIndex
+	if c.pendingSlot != "" {
+		if !failed(c.pendingSlot) && (resuming || !committed(c.pendingSlot)) {
+			return c.pendingSlot
 		}
-		if !s.sessionManager.GetSlotFailedDuringPlayback(slotPath) {
-			cursor.pendingSlot = slotPath
-			cursor.nextIndex = i + 1
-			return slotPath, nil
+		// Advance past where the pending slot sits rather than only past the
+		// last pick: failover may have moved the client further down the list
+		// than this cursor sent it.
+		for i, slot := range slots {
+			if slot == c.pendingSlot && i+1 > start {
+				start = i + 1
+			}
+		}
+		c.pendingSlot = ""
+	}
+	if start < 1 {
+		start = 1
+	}
+	for i := start; i < len(slots); i++ {
+		if !failed(slots[i]) {
+			c.pendingSlot = slots[i]
+			c.nextIndex = i + 1
+			return slots[i]
 		}
 	}
 	// All candidates exhausted. Reset so the next call starts fresh (e.g. after
 	// failed states are cleared or the user circles back to try again).
-	cursor.nextIndex = 1
-	cursor.pendingSlot = ""
-	return "", nil
+	c.nextIndex = 1
+	return ""
+}
+
+// follow moves the pending slot to where the client actually ended up. A
+// /next/ redirect hands the client one slot, but failover can walk it on to
+// another; without this the cursor still points at the failed one, and the
+// client's next re-open of the /next/ URL (a resume after a pause) is sent
+// past the release it was watching to yet another one.
+//
+// It moves only off a pending slot that failed: failover is the one thing that
+// legitimately lands the client somewhere other than where the cursor sent it.
+// A healthy pending slot stays put, so a straggling request for a release the
+// user already moved on from — an old player's range retry still carrying
+// ?next=1 — cannot drag the cursor back to it.
+func (c *nextReleaseCursor) follow(slot string, failed func(string) bool) {
+	if c.pendingSlot == "" || slot == "" || slot == c.pendingSlot {
+		return
+	}
+	if failed(c.pendingSlot) {
+		c.pendingSlot = slot
+	}
+}
+
+// noteNextReleasePlay records that a play request reached slotID through a
+// /next/ redirect (the ?next=1 marker, which failover redirects carry along).
+// Only an existing cursor follows; a play never creates one.
+func (s *Server) noteNextReleasePlay(r *http.Request, stream *auth.Stream, slotID string) {
+	if r.URL.Query().Get("next") != "1" {
+		return
+	}
+	streamId, contentType, id, index, ok := parseStreamSlotID(slotID)
+	if !ok || index == 0 {
+		return
+	}
+	v, ok := s.nextReleaseIndex.Load(nextReleaseCursorKey(stream, StreamSlotKey{StreamID: streamId, ContentType: contentType, ID: id}))
+	if !ok {
+		return
+	}
+	cursor, _ := v.(*nextReleaseCursor)
+	if cursor == nil {
+		return
+	}
+	cursor.mu.Lock()
+	cursor.follow(slotID, s.sessionManager.GetSlotFailedDuringPlayback)
+	cursor.lastTouched = time.Now()
+	cursor.mu.Unlock()
+}
+
+// isResumeRange reports whether a request's Range starts past the beginning of
+// the file, which is how a player resumes what it was playing.
+func isResumeRange(rangeHeader string) bool {
+	start, ok := parseRangeStart(rangeHeader)
+	return ok && start > 0
 }
 
 func parseStreamSlotID(sessionID string) (streamId, contentType, id string, index int, ok bool) {
@@ -1315,6 +1386,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request, streamConfig
 func (s *Server) servePlaySlot(w http.ResponseWriter, r *http.Request, streamConfig *auth.Stream, requestedSessionID string) {
 	playStart := time.Now()
 	logger.Debug("Play request", "session", requestedSessionID)
+	s.noteNextReleasePlay(r, streamConfig, requestedSessionID)
 
 	// The user committed to a stream; stop any preload sweep for
 	// this content so it stops competing with interactive playback for NNTP

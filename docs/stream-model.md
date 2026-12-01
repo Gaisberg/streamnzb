@@ -34,6 +34,16 @@ Each stream configuration defines:
 - **Search requests** — Which movie and TV [search requests](search-queries.md) the stream runs. Every selected request runs and the results are merged; a new stream starts with all of them selected. When to stop, and in what order to ask, is each request's own setting.
 - **Skip unaired episodes** — Answer with no results instead of asking this stream's indexers for an episode that has not aired. It is per stream because how early a release lands depends on which indexers the stream asks: a stream pointed at a fast scene can turn the gate off while the rest keep it. The gate opens the moment the air date begins anywhere on Earth (midnight at UTC+14, so up to 14 hours before midnight UTC on that date), which is the earliest instant a broadcast — and therefore a release — can exist. A known broadcast time is reported, never used to hold the gate shut, so no release can sit on an indexer while the gate still calls the episode unaired. Any lookup that fails searches as normal. Skipped searches show as **Not aired yet** in History.
 - **Results Mode** — Whether each release is listed separately or collapsed into one combined entry. Stremio-only: Jellyfin always offers every ranked release as its own media source, capped by `JELLYFIN_MAX_PLAYBACK_SOURCES` — see [Jellyfin endpoint](jellyfin.md). Which releases are offered, and the order they come in, lives in the filter profile — see [Filters & ranking](filters.md).
+
+  The combined entry comes with a second one, **(next release)**, that steps
+  through the list on each pick: the first pick plays the second release, the
+  next one the third, and so on, skipping releases that already failed. The
+  entry stays on its release while that release is still starting, and when
+  failover moves playback to another release it stays on that one instead.
+  Pausing and resuming never changes the release either: a player that
+  re-opens the entry part-way through the file gets the same release back.
+  Only opening it from the start, after the current release has played long
+  enough to count as good, moves on to the next release.
 - **Filter Profiles** — General and per-kind (Movies, Shows, Anime films, Anime shows) release filter bindings powered by `jhin` — see [Filters & ranking](filters.md).
 - **Metadata Profile** — Which catalogs, display language and rating limit the stream serves, on both clients. None means the classic stream-only addon on Stremio; on Jellyfin it leaves nothing to browse, since libraries are catalogs — see [Metadata & Catalogs](metadata.md).
 - **Format Profile** — Stremio-only: how the stream's results render as Stremio result rows. None means the built-in format — see [Custom result formats](result-formatting.md).

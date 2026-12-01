@@ -108,11 +108,15 @@ func isDefinitiveArchiveErr(err error) bool {
 // Errors that already carry a definitive sentinel are passed through untouched:
 // marking them tells callers to fail open, which leaves a permanently
 // unstreamable release unmarked and re-offered on every single search.
+//
+// Cancellations pass through too: they are no verdict of any kind, and the
+// marker flattens what it wraps, so a marked one no longer reads as a
+// cancellation to the callers that must treat it as one.
 func maybeMarkArchiveFastProbe(_ context.Context, err error) error {
 	if err == nil {
 		return err
 	}
-	if isDefinitiveArchiveErr(err) {
+	if isDefinitiveArchiveErr(err) || isContextErr(err) {
 		return err
 	}
 	return markArchiveFastProbe(err)
