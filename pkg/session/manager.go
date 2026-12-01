@@ -77,7 +77,11 @@ type Session struct {
 	PlaybackEndedAt     time.Time // when ActivePlays went to 0; used to evict session soon after stream stops
 	playbackStarting    int       // number of in-flight playback startups; prevents background refresh from replacing the session mid-startup
 	clients             map[string]time.Time
-	mu                  sync.Mutex
+	// servingClients counts each client's open serves. A client with one open
+	// is active however long ago it last pulled bytes: a player whose buffer
+	// is full stops reading, and the stalled write is still its playback.
+	servingClients map[string]int32
+	mu             sync.Mutex
 
 	// copyRetired is set by RetireSlotCopy and SettleFailedStartup when the
 	// session's copy failed and the slot moved on, always under m.mu and
@@ -788,8 +792,8 @@ const FailoverOrderTTL = 24 * time.Hour
 // before being evicted. Long enough that pause/resume does not require a new stream from the catalog.
 const PostPlaybackEvictTTL = 15 * time.Minute
 
-// clientStaleTTL is how long a Clients map entry is kept before it is treated as stale in cleanup().
-// Matches the 60-second window used in GetActiveSessions.
+// clientStaleTTL is how long a client is still counted after it was last
+// seen, unless it has a serve open (see pruneStaleClients).
 const clientStaleTTL = 60 * time.Second
 
 // deferredSessionReplaceGrace is a short protection window after a session was last touched.
@@ -813,6 +817,12 @@ type Manager struct {
 	slotCopyCursor           sync.Map // slotPath -> *slotCopyEntry (same-release variant failover)
 	stopCh                   chan struct{}
 	stopOnce                 sync.Once
+
+	// lastActive is GetActiveSessions' previous answer by session id. A
+	// session busy at the next call is reported from it instead of dropping
+	// out of the list for that tick.
+	lastActiveMu sync.Mutex
+	lastActive   map[string]ActiveSessionInfo
 }
 
 type failedSlotEntry struct {
@@ -2242,6 +2252,7 @@ func (s *Session) closeWithLogging(debugLog bool, reason string) {
 	s.rel = nil
 	s.ContentIDs = nil
 	s.clients = nil
+	s.servingClients = nil
 	s.downloadURL = ""
 	s.indexer = nil
 	s.mu.Unlock()
@@ -2280,11 +2291,7 @@ func (m *Manager) cleanup() {
 		// Evict stale Clients entries before computing hasActivePlayback.
 		// Without this, a disconnected client whose IP was never seen by GetActiveSessions
 		// keeps len(session.clients) > 0, which blocks all eviction paths indefinitely.
-		for ip, lastSeen := range session.clients {
-			if now.Sub(lastSeen) > clientStaleTTL {
-				delete(session.clients, ip)
-			}
-		}
+		session.pruneStaleClients(now)
 		hasActivePlayback := session.ActivePlays > 0 || len(session.clients) > 0
 		evictIdle := !hasActivePlayback && session.PlaybackEndedAt.IsZero() && now.Sub(session.LastAccess) > m.ttl
 		evictPostPlayback := !hasActivePlayback && !session.PlaybackEndedAt.IsZero() && now.Sub(session.PlaybackEndedAt) > m.postPlaybackEvictTTL
@@ -2387,6 +2394,16 @@ func (s *Session) noteClient(ip string, now time.Time) {
 	}
 }
 
+// pruneStaleClients drops clients not seen within clientStaleTTL of now,
+// except those with a serve still open. Caller holds s.mu.
+func (s *Session) pruneStaleClients(now time.Time) {
+	for ip, lastSeen := range s.clients {
+		if now.Sub(lastSeen) > clientStaleTTL && s.servingClients[ip] == 0 {
+			delete(s.clients, ip)
+		}
+	}
+}
+
 func (m *Manager) StartPlayback(sess *Session, ip string) {
 	withHeldSession(sess, func(s *Session) {
 		now := time.Now()
@@ -2395,6 +2412,12 @@ func (m *Manager) StartPlayback(sess *Session, ip string) {
 		}
 		s.ActivePlays++
 		s.noteClient(ip, now)
+		if s.clients != nil {
+			if s.servingClients == nil {
+				s.servingClients = make(map[string]int32)
+			}
+			s.servingClients[ip]++
+		}
 		s.LastAccess = now
 	})
 }
@@ -2472,6 +2495,11 @@ func (m *Manager) EndPlayback(sess *Session, ip string) {
 			s.PlaybackStartedAt = time.Time{}
 			s.PlaybackEndedAt = now // so cleanup can evict session after PostPlaybackEvictTTL
 		}
+		if n := s.servingClients[ip]; n > 1 {
+			s.servingClients[ip] = n - 1
+		} else {
+			delete(s.servingClients, ip)
+		}
 		s.noteClient(ip, now)
 		s.LastAccess = now
 		plays = s.ActivePlays
@@ -2512,19 +2540,27 @@ func (m *Manager) GetActiveSessions() []ActiveSessionInfo {
 	}
 	m.mu.RUnlock()
 
+	m.lastActiveMu.Lock()
+	defer m.lastActiveMu.Unlock()
+	prev := m.lastActive
+
 	var result []ActiveSessionInfo
 	createdAt := make(map[string]time.Time)
+	now := time.Now()
 	for _, s := range snapshot {
 
+		// TryLock so a busy session never stalls the stats collector. It is
+		// reported as it was last time rather than vanishing for a tick.
 		if !s.mu.TryLock() {
+			if info, ok := prev[s.ID]; ok {
+				info.BytesRead = s.BytesRead()
+				result = append(result, info)
+				createdAt[s.ID] = info.StartedAt
+			}
 			continue
 		}
 
-		for ip, lastSeen := range s.clients {
-			if time.Since(lastSeen) > 60*time.Second {
-				delete(s.clients, ip)
-			}
-		}
+		s.pruneStaleClients(now)
 		isActive := len(s.clients) > 0
 		if isActive {
 			clients := make([]string, 0, len(s.clients))
@@ -2564,6 +2600,10 @@ func (m *Manager) GetActiveSessions() []ActiveSessionInfo {
 		}
 		return result[i].ID < result[j].ID
 	})
+	m.lastActive = make(map[string]ActiveSessionInfo, len(result))
+	for _, info := range result {
+		m.lastActive[info.ID] = info
+	}
 	logger.Trace("session GetActiveSessions done", "sessions", len(snapshot), "active", len(result))
 	return result
 }
