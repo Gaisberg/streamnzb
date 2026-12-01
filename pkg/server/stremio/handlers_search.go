@@ -1635,6 +1635,15 @@ func logAttemptConfig(streamLabel, contentType, id string, plan *config.SearchQu
 		if params.Req.AbsoluteEpisode != "" {
 			attrs = append(attrs, "absolute_episode", params.Req.AbsoluteEpisode)
 		}
+		// The id names Stremio's season and episode; an air-date attempt asks
+		// by the date instead, so say what it asks for.
+		if config.NormalizeSearchTarget(attempt.Target) == config.SearchTargetAirDate {
+			attrs = append(attrs, "air_date", params.Req.AirDate)
+			if config.NormalizeSearchAddress(attempt.Address) == config.SearchAddressID {
+				season, episode := config.AirDateSearchTarget(params.Req.AirDate)
+				attrs = append(attrs, "search_season", season, "search_episode", episode)
+			}
+		}
 	}
 	logger.Debug("Search attempt", attrs...)
 	if entries, ok := query.SearchRequestNormalisationLogEntries(params.Metadata, contentType, accept.AcceptTitles()); ok {
