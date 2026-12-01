@@ -34,12 +34,14 @@ type Catalog struct {
 	Extra []CatalogExtra `json:"extra,omitempty"`
 }
 
-// CatalogExtra declares one extra a catalog supports (search, skip). Without
-// the declaration clients never send the extra, so search and pagination hang
-// off this.
+// CatalogExtra declares one extra a catalog supports (search, genre, skip).
+// Without the declaration clients never send the extra, so search, the genre
+// picker and pagination hang off this. Options lists the values a client may
+// pick from (the genre names).
 type CatalogExtra struct {
-	Name       string `json:"name"`
-	IsRequired bool   `json:"isRequired,omitempty"`
+	Name       string   `json:"name"`
+	IsRequired bool     `json:"isRequired,omitempty"`
+	Options    []string `json:"options,omitempty"`
 }
 
 func manifestVersion(version string) string {
@@ -76,16 +78,17 @@ func NewManifest(version string) *Manifest {
 // profile's enabled catalogs; with none (nil), the result is identical to the
 // stream-only manifest this addon always served. Derived per request so
 // config reloads and binding changes take effect without rebuilding the base
-// manifest. dropProviders suppresses catalogs of providers that currently
-// cannot serve — see enabledCatalogs.
+// manifest. genres supplies each catalog's genre options (nil declares none);
+// dropProviders suppresses catalogs of providers that currently cannot serve
+// — see enabledCatalogs.
 //
 // The value copy is shallow — fresh slices are assigned, never appended, so
 // the shared base manifest's backing arrays are never written.
-func (m *Manifest) ForProfile(profile *config.MetadataProfileConfig, dropProviders ...string) *Manifest {
+func (m *Manifest) ForProfile(profile *config.MetadataProfileConfig, genres GenreOptions, dropProviders ...string) *Manifest {
 	out := *m
 	if profile != nil {
 		out.Resources = []string{"stream", "catalog", "meta"}
-		out.Catalogs = enabledCatalogs(profile, dropProviders...)
+		out.Catalogs = enabledCatalogs(profile, genres, dropProviders...)
 	}
 	return &out
 }

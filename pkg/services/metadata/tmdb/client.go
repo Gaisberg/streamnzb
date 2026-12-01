@@ -974,18 +974,31 @@ type DiscoverFilters struct {
 	// MaxCert caps movie results at a US certification ("PG", "PG-13").
 	// Movies only — TMDB's TV discover has no certification filter.
 	MaxCert string
+	// SortBy overrides the popularity.desc default ("vote_average.desc").
+	SortBy string
+	// MinVotes is vote_count.gte; a rating sort needs it, or titles with a
+	// single perfect vote lead the listing.
+	MinVotes int
 }
 
-// Discover fetches one page of /discover/{movie|tv} sorted by popularity.
+// Discover fetches one page of /discover/{movie|tv}, sorted by popularity
+// unless filters.SortBy says otherwise.
 // lang is the display language tag, "" for the parameter-free English
 // default. Filters ride the query string, so every (filters, page, lang)
 // combination caches under its own key.
 func (c *Client) Discover(mediaType string, filters DiscoverFilters, page int, lang string) (*ListingResponse, error) {
 	params := url.Values{}
 	params.Set("page", strconv.Itoa(max(page, 1)))
-	params.Set("sort_by", "popularity.desc")
+	sortBy := filters.SortBy
+	if sortBy == "" {
+		sortBy = "popularity.desc"
+	}
+	params.Set("sort_by", sortBy)
 	if lang != "" {
 		params.Set("language", lang)
+	}
+	if filters.MinVotes > 0 {
+		params.Set("vote_count.gte", strconv.Itoa(filters.MinVotes))
 	}
 	if filters.Genres != "" {
 		params.Set("with_genres", filters.Genres)

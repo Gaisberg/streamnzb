@@ -19,7 +19,10 @@ type CatalogDef struct {
 	Provider       string `json:"provider"` // "tmdb" | "tvdb" | "kitsu" | "simkl" | "local"
 	SupportsSearch bool   `json:"supports_search"`
 	SupportsSkip   bool   `json:"supports_skip"`
-	DefaultEnabled bool   `json:"default_enabled"`
+	// SupportsGenre declares the genre extra, which clients render as the
+	// genre picker on their discover page (see catalog_genres.go).
+	SupportsGenre  bool `json:"-"`
+	DefaultEnabled bool `json:"default_enabled"`
 	// Kind selects the provider listing endpoint (trending, popular,
 	// top_rated, discover, ...). Dispatch detail, not part of the API payload.
 	Kind string `json:"-"`
@@ -51,12 +54,12 @@ type CatalogDef struct {
 // fresh install gets a clean board rather than every row at once; the rest
 // are opt-in from the Metadata page.
 var catalogRegistry = []CatalogDef{
-	{ID: "tmdb.trending.movie", Type: "movie", Name: "Trending Movies", Provider: "tmdb", Kind: "trending", SupportsSkip: true, DefaultEnabled: true},
-	{ID: "tmdb.trending.series", Type: "series", Name: "Trending Series", Provider: "tmdb", Kind: "trending", SupportsSkip: true, DefaultEnabled: true},
-	{ID: "tmdb.popular.movie", Type: "movie", Name: "Popular Movies", Provider: "tmdb", Kind: "popular", SupportsSkip: true},
-	{ID: "tmdb.popular.series", Type: "series", Name: "Popular Series", Provider: "tmdb", Kind: "popular", SupportsSkip: true},
-	{ID: "tmdb.top_rated.movie", Type: "movie", Name: "Top Rated Movies", Provider: "tmdb", Kind: "top_rated", SupportsSkip: true},
-	{ID: "tmdb.top_rated.series", Type: "series", Name: "Top Rated Series", Provider: "tmdb", Kind: "top_rated", SupportsSkip: true},
+	{ID: "tmdb.trending.movie", Type: "movie", Name: "Trending Movies", Provider: "tmdb", Kind: "trending", SupportsSkip: true, DefaultEnabled: true, SupportsGenre: true},
+	{ID: "tmdb.trending.series", Type: "series", Name: "Trending Series", Provider: "tmdb", Kind: "trending", SupportsSkip: true, DefaultEnabled: true, SupportsGenre: true},
+	{ID: "tmdb.popular.movie", Type: "movie", Name: "Popular Movies", Provider: "tmdb", Kind: "popular", SupportsSkip: true, SupportsGenre: true},
+	{ID: "tmdb.popular.series", Type: "series", Name: "Popular Series", Provider: "tmdb", Kind: "popular", SupportsSkip: true, SupportsGenre: true},
+	{ID: "tmdb.top_rated.movie", Type: "movie", Name: "Top Rated Movies", Provider: "tmdb", Kind: "top_rated", SupportsSkip: true, SupportsGenre: true},
+	{ID: "tmdb.top_rated.series", Type: "series", Name: "Top Rated Series", Provider: "tmdb", Kind: "top_rated", SupportsSkip: true, SupportsGenre: true},
 	{ID: "tmdb.now_playing.movie", Type: "movie", Name: "Now Playing in Theaters", Provider: "tmdb", Kind: "now_playing", SupportsSkip: true},
 	{ID: "tmdb.upcoming.movie", Type: "movie", Name: "Upcoming Movies", Provider: "tmdb", Kind: "upcoming", SupportsSkip: true},
 	{ID: "tmdb.on_the_air.series", Type: "series", Name: "Currently Airing Series", Provider: "tmdb", Kind: "on_the_air", SupportsSkip: true},
@@ -64,19 +67,19 @@ var catalogRegistry = []CatalogDef{
 	// so they stay dense under a rating cap instead of thinning out the way
 	// post-filtered general rows do. TMDB genre ids: 10751 family, 16
 	// animation, 10762 kids TV.
-	{ID: "tmdb.family.movie", Type: "movie", Name: "Family Movies", Provider: "tmdb", Kind: "discover", DiscoverGenres: "10751", CertCeiling: "7", SupportsSkip: true},
-	{ID: "tmdb.animated.movie", Type: "movie", Name: "Animated Movies", Provider: "tmdb", Kind: "discover", DiscoverGenres: "16", SupportsSkip: true},
-	{ID: "tmdb.family.series", Type: "series", Name: "Family Series", Provider: "tmdb", Kind: "discover", DiscoverGenres: "10751", SupportsSkip: true},
-	{ID: "tmdb.kids.series", Type: "series", Name: "Kids TV", Provider: "tmdb", Kind: "discover", DiscoverGenres: "10762", SupportsSkip: true},
+	{ID: "tmdb.family.movie", Type: "movie", Name: "Family Movies", Provider: "tmdb", Kind: "discover", DiscoverGenres: "10751", CertCeiling: "7", SupportsSkip: true, SupportsGenre: true},
+	{ID: "tmdb.animated.movie", Type: "movie", Name: "Animated Movies", Provider: "tmdb", Kind: "discover", DiscoverGenres: "16", SupportsSkip: true, SupportsGenre: true},
+	{ID: "tmdb.family.series", Type: "series", Name: "Family Series", Provider: "tmdb", Kind: "discover", DiscoverGenres: "10751", SupportsSkip: true, SupportsGenre: true},
+	{ID: "tmdb.kids.series", Type: "series", Name: "Kids TV", Provider: "tmdb", Kind: "discover", DiscoverGenres: "10762", SupportsSkip: true, SupportsGenre: true},
 	{ID: "tvdb.popular.series", Type: "series", Name: "Popular on TVDB", Provider: "tvdb", Kind: "popular", SupportsSkip: true},
 	{ID: "tvdb.new.series", Type: "series", Name: "New on TVDB", Provider: "tvdb", Kind: "new", SupportsSkip: true},
-	{ID: "kitsu.trending.anime", Type: "anime", Name: "Trending Anime", Provider: "kitsu", Kind: "trending", DefaultEnabled: true},
-	{ID: "kitsu.top_rated.anime", Type: "anime", Name: "Top Rated Anime", Provider: "kitsu", Kind: "top_rated", SupportsSkip: true},
-	{ID: "kitsu.popular.anime", Type: "anime", Name: "Most Popular Anime", Provider: "kitsu", Kind: "popular", SupportsSkip: true},
+	{ID: "kitsu.trending.anime", Type: "anime", Name: "Trending Anime", Provider: "kitsu", Kind: "trending", DefaultEnabled: true, SupportsGenre: true},
+	{ID: "kitsu.top_rated.anime", Type: "anime", Name: "Top Rated Anime", Provider: "kitsu", Kind: "top_rated", SupportsSkip: true, SupportsGenre: true},
+	{ID: "kitsu.popular.anime", Type: "anime", Name: "Most Popular Anime", Provider: "kitsu", Kind: "popular", SupportsSkip: true, SupportsGenre: true},
 	// Kitsu filters age ratings server-side (filter[ageRating]), so this row
 	// stays dense under a cap; the ceiling tightens from G,PG to G when the
 	// profile caps below 7.
-	{ID: "kitsu.kids.anime", Type: "anime", Name: "Kids Anime", Provider: "kitsu", Kind: "kids", CertCeiling: "7", SupportsSkip: true},
+	{ID: "kitsu.kids.anime", Type: "anime", Name: "Kids Anime", Provider: "kitsu", Kind: "kids", CertCeiling: "7", SupportsSkip: true, SupportsGenre: true},
 	// Simkl watchlists mirror the linked account's lists 1:1 — one row per
 	// Simkl status per media type (movies have no watching/hold on Simkl).
 	// They only surface for selection once an account is linked (the API
@@ -331,13 +334,14 @@ func externalSourceLabel(source config.ExternalCatalogConfig) string {
 }
 
 // enabledCatalogs renders the profile's manifest entries: the enabled browse
-// catalogs (with their skip extras), plus the hidden search carriers — their
+// catalogs (with their genre and skip extras), plus the hidden search carriers — their
 // required search extra keeps them off the client's board while making every
 // content type searchable regardless of which browse rows the profile picked.
 // dropProviders suppresses providers that currently cannot serve (a Simkl row
 // with no account linked would render as a permanently empty board row); the
-// toggles themselves stay saved for when the provider comes back.
-func enabledCatalogs(profile *config.MetadataProfileConfig, dropProviders ...string) []Catalog {
+// toggles themselves stay saved for when the provider comes back. genres
+// names the genre options a catalog offers; nil declares no genre extras.
+func enabledCatalogs(profile *config.MetadataProfileConfig, genres GenreOptions, dropProviders ...string) []Catalog {
 	if profile == nil {
 		return nil
 	}
@@ -353,6 +357,11 @@ func enabledCatalogs(profile *config.MetadataProfileConfig, dropProviders ...str
 			continue
 		}
 		cat := Catalog{Type: def.Type, ID: def.ID, Name: def.Name}
+		if def.SupportsGenre && genres != nil {
+			if options := genres(def); len(options) > 0 {
+				cat.Extra = append(cat.Extra, CatalogExtra{Name: "genre", Options: options})
+			}
+		}
 		if def.SupportsSkip {
 			cat.Extra = append(cat.Extra, CatalogExtra{Name: "skip"})
 		}

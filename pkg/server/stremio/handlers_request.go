@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -58,12 +59,8 @@ func (s *Server) SetupRoutes(mux *http.ServeMux) {
 				if err == nil && stream != nil {
 					authenticatedStream = stream
 
-					if len(parts) > 1 {
-						path = "/" + parts[1]
-					} else {
-						path = "/"
-					}
-					r.URL.Path = path
+					stripTokenSegment(r.URL)
+					path = r.URL.Path
 
 					r = r.WithContext(auth.ContextWithStream(r.Context(), stream))
 
@@ -122,6 +119,27 @@ func (s *Server) SetupRoutes(mux *http.ServeMux) {
 	mux.Handle("/", finalHandler)
 }
 
+// stripTokenSegment drops the leading stream-token segment from u, in the
+// escaped form as well as the decoded one. A handler that must tell an encoded
+// "&" or "/" from a literal one (catalog extras) reads EscapedPath, which
+// silently falls back to re-encoding Path once RawPath no longer matches it —
+// and that re-encoding cannot know "%26" was ever there.
+func stripTokenSegment(u *url.URL) {
+	rest := func(p string) string {
+		parts := strings.SplitN(strings.TrimPrefix(p, "/"), "/", 2)
+		if len(parts) < 2 {
+			return "/"
+		}
+		return "/" + parts[1]
+	}
+	escaped := rest(u.EscapedPath())
+	u.Path = rest(u.Path)
+	u.RawPath = ""
+	if escaped != u.Path {
+		u.RawPath = escaped
+	}
+}
+
 func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 	logger.Debug("Manifest request", "remote", r.RemoteAddr)
 
@@ -141,7 +159,8 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 		streamName = stream.Username
 		addonName = stream.AddonName
 	}
-	data, err := manifest.ForProfile(s.metadataProfileFor(stream), s.unavailableCatalogProviders()...).ToJSONForDevice(isAdmin, streamName, addonName)
+	profile := s.metadataProfileFor(stream)
+	data, err := manifest.ForProfile(profile, s.catalogGenreOptions(profile), s.unavailableCatalogProviders()...).ToJSONForDevice(isAdmin, streamName, addonName)
 	if err != nil {
 		http.Error(w, "Failed to generate manifest", http.StatusInternalServerError)
 		return

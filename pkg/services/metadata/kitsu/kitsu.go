@@ -428,6 +428,23 @@ func (c *Client) GetAnimeKidsListing(ctx context.Context, offset int, ratings st
 	return c.getListing(ctx, fmt.Sprintf("/anime?filter[ageRating]=%s&sort=-userCount&page[limit]=20&page[offset]=%d", ratings, offset))
 }
 
+// GetAnimeCategoryListing fetches one page of anime in a Kitsu category
+// (its slug, "slice-of-life"), ordered like the listing kind it narrows:
+// "top_rated" by average rating, anything else by user count — the trending
+// feed itself takes no filters. ratings, when set, restricts age ratings the
+// way GetAnimeKidsListing does.
+func (c *Client) GetAnimeCategoryListing(ctx context.Context, kind, category, ratings string, offset int) ([]AnimeListing, error) {
+	sort := "-userCount"
+	if kind == "top_rated" {
+		sort = "-averageRating"
+	}
+	path := fmt.Sprintf("/anime?filter[categories]=%s", url.QueryEscape(category))
+	if ratings != "" {
+		path += "&filter[ageRating]=" + ratings
+	}
+	return c.getListing(ctx, path+fmt.Sprintf("&sort=%s&page[limit]=20&page[offset]=%d", sort, offset))
+}
+
 // SearchAnime searches anime by text with offset pagination.
 func (c *Client) SearchAnime(ctx context.Context, text string, offset int) ([]AnimeListing, error) {
 	text = strings.TrimSpace(text)

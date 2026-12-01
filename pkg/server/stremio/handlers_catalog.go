@@ -66,9 +66,12 @@ const (
 // Watching, Because You Watched) are per-stream. Profile is the requesting
 // stream's resolved metadata profile.
 type catalogRequest struct {
-	Type       string
-	ID         string
-	Search     string
+	Type   string
+	ID     string
+	Search string
+	// Genre is the genre extra: one of the option names the manifest
+	// declared for the catalog, in the profile's display language.
+	Genre      string
 	Skip       int
 	StreamName string
 	Profile    *config.MetadataProfileConfig
@@ -241,7 +244,7 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, ok := parseCatalogPath(r.URL.Path)
+	req, ok := parseCatalogPath(r.URL.EscapedPath())
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -271,8 +274,14 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 
 // parseCatalogPath splits "/catalog/{type}/{id}.json" or
 // "/catalog/{type}/{id}/{extra}.json", where extra is a URL-encoded query
-// string ("search=dune", "skip=40"). Existing user catalog ids can contain
-// slashes, so the optional extra is detected from the final query segment.
+// string ("search=dune", "genre=Comedy&skip=40"). Existing user catalog ids
+// can contain slashes, so the optional extra is detected from the final query
+// segment.
+//
+// path must be the escaped path (URL.EscapedPath): extra values are decoded
+// exactly once, by the query parser, so an encoded "&" stays inside its value
+// ("genre=Action%20%26%20Adventure") and an encoded "/" never splits a
+// segment. Decoding first would cut "Action & Adventure" down to "Action".
 func parseCatalogPath(path string) (catalogRequest, bool) {
 	path = strings.TrimPrefix(path, "/catalog/")
 	path = strings.TrimSuffix(path, ".json")
@@ -280,17 +289,29 @@ func parseCatalogPath(path string) (catalogRequest, bool) {
 	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
 		return catalogRequest{}, false
 	}
-	req := catalogRequest{Type: parts[0], ID: strings.Join(parts[1:], "/")}
+	segments := parts
+	var extra url.Values
 	if len(parts) >= 3 && strings.Contains(parts[len(parts)-1], "=") {
-		extra, err := url.ParseQuery(parts[len(parts)-1])
-		if err != nil {
+		var err error
+		if extra, err = url.ParseQuery(parts[len(parts)-1]); err != nil {
 			return catalogRequest{}, false
 		}
-		req.ID = strings.Join(parts[1:len(parts)-1], "/")
-		if req.ID == "" {
+		segments = parts[:len(parts)-1]
+	}
+	decoded := make([]string, len(segments))
+	for i, segment := range segments {
+		var err error
+		if decoded[i], err = url.PathUnescape(segment); err != nil {
 			return catalogRequest{}, false
 		}
+	}
+	req := catalogRequest{Type: decoded[0], ID: strings.Join(decoded[1:], "/")}
+	if req.ID == "" {
+		return catalogRequest{}, false
+	}
+	if extra != nil {
 		req.Search = strings.TrimSpace(extra.Get("search"))
+		req.Genre = strings.TrimSpace(extra.Get("genre"))
 		if skip, err := strconv.Atoi(extra.Get("skip")); err == nil && skip > 0 {
 			req.Skip = skip
 		}
@@ -302,14 +323,15 @@ func parseCatalogPath(path string) (catalogRequest, bool) {
 // this profile may read it. The hidden search carriers answer for every
 // profile, but only with a query — their search extra is declared required, so
 // a bare listing request is a client ignoring the manifest. Browse catalogs
-// must be enabled on the profile, and only take a query when they support one.
+// must be enabled on the profile, and only take a query or a genre when they
+// support one.
 func resolveCatalogDef(profile *config.MetadataProfileConfig, req catalogRequest) (CatalogDef, bool) {
 	if def, ok := searchCatalogDefByID(profile, req.ID); ok {
 		return def, def.Type == req.Type && req.Search != ""
 	}
 	for _, d := range enabledCatalogDefs(profile) {
 		if d.ID == req.ID && d.Type == req.Type {
-			return d, req.Search == "" || d.SupportsSearch
+			return d, (req.Search == "" || d.SupportsSearch) && (req.Genre == "" || d.SupportsGenre)
 		}
 	}
 	return CatalogDef{}, false
@@ -347,8 +369,12 @@ func (s *Server) serveCatalog(ctx context.Context, def CatalogDef, req catalogRe
 	// not remove overlaps with an earlier board row: apart from making a saved
 	// list incomplete, a shortened Stremio page makes Jellyfin clients believe
 	// they reached the end and they never request the later pages.
+	//
+	// A genre page is a filtered view the user asked for, not a board row:
+	// thinning it by the unfiltered rows above would hide titles that belong
+	// in the genre.
 	switch {
-	case req.Search == "" && catalogUsesCrossDedup(def) && len(metas) > 0:
+	case req.Search == "" && req.Genre == "" && catalogUsesCrossDedup(def) && len(metas) > 0:
 		metas = filterHigherRankedDuplicates(metas, s.higherRankedCatalogIDs(ctx, req.Profile, def), previewIDKeys)
 	case req.Search != "" && def.Kind == "search" && len(metas) > 0:
 		metas = filterHigherRankedDuplicates(metas, s.higherRankedSearchKeys(ctx, req.Profile, def, req.Search), s.canonicalKeysFor(def.Type))
@@ -1140,12 +1166,24 @@ func (s *Server) tmdbCatalog(_ context.Context, def CatalogDef, req catalogReque
 	switch {
 	case req.Search != "":
 		resp, err = rt.tmdbClient.SearchByType(mediaType, req.Search, page, req.Profile.EffectiveLanguage())
-	case def.Kind == "discover":
+	case def.Kind == "discover" || req.Genre != "":
 		filters := tmdb.DiscoverFilters{Genres: def.DiscoverGenres}
+		if req.Genre != "" {
+			genreID, err := s.tmdbGenreID(mediaType, req.Genre, req.Profile.EffectiveLanguage())
+			if err != nil || genreID == 0 {
+				// An unknown name is a stale client URL (the profile's
+				// language changed since the manifest was read): empty page.
+				return nil, err
+			}
+			filters.Genres = joinGenreIDs(def.DiscoverGenres, genreID)
+			if def.Kind == "top_rated" {
+				filters.SortBy, filters.MinVotes = "vote_average.desc", tmdbTopRatedMinVotes
+			}
+		}
 		// Movies push the ceiling upstream (certification.lte) so the row
 		// stays dense under a cap; TV discover has no certification filter,
 		// so series rows rely on the post-filter below.
-		if ceiling := catalogCertCeilingAge(def, req.Profile); ceiling >= 0 && mediaType == "movie" {
+		if ceiling := catalogCertCeilingAge(def, req.Profile); ceiling >= 0 && mediaType == "movie" && def.Kind == "discover" {
 			filters.MaxCert = certification.USMovieCertLTE(ceiling)
 		}
 		resp, err = rt.tmdbClient.Discover(mediaType, filters, page, req.Profile.EffectiveLanguage())
@@ -1356,6 +1394,16 @@ func (s *Server) kitsuCatalog(ctx context.Context, def CatalogDef, req catalogRe
 	switch {
 	case req.Search != "":
 		listings, err = s.kitsuClient.SearchAnime(ctx, req.Search, req.Skip)
+	case req.Genre != "":
+		category, ok := kitsuGenreSlug(req.Genre)
+		if !ok {
+			return nil, nil
+		}
+		ratings := ""
+		if def.Kind == "kids" {
+			ratings = certification.KitsuRatingsLTE(catalogCertCeilingAge(def, req.Profile))
+		}
+		listings, err = s.kitsuClient.GetAnimeCategoryListing(ctx, def.Kind, category, ratings, req.Skip)
 	case def.Kind == "kids":
 		// Kitsu filters age ratings server-side; the profile cap tightens the
 		// catalog's built-in G,PG ceiling to G when it caps below 7.

@@ -135,23 +135,13 @@ func (s *Server) Genres(stream *auth.Stream, contentType string) ([]Genre, error
 	if profile == nil {
 		return nil, ErrMetadataDisabled
 	}
-	rt := s.runtime()
-	if rt.tmdbClient == nil {
-		return nil, nil
-	}
-	mediaType := "tv"
-	if contentType == "movie" {
-		mediaType = "movie"
-	}
-	list, err := rt.tmdbClient.GenreList(mediaType, profile.EffectiveLanguage())
+	list, err := s.tmdbGenres(tmdbMediaType(contentType), profile.EffectiveLanguage())
 	if err != nil {
 		return nil, err
 	}
 	out := make([]Genre, 0, len(list))
 	for _, g := range list {
-		if g.Name != "" {
-			out = append(out, Genre{ID: g.ID, Name: g.Name})
-		}
+		out = append(out, Genre{ID: g.ID, Name: g.Name})
 	}
 	return out, nil
 }
