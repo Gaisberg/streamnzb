@@ -631,6 +631,45 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
         </div>
       </div>
 
+      {stats?.download_client && (
+        <Card className="overflow-hidden">
+          <CardHeader>
+            <div className="flex items-center gap-2">
+              <MonitorPlay className="h-5 w-5 text-primary" />
+              <CardTitle className="text-lg font-semibold tracking-tight">Download client</CardTitle>
+            </div>
+            <CardDescription>Releases handed over by Radarr and Sonarr through the SABnzbd-compatible API.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              {[
+                ['Queued', stats.download_client.queued],
+                ['Validating', stats.download_client.validating],
+                ['Completed', stats.download_client.completed],
+                ['Failed', stats.download_client.failed],
+              ].map(([label, value]) => (
+                <div key={label} className="space-y-1">
+                  <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">{label}</p>
+                  <p className={cn("text-2xl font-bold tabular-nums", label === 'Failed' && value > 0 ? "text-destructive" : "text-primary")}>{value}</p>
+                </div>
+              ))}
+            </div>
+            {stats.download_client.failure_reasons && (
+              <div className="mt-4 flex flex-wrap gap-2">
+                {Object.entries(stats.download_client.failure_reasons)
+                  .sort((a, b) => b[1] - a[1])
+                  .map(([reason, count]) => (
+                    <Badge key={reason} variant="outline" className="gap-1.5">
+                      <span className="tabular-nums font-semibold">{count}</span>
+                      <span className="text-muted-foreground">{reason}</span>
+                    </Badge>
+                  ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       <Dialog open={Boolean(activeSessionToClose)} onOpenChange={(open) => { if (!open) setActiveSessionToClose(null) }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>

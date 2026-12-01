@@ -24,7 +24,12 @@ type SevenZipBlueprint struct {
 	AESSalt       []byte
 	AESIV         []byte
 	KDFIterations int
-	Target        EpisodeTarget
+	// AESKey is the key derive7zAESKey produced from the password and salt,
+	// kept once derived: the derivation is a half-million SHA-256 rounds,
+	// seconds on a small ARM box, and it was paid on every open of an
+	// encrypted release until the blueprint began to be stored.
+	AESKey []byte
+	Target EpisodeTarget
 }
 
 func CreateSevenZipBlueprint(ctx context.Context, files []UnpackableFile, firstVolName string, password string, target EpisodeTarget) (*SevenZipBlueprint, error) {

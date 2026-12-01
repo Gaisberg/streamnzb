@@ -1584,6 +1584,7 @@ func (s *Server) purgeFailedRelease(sess *session.Session, reason string, durabl
 			if releaseTitle != "" && !copyOnly {
 				libStore.MarkStatusByTitle(releaseTitle, persistence.LibraryStatusBad, reason)
 			}
+			s.libraryRowsWentBad(reason)
 		}
 		// 1b. Persist the verdict so the release stays filtered across restarts —
 		// in-memory cache purges alone let the indexer re-offer the same broken
@@ -2502,6 +2503,7 @@ func (s *Server) saveSessionToLibrary(sess *session.Session, bp unpack.Blueprint
 	contentID := ""
 	season := 0
 	episode := 0
+	airDate := ""
 	var imdbID, tmdbID, tvdbID, kitsuID string
 
 	if sess.ContentIDs != nil {
@@ -2515,7 +2517,8 @@ func (s *Server) saveSessionToLibrary(sess *session.Session, bp unpack.Blueprint
 		// A series row has an episode, or is a season-less or air-dated
 		// one (a daily show whose date TVDB could not place). Only a play
 		// with none of those is a film.
-		if season > 0 || episode > 0 || sess.ContentIDs.Seasonless || sess.ContentIDs.AirDate != "" {
+		airDate = strings.TrimSpace(sess.ContentIDs.AirDate)
+		if season > 0 || episode > 0 || sess.ContentIDs.Seasonless || airDate != "" {
 			contentType = "series"
 		}
 	}
@@ -2529,6 +2532,7 @@ func (s *Server) saveSessionToLibrary(sess *session.Session, bp unpack.Blueprint
 		KitsuID:       kitsuID,
 		Season:        season,
 		Episode:       episode,
+		AirDate:       airDate,
 		ReleaseTitle:  rel.Title,
 		DetailsURL:    rel.DetailsURL,
 		IndexerName:   rel.Indexer,

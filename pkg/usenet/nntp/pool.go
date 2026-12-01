@@ -18,6 +18,19 @@ import (
 // against the account alongside whatever pool replaced it.
 var ErrPoolClosed = errors.New("nntp: pool closed")
 
+// ErrProviderSaturated is returned instead of dialling while a provider is
+// refusing new connections for the account ("too many connections", 502
+// "connection limit reached"): another application holds the rest of the
+// allowance. Dialling again would only cost the round trip and the same
+// refusal; the caller moves to another provider, and this one is tried
+// again when its backoff ends.
+var ErrProviderSaturated = errors.New("nntp: provider refused another connection for this account; backing off")
+
+const (
+	saturationBackoffMin = 2 * time.Second
+	saturationBackoffMax = 30 * time.Second
+)
+
 // dialTarget is everything a dial needs, snapshotted under the pool lock so a
 // concurrent Reconfigure cannot hand a dial half of the old settings and half
 // of the new.
@@ -60,6 +73,72 @@ type ClientPool struct {
 
 	mu     sync.Mutex
 	closed bool
+
+	// saturatedUntil is when the pool may dial again after the provider
+	// refused a connection for the account; saturationBackoff doubles on
+	// each refusal in a row and resets on a dial that succeeds.
+	satMu             sync.Mutex
+	saturatedUntil    time.Time
+	saturationBackoff time.Duration
+
+	// waitLogAt and waitLogSuppressed rate-limit the slow-wait debug line:
+	// a saturated pool sees a slow wait on every call, thousands a minute,
+	// and the log is for noticing the condition, not counting it.
+	waitLogMu         sync.Mutex
+	waitLogAt         time.Time
+	waitLogSuppressed int
+}
+
+// slowWaitLogEvery is the least time between two slow-wait log lines per pool.
+const slowWaitLogEvery = 5 * time.Second
+
+// logSlowWait reports a wait for a connection that crossed the threshold, at
+// most once per slowWaitLogEvery per pool, with how many it did not report.
+func (p *ClientPool) logSlowWait(host string, wait time.Duration, result string) {
+	p.waitLogMu.Lock()
+	now := time.Now()
+	if now.Sub(p.waitLogAt) < slowWaitLogEvery {
+		p.waitLogSuppressed++
+		p.waitLogMu.Unlock()
+		return
+	}
+	suppressed := p.waitLogSuppressed
+	p.waitLogSuppressed = 0
+	p.waitLogAt = now
+	p.waitLogMu.Unlock()
+	logger.Debug("NNTP pool wait exceeded threshold", "host", host, "wait", wait, "result", result, "also_suppressed", suppressed)
+}
+
+// saturated reports a provider still in its backoff after refusing a
+// connection; established connections are unaffected, only dialling waits.
+func (p *ClientPool) saturated() bool {
+	p.satMu.Lock()
+	defer p.satMu.Unlock()
+	return time.Now().Before(p.saturatedUntil)
+}
+
+func (p *ClientPool) noteConnectionLimit() {
+	p.satMu.Lock()
+	switch {
+	case p.saturationBackoff == 0:
+		p.saturationBackoff = saturationBackoffMin
+	case p.saturationBackoff < saturationBackoffMax:
+		p.saturationBackoff *= 2
+		if p.saturationBackoff > saturationBackoffMax {
+			p.saturationBackoff = saturationBackoffMax
+		}
+	}
+	p.saturatedUntil = time.Now().Add(p.saturationBackoff)
+	backoff := p.saturationBackoff
+	p.satMu.Unlock()
+	logger.Debug("NNTP provider at its connection limit; not dialling it for a while", "host", p.Host(), "backoff", backoff, "established", p.established.Load())
+}
+
+func (p *ClientPool) noteDialOK() {
+	p.satMu.Lock()
+	p.saturationBackoff = 0
+	p.saturatedUntil = time.Time{}
+	p.satMu.Unlock()
 }
 
 func NewClientPool(host string, port int, ssl bool, user, pass string, maxConn int) *ClientPool {
@@ -201,6 +280,9 @@ func (p *ClientPool) dial(target dialTarget, budget *connBudget, generation uint
 // dialWithPermit takes a permit on the pool's current budget without waiting
 // and dials under it. ok is false when no permit was free.
 func (p *ClientPool) dialWithPermit() (c *Client, ok bool, err error) {
+	if p.saturated() {
+		return nil, true, ErrProviderSaturated
+	}
 	target, budget, generation := p.snapshot()
 	if !budget.tryAcquire() {
 		return nil, false, nil
@@ -208,8 +290,12 @@ func (p *ClientPool) dialWithPermit() (c *Client, ok bool, err error) {
 	c, err = p.dial(target, budget, generation)
 	if err != nil {
 		budget.release()
+		if IsConnectionLimit(err) {
+			p.noteConnectionLimit()
+		}
 		return nil, true, err
 	}
+	p.noteDialOK()
 	return c, true, nil
 }
 
@@ -443,7 +529,7 @@ func (p *ClientPool) Get(ctx context.Context) (*Client, error) {
 		case <-ctx.Done():
 			budget.cancel(w)
 			if wait := time.Since(waitStarted); wait >= 250*time.Millisecond {
-				logger.Debug("NNTP pool wait exceeded threshold", "host", host, "wait", wait, "result", "context_canceled")
+				p.logSlowWait(host, wait, "context_canceled")
 			}
 			logger.VerboseNNTP("pool.Get ctx.Done (blocking)", "host", host)
 			// Say what was being waited for: a connection test that times out
@@ -454,7 +540,7 @@ func (p *ClientPool) Get(ctx context.Context) (*Client, error) {
 		case c := <-p.idleClients:
 			budget.cancel(w)
 			if wait := time.Since(waitStarted); wait >= 250*time.Millisecond {
-				logger.Debug("NNTP pool wait exceeded threshold", "host", host, "wait", wait, "result", "idle_client")
+				p.logSlowWait(host, wait, "idle_client")
 			}
 			logger.VerboseNNTP("nntp pool Get from idle (after block)", "host", host)
 			if c = p.checkoutIdle(c); c == nil {
@@ -478,7 +564,7 @@ func (p *ClientPool) Get(ctx context.Context) (*Client, error) {
 				return nil, err
 			}
 			if wait >= 250*time.Millisecond {
-				logger.Debug("NNTP pool wait exceeded threshold", "host", host, "wait", wait, "result", "new_client")
+				p.logSlowWait(host, wait, "new_client")
 			}
 			logger.VerboseNNTP("nntp pool Get new client (after block)", "host", host)
 			return c, nil

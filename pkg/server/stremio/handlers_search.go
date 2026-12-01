@@ -776,7 +776,7 @@ func (s *Server) buildRawSearchResult(ctx context.Context, contentType, id strin
 			season = params.ContentIDs.Season
 			episode = params.ContentIDs.Episode
 		}
-		libItems, _ := s.attemptRecorder.LibraryStore().GetCandidatesByIDs(contentType, params.Req.IMDbID, params.Req.TMDBID, params.Req.TVDBID, params.Req.KitsuID, season, episode)
+		libItems, _ := s.attemptRecorder.LibraryStore().GetCandidatesByIDs(contentType, params.Req.IMDbID, params.Req.TMDBID, params.Req.TVDBID, params.Req.KitsuID, season, episode, requestAirDate(params.ContentIDs))
 		for _, item := range libItems {
 			rel := convertLibraryItemToRelease(item)
 			if rel != nil {

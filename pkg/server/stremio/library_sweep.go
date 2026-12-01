@@ -96,4 +96,7 @@ func (s *Server) sweepStaleLibraryItems(ttl time.Duration) {
 	if verified > 0 || expired > 0 {
 		logger.Info("Library freshness sweep completed", "checked", len(items), "verified", verified, "marked_bad", expired)
 	}
+	if expired > 0 {
+		s.libraryRowsWentBad("articles no longer available")
+	}
 }

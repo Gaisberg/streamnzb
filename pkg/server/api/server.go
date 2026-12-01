@@ -39,12 +39,16 @@ type Server struct {
 	// nfsServer is the running library export, nil when off. nfsFactory
 	// builds a fresh one when a reload changes its listener settings; the
 	// wiring (streams, library, opener) lives in main, so main supplies it.
-	nfsServer     *nfs.Server
-	nfsFactory    func(host string, port int) *nfs.Server
-	indexer       indexer.Indexer
-	indexerCaps   map[string]*indexer.Caps
-	streamManager *auth.StreamManager
-	app           *app.App
+	nfsServer  *nfs.Server
+	nfsFactory func(host string, port int) *nfs.Server
+	// downloadClientStats reports the SABnzbd-compatible API's job counts
+	// for the dashboard; nil until main wires it in, and it returns nil
+	// while the API is off.
+	downloadClientStats func() *DownloadClientStats
+	indexer             indexer.Indexer
+	indexerCaps         map[string]*indexer.Caps
+	streamManager       *auth.StreamManager
+	app                 *app.App
 
 	// loginThrottle backs off repeated failed admin logins per client address.
 	// Usable at its zero value, so it needs no wiring in the constructors.
@@ -300,6 +304,14 @@ func (s *Server) SetNFSExport(current *nfs.Server, factory func(host string, por
 }
 
 // NFSServer returns the running library export, or nil when it is off.
+// SetDownloadClientStats wires the download-client API's job counts into
+// the dashboard stats.
+func (s *Server) SetDownloadClientStats(fn func() *DownloadClientStats) {
+	s.mu.Lock()
+	s.downloadClientStats = fn
+	s.mu.Unlock()
+}
+
 func (s *Server) NFSServer() *nfs.Server {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

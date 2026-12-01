@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -436,5 +437,32 @@ func TestGetConfigListsConfiguredAndLearnedCategories(t *testing.T) {
 	var stored []string
 	if found, _ := h.state.Get(categoriesStateKey, &stored); !found || len(stored) != 1 || stored[0] != "anime-sonarr" {
 		t.Fatalf("learned category must be persisted: found=%v %v", found, stored)
+	}
+}
+
+func TestStatsCountJobsAndReasons(t *testing.T) {
+	h := newHarness(t, func(req stremio.IngestRequest) ([]*persistence.LibraryItem, error) {
+		if strings.Contains(req.Name, "Bad") {
+			return nil, fmt.Errorf("%w: stat check: segment unavailable: first segment not found (430)", stremio.ErrIngestRejected)
+		}
+		return []*persistence.LibraryItem{{ID: req.Name, ReleaseTitle: req.Name, MediaFileName: "a.mkv", MediaFileSize: 1, Status: "good"}}, nil
+	})
+	h.addfile("Good.S01E01-GRP", "tv", h.token)
+	<-h.ingests
+	h.addfile("Bad.S01E02-GRP", "tv", h.token)
+	<-h.ingests
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		st := h.s.Stats()
+		if st.Completed == 1 && st.Failed == 1 {
+			if st.Reasons["missing articles"] != 1 {
+				t.Fatalf("reasons: %v", st.Reasons)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stats never settled: %+v", st)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

@@ -241,3 +241,37 @@ func TestSerializeBlueprintSkipsUnreusableKinds(t *testing.T) {
 		t.Error("a direct blueprint with no file name cannot be re-linked")
 	}
 }
+
+func TestSevenZipBlueprintRoundTrips(t *testing.T) {
+	v1 := &stubFile{name: "x.7z.001"}
+	v2 := &stubFile{name: "x.7z.002"}
+	bp := &SevenZipBlueprint{
+		MainFileName: "movie.mkv", TotalSize: 100, FileOffset: 32, PackedSize: 112,
+		Files: []UnpackableFile{v1, v2}, Encrypted: true,
+		AESSalt: []byte{1, 2}, AESIV: make([]byte, 16), KDFIterations: 19, AESKey: make([]byte, 32),
+		Target: EpisodeTarget{Season: 1, Episode: 2},
+	}
+	data, ok := SerializeBlueprint(bp, []UnpackableFile{v1, v2})
+	if !ok {
+		t.Fatal("7z blueprint must serialise")
+	}
+	fresh1 := &stubFile{name: "x.7z.001"}
+	fresh2 := &stubFile{name: "x.7z.002"}
+	got, ok := RehydrateBlueprint(data, []UnpackableFile{fresh2, fresh1})
+	if !ok {
+		t.Fatal("7z blueprint must rehydrate")
+	}
+	zb, ok := got.(*SevenZipBlueprint)
+	if !ok {
+		t.Fatalf("rehydrated as %T", got)
+	}
+	if zb.MainFileName != "movie.mkv" || zb.FileOffset != 32 || zb.PackedSize != 112 || !zb.Encrypted || zb.KDFIterations != 19 || len(zb.AESKey) != 32 {
+		t.Fatalf("fields lost: %+v", zb)
+	}
+	if len(zb.Files) != 2 || zb.Files[0] != fresh1 || zb.Files[1] != fresh2 {
+		t.Fatal("volumes must relink to the live files in the stored order")
+	}
+	if _, ok := RehydrateBlueprint(data, []UnpackableFile{fresh1}); ok {
+		t.Fatal("a missing volume must fall back to a rescan")
+	}
+}

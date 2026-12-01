@@ -750,6 +750,74 @@ func declaredSize(data []byte) int64 {
 	}
 }
 
+// Stats counts the download client's jobs: what is waiting, what is being
+// validated, and how the finished ones ended, with failures grouped by the
+// reason the client was given. The dashboard shows it, since the indexer
+// cards only count StreamNZB's own grabs and an *arr-fed instance would
+// otherwise look idle.
+type Stats struct {
+	Queued     int            `json:"queued"`
+	Validating int            `json:"validating"`
+	Completed  int            `json:"completed"`
+	Failed     int            `json:"failed"`
+	Reasons    map[string]int `json:"failure_reasons,omitempty"`
+	// LastCompletedAt and LastFailedAt are the newest of each, zero when none.
+	LastCompletedAt time.Time `json:"last_completed_at,omitempty"`
+	LastFailedAt    time.Time `json:"last_failed_at,omitempty"`
+}
+
+func (s *Server) Stats() Stats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := Stats{Reasons: map[string]int{}}
+	for _, j := range s.queue {
+		if j.Started.IsZero() {
+			st.Queued++
+		} else {
+			st.Validating++
+		}
+	}
+	for _, j := range s.history {
+		switch j.Status {
+		case statusCompleted:
+			st.Completed++
+			if j.Completed.After(st.LastCompletedAt) {
+				st.LastCompletedAt = j.Completed
+			}
+		case statusFailed:
+			st.Failed++
+			st.Reasons[failureBucket(j.FailMessage)]++
+			if j.Completed.After(st.LastFailedAt) {
+				st.LastFailedAt = j.Completed
+			}
+		}
+	}
+	if len(st.Reasons) == 0 {
+		st.Reasons = nil
+	}
+	return st
+}
+
+// failureBucket folds a job's failure message into a short reason.
+func failureBucket(msg string) string {
+	m := strings.ToLower(msg)
+	switch {
+	case strings.Contains(m, "430") || strings.Contains(m, "segment unavailable") || strings.Contains(m, "missing on all providers"):
+		return "missing articles"
+	case strings.Contains(m, "could not all be verified"):
+		return "unverified articles"
+	case strings.Contains(m, "no content files") || strings.Contains(m, "no suitable media") || strings.Contains(m, "compressed"):
+		return "no playable media"
+	case strings.Contains(m, "ffprobe"):
+		return "unreadable media"
+	case strings.Contains(m, "timed out"):
+		return "timed out"
+	case strings.Contains(m, "cancelled"):
+		return "cancelled"
+	}
+	return "other"
+}
+
 // --- worker ------------------------------------------------------------
 
 func (s *Server) worker() {

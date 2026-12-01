@@ -221,3 +221,48 @@ func TestSelectDirectFileIndexDateOnlyNamesNeedTheExactDate(t *testing.T) {
 		t.Fatalf("several date-named files, one exact: idx=%d err=%v, want the exact one", idx, err)
 	}
 }
+
+func TestSelectEpisodeCandidatePinnedByFileName(t *testing.T) {
+	candidates := []namedEpisodeCandidate{
+		{Name: "pack/Show.S01E01.mkv", Size: 10, Order: 0},
+		{Name: "pack/Show.S01E02.mkv", Size: 20, Order: 1},
+	}
+	got, ok := selectEpisodeCandidate(candidates, EpisodeTarget{File: "Show.S01E01.mkv"})
+	if !ok || got.Name != "pack/Show.S01E01.mkv" {
+		t.Fatalf("pin by name: ok=%v got=%+v", ok, got)
+	}
+	if _, ok := selectEpisodeCandidate(candidates, EpisodeTarget{File: "Show.S01E09.mkv"}); ok {
+		t.Fatal("a pin that names nothing in the archive must not match")
+	}
+}
+
+func TestMediaEntryNames(t *testing.T) {
+	parts := []filePart{
+		{name: "a/E01.mkv", isMedia: true}, {name: "a/E01.mkv", isMedia: true},
+		{name: "a/sample.nfo"}, {name: "a/E02.mkv", isMedia: true},
+	}
+	got := mediaEntryNames(parts)
+	if len(got) != 2 || got[0] != "a/E01.mkv" || got[1] != "a/E02.mkv" {
+		t.Fatalf("entries: %v", got)
+	}
+}
+
+func TestSelectMainFileHonoursPin(t *testing.T) {
+	parts := []filePart{
+		{name: "Show.S01E08.mkv", isMedia: true, packedSize: 10},
+		{name: "Show.S01E01.mkv", isMedia: true, packedSize: 5},
+	}
+	got, err := selectMainFile(parts, EpisodeTarget{Season: 1, File: "Show.S01E01.mkv"})
+	if err != nil || got != "Show.S01E01.mkv" {
+		t.Fatalf("pin: got %q err %v", got, err)
+	}
+	if _, err := selectMainFile(parts, EpisodeTarget{Season: 1, File: "Show.S01E03.mkv"}); !errors.Is(err, errPinnedEntryNotInScan) {
+		t.Fatalf("a pin the scan has not reached must say so, got %v", err)
+	}
+	// A pin that names an NZB-level file (the content set) rather than an
+	// archive entry must not break ordinary selection.
+	got, err = selectMainFile(parts, EpisodeTarget{Season: 1, Episode: 8, File: "Show.S01.part001.rar"})
+	if err != nil || got != "Show.S01E08.mkv" {
+		t.Fatalf("a volume-name pin is not an entry pin: got %q err %v", got, err)
+	}
+}

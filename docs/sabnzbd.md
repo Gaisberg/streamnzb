@@ -83,8 +83,12 @@ The admin token is refused: it binds no providers.
    the folder holds what SABnzbd's would and the *arr sorts it out. A
    ten-file pack costs ten validations, a few seconds each. A file that fails
    is left out and the rest are published; the *arr then grabs just the
-   missing one. The one shape not split is a single archive holding several
-   episodes inside it, which is stored as one file.
+   missing one. A single archive holding several episodes inside it — a
+   season pack packed as one RAR set — is stored as one row per video, each
+   pinned to its entry, so the folder shows every episode. Full-disc
+   releases (BDMV, ISO) are refused outright with a reason the *arr shows,
+   since a disc folder cannot be served as one file; the *arr then takes a
+   remux or an encode instead.
 
    Obfuscated posts — files named by hash, which an *arr cannot place — get
    their real names back the way SABnzbd gives them back: the release's
@@ -206,3 +210,14 @@ client's folder on the export still points at is never evicted: the *arr
 imported it as a file, and the file disappearing would be a silent loss in
 its library. Rows shown only under the generated `library/` tree remain
 subject to the quota.
+
+## When a stored release goes bad
+
+The freshness sweep re-checks stored releases, and a play that hits missing
+articles reports them; either marks the row bad. A bad row's file is then
+removed from the download-client folders on the export at once, so the *arr
+sees a missing file rather than a file that serves zeros. With `ARR_NOTIFY`
+set (`http://sonarr:8989|apikey,http://radarr:7878|apikey`), each listed
+instance is also asked to rescan its files right away, which is what makes
+it notice the loss and search for a replacement; without it the *arr finds
+out on its own next scheduled rescan.

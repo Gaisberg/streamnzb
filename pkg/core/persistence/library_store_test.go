@@ -42,7 +42,7 @@ func TestLibraryMultiIDLookupAndCapColumns(t *testing.T) {
 	}
 
 	// Reachable by tmdb even though it was keyed by imdb.
-	byTmdb, err := ls.GetCandidatesByIDs("movie", "", "278", "", "", 0, 0)
+	byTmdb, err := ls.GetCandidatesByIDs("movie", "", "278", "", "", 0, 0, "")
 	if err != nil || len(byTmdb) != 1 {
 		t.Fatalf("lookup by tmdb: err=%v n=%d", err, len(byTmdb))
 	}
@@ -55,17 +55,17 @@ func TestLibraryMultiIDLookupAndCapColumns(t *testing.T) {
 	}
 
 	// Reachable by imdb and by tvdb too; not by an unrelated id.
-	if r, _ := ls.GetCandidatesByIDs("movie", "tt0111161", "", "", "", 0, 0); len(r) != 1 {
+	if r, _ := ls.GetCandidatesByIDs("movie", "tt0111161", "", "", "", 0, 0, ""); len(r) != 1 {
 		t.Fatalf("lookup by imdb should hit, got %d", len(r))
 	}
-	if r, _ := ls.GetCandidatesByIDs("movie", "", "", "111", "", 0, 0); len(r) != 1 {
+	if r, _ := ls.GetCandidatesByIDs("movie", "", "", "111", "", 0, 0, ""); len(r) != 1 {
 		t.Fatalf("lookup by tvdb should hit, got %d", len(r))
 	}
-	if r, _ := ls.GetCandidatesByIDs("movie", "tt9999999", "", "", "", 0, 0); len(r) != 0 {
+	if r, _ := ls.GetCandidatesByIDs("movie", "tt9999999", "", "", "", 0, 0, ""); len(r) != 0 {
 		t.Fatalf("unrelated id must not hit, got %d", len(r))
 	}
 	// Empty query (no ids) returns nothing rather than everything.
-	if r, _ := ls.GetCandidatesByIDs("movie", "", "", "", "", 0, 0); len(r) != 0 {
+	if r, _ := ls.GetCandidatesByIDs("movie", "", "", "", "", 0, 0, ""); len(r) != 0 {
 		t.Fatalf("empty id query must return nothing, got %d", len(r))
 	}
 }
@@ -110,7 +110,7 @@ func TestLibraryEnforceQuotaSizeEvictsOldestNonPinned(t *testing.T) {
 		t.Fatalf("pinned item must survive, got pinned=%d", stats.PinnedItems)
 	}
 	// The oldest non-pinned ("a") must be gone; and no orphaned blueprint rows.
-	if r, _ := ls.GetCandidatesByIDs("movie", "a", "", "", "", 0, 0); len(r) != 0 {
+	if r, _ := ls.GetCandidatesByIDs("movie", "a", "", "", "", 0, 0, ""); len(r) != 0 {
 		t.Errorf("oldest non-pinned item 'a' should have been evicted")
 	}
 	var orphans int
@@ -199,7 +199,7 @@ func TestLibraryStatusLifecycle(t *testing.T) {
 	if err := ls.StoreItem(item); err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	got, _ := ls.GetCandidates("movie", "tt42", 0, 0)
+	got, _ := ls.GetCandidates("movie", "tt42", 0, 0, "")
 	if len(got) != 1 || got[0].Status != LibraryStatusPending {
 		t.Fatalf("expected pending candidate, got %+v", got)
 	}
@@ -213,7 +213,7 @@ func TestLibraryStatusLifecycle(t *testing.T) {
 	if err := ls.StoreItem(item); err != nil {
 		t.Fatalf("re-store pending: %v", err)
 	}
-	got, _ = ls.GetCandidates("movie", "tt42", 0, 0)
+	got, _ = ls.GetCandidates("movie", "tt42", 0, 0, "")
 	if len(got) != 1 || got[0].Status != LibraryStatusGood {
 		t.Fatalf("pending re-save must not downgrade good, got %+v", got[0].Status)
 	}
@@ -221,7 +221,7 @@ func TestLibraryStatusLifecycle(t *testing.T) {
 	// Mark bad: excluded from candidates and from the freshness sweep, but still
 	// visible via the filtered listing (Library UI).
 	ls.MarkStatusByDetailsURL("https://x/nzb/status", LibraryStatusBad, "segment unavailable: 430")
-	if got, _ := ls.GetCandidates("movie", "tt42", 0, 0); len(got) != 0 {
+	if got, _ := ls.GetCandidates("movie", "tt42", 0, 0, ""); len(got) != 0 {
 		t.Fatal("bad release must not be offered as a playback candidate")
 	}
 	if stale, _ := ls.StaleItems(time.Now().Add(time.Hour), 10); len(stale) != 0 {
@@ -246,7 +246,7 @@ func TestLibraryStatusLifecycle(t *testing.T) {
 	if err := ls.StoreItem(item); err != nil {
 		t.Fatalf("re-store good after bad: %v", err)
 	}
-	if got, _ := ls.GetCandidates("movie", "tt42", 0, 0); len(got) != 1 || got[0].Status != LibraryStatusGood {
+	if got, _ := ls.GetCandidates("movie", "tt42", 0, 0, ""); len(got) != 1 || got[0].Status != LibraryStatusGood {
 		t.Fatal("good verdict must override bad and restore candidacy")
 	}
 }
@@ -273,7 +273,7 @@ func TestLibraryStoreRoundTripMediaCaps(t *testing.T) {
 		t.Fatalf("store item: %v", err)
 	}
 
-	got, err := ls.GetCandidates("series", "tt11198330", 1, 3)
+	got, err := ls.GetCandidates("series", "tt11198330", 1, 3, "")
 	if err != nil {
 		t.Fatalf("get candidates: %v", err)
 	}
@@ -294,7 +294,7 @@ func TestLibraryStoreRoundTripMediaCaps(t *testing.T) {
 	if err := ls.StoreItem(&item2); err != nil {
 		t.Fatalf("re-store item: %v", err)
 	}
-	got2, err := ls.GetCandidates("series", "tt11198330", 1, 3)
+	got2, err := ls.GetCandidates("series", "tt11198330", 1, 3, "")
 	if err != nil || len(got2) != 1 {
 		t.Fatalf("get candidates after upsert: %v n=%d", err, len(got2))
 	}
@@ -368,7 +368,7 @@ func TestLibraryStorePosterAndUsenetDateRoundTrip(t *testing.T) {
 		t.Fatalf("store: %v", err)
 	}
 
-	got, err := ls.GetCandidatesByIDs("movie", "tt28014327", "", "", "", 0, 0)
+	got, err := ls.GetCandidatesByIDs("movie", "tt28014327", "", "", "", 0, 0, "")
 	if err != nil || len(got) != 1 {
 		t.Fatalf("lookup: err=%v n=%d", err, len(got))
 	}
@@ -381,7 +381,7 @@ func TestLibraryStorePosterAndUsenetDateRoundTrip(t *testing.T) {
 	if err := ls.StoreItem(base()); err != nil {
 		t.Fatalf("re-store: %v", err)
 	}
-	got, err = ls.GetCandidatesByIDs("movie", "tt28014327", "", "", "", 0, 0)
+	got, err = ls.GetCandidatesByIDs("movie", "tt28014327", "", "", "", 0, 0, "")
 	if err != nil || len(got) != 1 {
 		t.Fatalf("lookup after re-store: err=%v n=%d", err, len(got))
 	}
@@ -411,14 +411,14 @@ func TestLibrarySetMediaFileFillsLegacyRow(t *testing.T) {
 	if err := ls.StoreItem(item); err != nil {
 		t.Fatal(err)
 	}
-	items, _ := ls.GetCandidates("movie", "tt0371746", 0, 0)
+	items, _ := ls.GetCandidates("movie", "tt0371746", 0, 0, "")
 	if len(items) != 1 || items[0].MediaFileSize != 0 {
 		t.Fatalf("precondition: %+v", items)
 	}
 	if err := ls.SetMediaFile(items[0].ID, "Iron.Man.2008-GRP.mkv", 56_958_243_521); err != nil {
 		t.Fatal(err)
 	}
-	items, _ = ls.GetCandidates("movie", "tt0371746", 0, 0)
+	items, _ = ls.GetCandidates("movie", "tt0371746", 0, 0, "")
 	if items[0].MediaFileSize != 56_958_243_521 || items[0].MediaFileName != "Iron.Man.2008-GRP.mkv" {
 		t.Fatalf("after SetMediaFile: size=%d name=%q", items[0].MediaFileSize, items[0].MediaFileName)
 	}
@@ -430,11 +430,11 @@ func TestLibrarySetMediaFileFillsLegacyRow(t *testing.T) {
 	if err := ls.StoreItem(bare); err != nil {
 		t.Fatal(err)
 	}
-	items, _ = ls.GetCandidates("movie", "tt0000001", 0, 0)
+	items, _ = ls.GetCandidates("movie", "tt0000001", 0, 0, "")
 	if err := ls.SetMediaFile(items[0].ID, "bare.mkv", 7); err != nil {
 		t.Fatal(err)
 	}
-	items, _ = ls.GetCandidates("movie", "tt0000001", 0, 0)
+	items, _ = ls.GetCandidates("movie", "tt0000001", 0, 0, "")
 	if items[0].MediaFileSize != 7 {
 		t.Fatalf("bare row size = %d", items[0].MediaFileSize)
 	}
@@ -504,5 +504,43 @@ func TestEnforceQuotaSparesExportedRows(t *testing.T) {
 		if (item != nil) != want {
 			t.Errorf("%s present=%v, want %v", id, item != nil, want)
 		}
+	}
+}
+
+func TestAirDatedRowsMatchByDate(t *testing.T) {
+	m := openTestManager(t)
+	ls := m.LibraryStore()
+	store := func(id string, season, episode int, airDate string) {
+		if err := ls.StoreItem(&LibraryItem{ID: id, ContentType: "series", ContentID: "tt3444938", Season: season, Episode: episode, AirDate: airDate, ReleaseTitle: id, NZBData: []byte("<nzb/>"), Status: LibraryStatusGood}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store("dated-unresolved", 0, 0, "2026-11-26")
+	store("dated-resolved", 14, 35, "2026-11-26")
+	store("numbered", 14, 36, "")
+	ids := func(items []*LibraryItem) map[string]bool {
+		out := map[string]bool{}
+		for _, it := range items {
+			out[it.ID] = true
+		}
+		return out
+	}
+	got, _ := ls.GetCandidates("series", "tt3444938", 0, 0, "2026-11-26")
+	if g := ids(got); !g["dated-unresolved"] || !g["dated-resolved"] || g["numbered"] {
+		t.Fatalf("air-date request: %v", g)
+	}
+	got, _ = ls.GetCandidates("series", "tt3444938", 14, 36, "")
+	if g := ids(got); !g["numbered"] || g["dated-unresolved"] {
+		t.Fatalf("numbered request must not see a date-only row: %v", g)
+	}
+	got, _ = ls.GetCandidates("series", "tt3444938", 14, 35, "")
+	if g := ids(got); !g["dated-resolved"] || g["dated-unresolved"] {
+		t.Fatalf("resolved date row answers its episode: %v", g)
+	}
+	// A date nothing is filed under, and no episode number to fall back on:
+	// nothing, not the show's numbered rows.
+	got, _ = ls.GetCandidates("series", "tt3444938", 0, 0, "2026-11-27")
+	if len(got) != 0 {
+		t.Fatalf("another date: %v", ids(got))
 	}
 }

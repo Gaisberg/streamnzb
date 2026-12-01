@@ -73,7 +73,7 @@ func TestMigrateDataCarriesEveryTable(t *testing.T) {
 		t.Fatalf("kv value = %#v", usage)
 	}
 
-	items, err := target.LibraryStore().GetCandidates("movie", "tt0111161", 0, 0)
+	items, err := target.LibraryStore().GetCandidates("movie", "tt0111161", 0, 0, "")
 	if err != nil || len(items) != 1 {
 		t.Fatalf("library not imported: n=%d err=%v", len(items), err)
 	}
@@ -271,7 +271,7 @@ func TestMigrateDataIsIdempotent(t *testing.T) {
 	if len(attempts) != 1 {
 		t.Fatalf("expected 1 attempt after two imports, got %d", len(attempts))
 	}
-	items, err := target.LibraryStore().GetCandidates("movie", "tt0111161", 0, 0)
+	items, err := target.LibraryStore().GetCandidates("movie", "tt0111161", 0, 0, "")
 	if err != nil || len(items) != 1 {
 		t.Fatalf("expected 1 library item after two imports, got %d (err=%v)", len(items), err)
 	}

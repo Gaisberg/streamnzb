@@ -30,6 +30,20 @@ type SystemStats struct {
 	// missing from the sum is pool work no stream asked for: availability checks,
 	// NZB downloads, probes and speed tests.
 	StreamSpeeds map[string]float64 `json:"stream_speeds_mbps"`
+	// DownloadClient counts the SABnzbd-compatible API's jobs, nil when the
+	// API is off or nothing has wired it in.
+	DownloadClient *DownloadClientStats `json:"download_client,omitempty"`
+}
+
+// DownloadClientStats mirrors sabnzbd.Stats without the import.
+type DownloadClientStats struct {
+	Queued          int            `json:"queued"`
+	Validating      int            `json:"validating"`
+	Completed       int            `json:"completed"`
+	Failed          int            `json:"failed"`
+	Reasons         map[string]int `json:"failure_reasons,omitempty"`
+	LastCompletedAt time.Time      `json:"last_completed_at,omitempty"`
+	LastFailedAt    time.Time      `json:"last_failed_at,omitempty"`
 }
 
 type IndexerStats struct {
@@ -249,6 +263,15 @@ func (s *Server) collectStats() SystemStats {
 
 	stats.ActiveStreams = len(stats.ActiveSessions)
 
+	s.mu.RLock()
+	dcStats := s.downloadClientStats
+	s.mu.RUnlock()
+	if dcStats != nil {
+		if dc := dcStats(); dc != nil {
+			stats.DownloadClient = dc
+		}
+	}
+
 	s.maybePersistMetrics(attempts, stats)
 
 	logger.Trace("collectStats done", "providers", len(stats.Providers), "sessions", len(stats.ActiveSessions))
@@ -336,19 +359,18 @@ func (s *Server) maybePersistMetrics(mgr *persistence.StateManager, stats System
 // startup prunes as well, so a restart never waits an hour.
 const metricsPruneInterval = time.Hour
 
-// pruneMetrics deletes samples older than the NZB history retention, the one
-// horizon the dashboard's history already lives by.
+// pruneMetrics deletes samples older than the metrics retention.
 func (s *Server) pruneMetrics(mgr *persistence.StateManager, now time.Time) {
 	cfg := s.Config()
-	if cfg == nil || cfg.NZBHistoryRetentionDays <= 0 {
+	if cfg == nil {
 		return
 	}
-	cutoff := now.AddDate(0, 0, -cfg.NZBHistoryRetentionDays)
-	deleted, err := mgr.PruneMetricsBefore(cutoff)
+	days := cfg.EffectiveMetricsRetentionDays()
+	deleted, err := mgr.PruneMetricsBefore(now.AddDate(0, 0, -days))
 	switch {
 	case err != nil:
 		logger.Warn("Failed to prune dashboard metrics", "err", err)
 	case deleted > 0:
-		logger.Info("Pruned dashboard metrics", "retention_days", cfg.NZBHistoryRetentionDays, "deleted", deleted)
+		logger.Info("Pruned dashboard metrics", "retention_days", days, "deleted", deleted)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -39,6 +40,11 @@ type ArchiveBlueprint struct {
 	IsCompressed bool
 	AnyEncrypted bool
 	Target       EpisodeTarget
+	// MediaEntries names every media file stored in the archive, in archive
+	// order, MainFileName among them. A season pack packed as one RAR set
+	// has several; a download-client ingest stores a row for each, pinning
+	// the entry by name through EpisodeTarget.File.
+	MediaEntries []string
 }
 
 type VirtualPartDef struct {
@@ -356,6 +362,10 @@ func ScanArchive(ctx context.Context, files []UnpackableFile, password string, t
 	bp, err := runScan(firstVols, "fast")
 	if err == nil {
 		return bp, nil
+	}
+	if errors.Is(err, errPinnedEntryNotInScan) {
+		// The wanted entry starts in a later volume; its header is there.
+		return runScan(rarFiles, "pinned")
 	}
 
 	// Fast failover mode is always enabled: obfuscated sets can have random volume
@@ -681,6 +691,7 @@ func buildBlueprint(ctx context.Context, parts []filePart, allRarFiles []Unpacka
 		IsCompressed: compressed,
 		AnyEncrypted: anyEncrypted,
 		Target:       target,
+		MediaEntries: mediaEntryNames(parts),
 	}
 
 	var vOffset int64
@@ -755,10 +766,67 @@ func selectLargestStoredISO(parts []filePart) string {
 	return best
 }
 
+// mediaEntryNames lists the distinct media files in an archive's parts, in
+// the order they first appear.
+func mediaEntryNames(parts []filePart) []string {
+	var names []string
+	seen := map[string]bool{}
+	for _, p := range parts {
+		if !p.isMedia || seen[p.name] {
+			continue
+		}
+		seen[p.name] = true
+		names = append(names, p.name)
+	}
+	return names
+}
+
+// errPinnedEntryNotInScan says the caller named an archive entry (EpisodeTarget.File)
+// that the volumes scanned so far do not contain a header for; ScanArchive
+// answers it by scanning every volume.
+var errPinnedEntryNotInScan = errors.New("rar: pinned entry not among the scanned headers")
+
+// EnumerateArchiveMedia lists the media files stored in a RAR set by reading
+// the file headers of every volume, not just the first ones. A download-client
+// ingest uses it to store one row per video in a season pack packed as one
+// archive; it costs a header read per volume and nothing else.
+func EnumerateArchiveMedia(ctx context.Context, files []UnpackableFile, password string) ([]string, error) {
+	rarFiles := filterRarFiles(files)
+	if len(rarFiles) == 0 {
+		return nil, nil
+	}
+	// Header reads only: the scan-time context skips the per-volume
+	// segment-map probing that playback sizing needs and a listing does not.
+	parts, diag, err := scanVolumesParallel(WithArchiveScanIOTrace(playbackSegmentMapCtx(ctx)), rarFiles, password)
+	if err != nil {
+		return nil, err
+	}
+	if diag.failedScans > 0 {
+		logger.Debug("Archive media enumeration skipped unreadable volumes", "failed", diag.failedScans, "volumes", len(rarFiles))
+	}
+	return mediaEntryNames(parts), nil
+}
+
 func selectMainFile(parts []filePart, target EpisodeTarget) (string, error) {
 	type mediaChoice struct {
 		size  int64
 		order int
+	}
+	if want := strings.TrimSpace(target.File); want != "" && IsVideoFile(want) {
+		// The caller named the video entry it wants (an NZB-level pin names
+		// a volume instead and is not an entry). Any other choice would
+		// store the wrong video under that name, so the pin either matches
+		// or the scan has not reached the entry yet.
+		for _, p := range parts {
+			if p.isMedia && (p.name == want || filepath.Base(strings.ReplaceAll(p.name, "\\", "/")) == want) {
+				return p.name, nil
+			}
+		}
+		for _, p := range parts {
+			if p.isMedia {
+				return "", fmt.Errorf("%w: %s", errPinnedEntryNotInScan, want)
+			}
+		}
 	}
 	choices := make(map[string]*mediaChoice)
 	order := 0
