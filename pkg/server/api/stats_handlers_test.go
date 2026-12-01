@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,6 +78,40 @@ func TestHandlePersistedStatsIncludesIndexerCounters(t *testing.T) {
 	} {
 		if got := row[field]; got != want {
 			t.Fatalf("%s = %v, want %v", field, got, want)
+		}
+	}
+}
+
+// An empty name matched every row of the type, so a malformed delete wiped
+// all provider history and reported success.
+func TestStatsHistoryDeleteRequiresAName(t *testing.T) {
+	mgr := newStatsTestStateManager(t)
+	t.Cleanup(func() { _ = mgr.Close() })
+	srv := adminServer()
+	srv.attemptLister = mgr
+	rr := httptest.NewRecorder()
+	srv.handleStatsHistory(rr, adminStreamRequest(http.MethodDelete, "/api/stats/history?type=provider", nil))
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rr.Code)
+	}
+}
+
+// A since that did not parse was dropped, which silently widened "last 30
+// days" to all history. It is refused now, on both history lists.
+func TestHistoryListsRefuseUnparseablePaging(t *testing.T) {
+	mgr := newStatsTestStateManager(t)
+	t.Cleanup(func() { _ = mgr.Close() })
+	srv := adminServer()
+	srv.attemptLister = mgr
+	for _, target := range []string{"/api/nzb-attempts?since=yesterday", "/api/search-diagnostics?offset=-1"} {
+		rr := httptest.NewRecorder()
+		if strings.HasPrefix(target, "/api/nzb-attempts") {
+			srv.handleNZBAttempts(rr, adminStreamRequest(http.MethodGet, target, nil))
+		} else {
+			srv.handleSearchDiagnostics(rr, adminStreamRequest(http.MethodGet, target, nil))
+		}
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", target, rr.Code)
 		}
 	}
 }

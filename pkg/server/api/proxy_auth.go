@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/url"
+	"streamnzb/pkg/core/httpx"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -144,7 +145,7 @@ func proxyRequestIsSameSite(r *http.Request) bool {
 	// the page that opened it — WebSockets are not subject to CORS — and this
 	// one streams stats and log history the moment it connects. It gets the
 	// full check, not the safe-method exemption.
-	if !isWebSocketHandshake(r) {
+	if !httpx.IsWebSocketHandshake(r) {
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
 			return true
@@ -166,25 +167,6 @@ func proxyRequestIsSameSite(r *http.Request) bool {
 		}
 	}
 	return true
-}
-
-// isWebSocketHandshake reports whether the request asks to upgrade to a
-// WebSocket, which is the one GET whose response a cross-site page can read.
-func isWebSocketHandshake(r *http.Request) bool {
-	return headerHasToken(r.Header.Get("Upgrade"), "websocket") && headerHasToken(r.Header.Get("Connection"), "upgrade")
-}
-
-// headerHasToken reports whether a comma-separated header value lists the
-// token, case-insensitively. Both Upgrade and Connection are token lists
-// ("websocket, h2c"; "keep-alive, Upgrade"), so neither side is compared as
-// a whole string.
-func headerHasToken(value, want string) bool {
-	for _, token := range strings.Split(value, ",") {
-		if strings.EqualFold(strings.TrimSpace(token), want) {
-			return true
-		}
-	}
-	return false
 }
 
 // requestHost is the host the browser addressed, as far as it can be known.

@@ -892,6 +892,10 @@ func (c *Client) executeSearch(ctx context.Context, req indexer.SearchRequest, p
 	return &result, nil
 }
 
+// maxNZBBytes caps a downloaded NZB. The largest real NZBs (full-season
+// remuxes) are tens of megabytes; this leaves room and still bounds memory.
+const maxNZBBytes = 512 << 20
+
 func (c *Client) DownloadNZB(ctx context.Context, nzbURL string) ([]byte, error) {
 	if err := c.checkDownloadLimit(); err != nil {
 		logger.Warn("Download limit reached for indexer", "indexer", c.Name())
@@ -940,9 +944,14 @@ func (c *Client) DownloadNZB(ctx context.Context, nzbURL string) ([]byte, error)
 
 	c.core.RecordGrab(resp.Header)
 
-	data, err := io.ReadAll(resp.Body)
+	// Bounded: the body is buffered whole, and an endless or multi-gigabyte
+	// response must not be able to take the process down with it.
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxNZBBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read NZB data from %s: %w", c.Name(), err)
+	}
+	if len(data) > maxNZBBytes {
+		return nil, fmt.Errorf("NZB from %s exceeds the %d MiB limit", c.Name(), maxNZBBytes>>20)
 	}
 	// Timed once the body is in hand: an NZB for a big release is not a token
 	// response, so the transfer is part of what the caller waited for.

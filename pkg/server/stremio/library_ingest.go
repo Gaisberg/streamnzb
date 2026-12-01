@@ -322,7 +322,10 @@ func (s *Server) numberFromFileNames(stored []*persistence.LibraryItem, contentT
 			continue
 		}
 		if full.ID != oldID {
-			_ = libStore.DeleteItem(oldID)
+			// Re-key, not delete: a file already exported keeps its alias.
+			if err := libStore.RekeyItem(oldID, full.ID); err != nil {
+				logger.Warn("Library ingest could not retire the old row", "id", oldID, "err", err)
+			}
 		}
 		logger.Info("Library ingest numbered a row from its file name", "file", item.MediaFileName, "season", season, "episode", episode)
 		stored[i] = full
@@ -489,7 +492,10 @@ func (s *Server) restoreFileNames(ctx context.Context, stream *auth.Stream, pars
 			continue
 		}
 		if full.ID != oldID {
-			_ = libStore.DeleteItem(oldID)
+			// Re-key, not delete: a file already exported keeps its alias.
+			if err := libStore.RekeyItem(oldID, full.ID); err != nil {
+				logger.Warn("Library ingest could not retire the old row", "id", oldID, "err", err)
+			}
 		}
 		logger.Info("Library ingest restored file name", "source", source, "was", item.MediaFileName, "now", realName, "season", season, "episode", episode)
 		stored[i] = full

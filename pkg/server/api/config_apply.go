@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"path/filepath"
+	"streamnzb/pkg/core/logger"
 
 	"streamnzb/pkg/core/config"
 	"streamnzb/pkg/core/paths"
@@ -17,7 +18,15 @@ import (
 // On success it returns the user-facing cache-clear suffix. Validation
 // problems come back in fieldErrors; any other failure returns errMessage, a
 // user-safe message for the transport to render.
+// errConfigWriteFailed is the save error for a disk write that failed: the
+// server's fault, so the handler answers it with 500, not 400.
+const errConfigWriteFailed = "The configuration could not be written to disk. Check the server log."
+
 func (s *Server) applyConfigPatch(patch []byte) (cacheSuffix string, fieldErrors map[string]string, errMessage string) {
+	// One config write at a time, from snapshot to swap: see Server.saveMu.
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+
 	s.mu.RLock()
 	currentCfg := s.config
 	currentLoadedPath := s.config.LoadedPath
@@ -61,6 +70,10 @@ func (s *Server) applyConfigPatch(patch []byte) (cacheSuffix string, fieldErrors
 	formatProfileRenames := renamedNamesByIndex(currentCfg.FormatProfiles, newCfg.FormatProfiles, func(fp config.FormatProfileConfig) string {
 		return fp.Name
 	})
+	searchQueryName := func(q config.SearchQueryConfig) string { return q.Name }
+	applySearchQueryRenames(newCfg.Streams,
+		renamedNamesByIndex(currentCfg.MovieSearchQueries, newCfg.MovieSearchQueries, searchQueryName),
+		renamedNamesByIndex(currentCfg.SeriesSearchQueries, newCfg.SeriesSearchQueries, searchQueryName))
 	applyStreamNameRenames(newCfg.Streams, providerRenames, indexerRenames)
 	applyFilterProfileRenames(newCfg.Streams, filterProfileRenames)
 	applyMetadataProfileRenames(newCfg.Streams, metadataProfileRenames)
@@ -101,12 +114,21 @@ func (s *Server) applyConfigPatch(patch []byte) (cacheSuffix string, fieldErrors
 	}
 	newCfg.LoadedPath = currentLoadedPath
 
+	// Disk first, then the swap: a failed write must not leave a config live
+	// that is neither on disk nor in the running services, for the next save
+	// to persist. The error text (a file path) goes to the log, not the UI.
+	if err := newCfg.Save(); err != nil {
+		logger.Error("Failed to save config", "path", newCfg.LoadedPath, "err", err)
+		return "", nil, errConfigWriteFailed
+	}
 	s.mu.Lock()
 	s.config = &newCfg
 	s.mu.Unlock()
-
-	if err := newCfg.Save(); err != nil {
-		return "", nil, "Failed to save config: " + err.Error()
+	// Stream edits save through the stream manager's config; hand it this one
+	// now rather than when the async reload finishes, or a stream edit in
+	// between writes the previous settings back to disk.
+	if s.streamManager != nil {
+		s.streamManager.SetConfig(&newCfg, nil)
 	}
 
 	syncComponentHealth(currentCfg, &newCfg)

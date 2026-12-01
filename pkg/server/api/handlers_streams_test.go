@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"streamnzb/pkg/auth"
@@ -39,6 +40,12 @@ func newStreamsTestServer(t *testing.T) *Server {
 			},
 		},
 		LoadedPath: cfgPath,
+		// Streams may only bind plans and profiles that exist; these are the
+		// names the tests below bind.
+		MovieSearchQueries:  []config.SearchQueryConfig{{Name: "MovieQueryA"}},
+		SeriesSearchQueries: []config.SearchQueryConfig{{Name: "SeriesQueryA"}},
+		FilterProfiles:      []config.FilterProfileConfig{{Name: "4K HDR Profile"}, {Name: "Movies Only"}},
+		MetadataProfiles:    []config.MetadataProfileConfig{{Name: "Kids"}},
 	}
 
 	streamManager, err := auth.NewStreamManagerFromConfig(cfg, func() error { return nil })
@@ -346,6 +353,15 @@ func newStreamsTestServerWithPlaystate(t *testing.T) (*Server, *persistence.Jell
 	return srv, mgr.JellyfinPlaystateStore()
 }
 
+// seedLegacyStream adds a stream straight to the config, the way an older
+// release could have stored it: the API now refuses a name that is a padded
+// or case-only twin of an existing one, but a config written before that
+// still loads, and deleting from it must stay safe.
+func seedLegacyStream(srv *Server, name string) {
+	srv.config.Streams[name] = &config.StreamEntry{Username: name, Token: "token-legacy"}
+	srv.streamManager.SetConfig(srv.config, func() error { return nil })
+}
+
 func deleteStream(srv *Server, username string) *httptest.ResponseRecorder {
 	rr := httptest.NewRecorder()
 	srv.handleStreamByUsername(rr, adminStreamRequest(http.MethodDelete, "/api/streams/"+username, nil))
@@ -406,17 +422,13 @@ func TestDeleteStreamPurgesJellyfinPlaystate(t *testing.T) {
 }
 
 // TestDeleteStreamKeepsPlaystateSharedByTrimmedName covers two streams whose
-// names differ only by surrounding space: the API accepts both, and play state
+// names differ only by surrounding space — the API no longer creates such a
+// pair, but an older config can hold one — and play state
 // is stored under the trimmed name, so the rows are theirs jointly. Deleting
 // one must not wipe the other's progress; deleting the last of them purges.
 func TestDeleteStreamKeepsPlaystateSharedByTrimmedName(t *testing.T) {
 	srv, store := newStreamsTestServerWithPlaystate(t)
-	body, _ := json.Marshal(map[string]string{"username": "stream1 "})
-	rr := httptest.NewRecorder()
-	srv.handleStreamsCreate(rr, adminStreamRequest(http.MethodPost, "/api/streams", body))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("create padded name: status %d, body: %s", rr.Code, rr.Body.String())
-	}
+	seedLegacyStream(srv, "stream1 ")
 	if err := store.Upsert(persistence.JellyfinPlaystate{StreamName: "stream1", ItemID: "a", ContentType: "movie", ContentID: "tta", PositionTicks: 5}); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
@@ -470,12 +482,7 @@ func TestDeleteStreamPurgesFavorites(t *testing.T) {
 			t.Fatalf("favourite %s: %v", name, err)
 		}
 	}
-	body, _ := json.Marshal(map[string]string{"username": "stream1 "})
-	rr := httptest.NewRecorder()
-	srv.handleStreamsCreate(rr, adminStreamRequest(http.MethodPost, "/api/streams", body))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("create padded name: status %d, body: %s", rr.Code, rr.Body.String())
-	}
+	seedLegacyStream(srv, "stream1 ")
 
 	// The padded stream shares stream1's rows; deleting it keeps them.
 	if rr := deleteStream(srv, "stream1%20"); rr.Code != http.StatusOK {
@@ -495,13 +502,45 @@ func TestDeleteStreamPurgesFavorites(t *testing.T) {
 		t.Fatalf("another stream's favourites changed: %+v", favs)
 	}
 
-	body, _ = json.Marshal(map[string]string{"username": "stream1"})
-	rr = httptest.NewRecorder()
+	body, _ := json.Marshal(map[string]string{"username": "stream1"})
+	rr := httptest.NewRecorder()
 	srv.handleStreamsCreate(rr, adminStreamRequest(http.MethodPost, "/api/streams", body))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("recreate: status %d, body: %s", rr.Code, rr.Body.String())
 	}
 	if favs := store.ListFavorites("stream1"); len(favs) != 0 {
 		t.Fatalf("recreated stream inherited favourites: %+v", favs)
+	}
+}
+
+// A stream may only bind plans and profiles that exist. Storing a missing name
+// used to succeed and then refuse every later profile save; it is refused here,
+// keyed by stream and field so the editor can mark the tab, with the reason as
+// the message rather than "some stream configs failed".
+func TestHandleStreamConfigsRefusesMissingReferences(t *testing.T) {
+	srv := newStreamsTestServer(t)
+	body, _ := json.Marshal(map[string]map[string]interface{}{
+		"stream1": {"movie_search_queries": []string{"Gone"}, "format_profile_name": "Nope"},
+	})
+	rr := httptest.NewRecorder()
+	srv.handlePutStreamConfigs(rr, adminStreamRequest(http.MethodPut, "/api/streams/configs", body))
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400", rr.Code)
+	}
+	if ct := rr.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("content type %q, want JSON", ct)
+	}
+	var resp struct {
+		Message string            `json:"message"`
+		Errors  map[string]string `json:"errors"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Errors["streams.stream1.movie_search_queries"] == "" || resp.Errors["streams.stream1.format_profile_name"] == "" {
+		t.Fatalf("errors not keyed by stream and field: %v", resp.Errors)
+	}
+	if !strings.Contains(resp.Message, "does not exist") {
+		t.Fatalf("message should be a reason, got %q", resp.Message)
 	}
 }

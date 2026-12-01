@@ -142,6 +142,12 @@ func (p *ClientPool) noteDialOK() {
 }
 
 func NewClientPool(host string, port int, ssl bool, user, pass string, maxConn int) *ClientPool {
+	// A count below one is refused at save time, but a hand-edited config can
+	// still carry one; make(chan, negative) panics, which took the process
+	// down on every start. One connection keeps the provider usable.
+	if maxConn < 1 {
+		maxConn = 1
+	}
 	p := &ClientPool{
 		target:      dialTarget{host: host, port: port, ssl: ssl, user: user, pass: pass},
 		maxConn:     maxConn,
@@ -166,6 +172,9 @@ func NewClientPool(host string, port int, ssl bool, user, pass string, maxConn i
 // pool moved to another account never counts its old connections against the
 // new one, and the old account's budget keeps seeing them until they close.
 func (p *ClientPool) Reconfigure(host string, port int, ssl bool, user, pass string, maxConn int) (targetChanged bool) {
+	if maxConn < 1 {
+		maxConn = 1
+	}
 	next := dialTarget{host: host, port: port, ssl: ssl, user: user, pass: pass}
 
 	p.mu.Lock()

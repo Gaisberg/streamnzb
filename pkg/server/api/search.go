@@ -48,7 +48,7 @@ func (s *Server) handleTMDBSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []tmdbSearchResult{})
 		return
 	}
-	client := s.cachedTMDBClient(s.tmdbAPIKey)
+	client := s.cachedTMDBClient(s.currentTMDBKey())
 	resp, err := client.SearchMulti(q)
 	if err != nil {
 		logger.Debug("TMDB search failed", "query", q, "err", err)
@@ -154,7 +154,7 @@ func (s *Server) handleTMDBTV(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid tv id", http.StatusBadRequest)
 		return
 	}
-	client := s.cachedTMDBClient(s.tmdbAPIKey)
+	client := s.cachedTMDBClient(s.currentTMDBKey())
 
 	if len(parts) == 1 || (len(parts) == 2 && parts[1] == "details") {
 
@@ -240,7 +240,14 @@ func (s *Server) handleStreams(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{"streams": streams})
 }
 
+// handleSearchReleases is an admin diagnostic: it searches as a synthetic
+// stream with every query enabled and no metadata profile, so it skips the
+// caller's parental cap. A device token must use /api/search/streams, which
+// searches as that stream.
 func (s *Server) handleSearchReleases(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r, "Only admin can list raw search releases") {
+		return
+	}
 	contentType, id, _, ok := s.parseStreamRequest(w, r)
 	if !ok {
 		return
@@ -258,4 +265,12 @@ func (s *Server) handleSearchReleases(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(result); err != nil {
 		logger.Debug("Search releases encode failed", "err", err)
 	}
+}
+
+// currentTMDBKey reads the TMDB key under the lock: a config reload rewrites
+// it while these handlers run.
+func (s *Server) currentTMDBKey() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.tmdbAPIKey
 }

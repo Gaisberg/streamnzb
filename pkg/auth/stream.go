@@ -199,9 +199,12 @@ func (s *Stream) IsErrorVideoMuted(cfg *config.Config) bool {
 type StreamManager struct {
 	mu      sync.RWMutex
 	streams map[string]*Stream
-	manager *persistence.StateManager
-	cfg     *config.Config
-	saveFn  func() error
+	// sessions holds browser login sessions (see SessionStore); nil means
+	// cookies still carry the account token itself.
+	sessions *SessionStore
+	manager  *persistence.StateManager
+	cfg      *config.Config
+	saveFn   func() error
 }
 
 var globalStreamManager *StreamManager
@@ -595,18 +598,28 @@ func (dm *StreamManager) nextStreamOrderLocked() int {
 }
 
 func (dm *StreamManager) CreateStream(username, password string, adminUsername string) (*Stream, error) {
-	dm.mu.Lock()
-	defer dm.mu.Unlock()
-
+	// The same rules as RenameStream: a trimmed, non-empty name that is
+	// neither the admin's nor another stream's in any letter case. Logins
+	// match names case-insensitively, so "Alice" beside "alice" left which one
+	// a login reached to map iteration order.
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return nil, fmt.Errorf("stream name is required")
+	}
 	if adminUsername == "" {
 		adminUsername = "admin"
 	}
-	if username == adminUsername {
-		return nil, fmt.Errorf("cannot create admin stream via this method")
+	if strings.EqualFold(username, adminUsername) {
+		return nil, fmt.Errorf("cannot create a stream with the admin name")
 	}
 
-	if _, exists := dm.streams[username]; exists {
-		return nil, fmt.Errorf("stream already exists")
+	dm.mu.Lock()
+	defer dm.mu.Unlock()
+
+	for name := range dm.streams {
+		if strings.EqualFold(name, username) {
+			return nil, fmt.Errorf("stream %q already exists", username)
+		}
 	}
 
 	token, err := GenerateToken()

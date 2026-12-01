@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"streamnzb/pkg/core/config"
 	"strings"
 	"time"
 
@@ -31,7 +32,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	addr := httpx.ClientIP(r)
-	if wait := s.loginThrottle.retryAfter(addr, time.Now()); wait > 0 {
+	wait := s.loginThrottle.begin(addr, time.Now())
+	if wait > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)))
 		logger.Warn("Login attempt throttled", "remote", addr, "retry_after", wait)
 		writeJSON(w, http.StatusTooManyRequests, LoginResponse{
@@ -40,9 +42,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	defer s.loginThrottle.finish(addr)
 
 	var req LoginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	// Unauthenticated, so bounded: a username and password are a few bytes.
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
 		http.Error(w, "Invalid request", http.StatusBadRequest)
 		return
 	}
@@ -68,7 +72,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// retype anything.
 	s.upgradeAdminPasswordHash(req.Password)
 
-	http.SetCookie(w, auth.SessionCookie(r, stream.Token, auth.SessionCookieMaxAge))
+	// The cookie carries a session of its own, not the account token: logout
+	// and a password change can end it without touching the admin token that
+	// API clients and Newznab download links rely on. The response still
+	// returns the token for API use (docs/home-assistant.md).
+	sessionToken, err := s.streamManager.StartSession(stream, adminUsername)
+	if err != nil {
+		logger.Error("Failed to start a login session", "err", err)
+		writeJSON(w, http.StatusInternalServerError, LoginResponse{Success: false, Error: "Could not start a session. Check the server log."})
+		return
+	}
+	http.SetCookie(w, auth.SessionCookie(r, sessionToken, auth.SessionCookieMaxAge))
 
 	var mustChangePassword bool
 	if stream.Username == s.adminUsername() {
@@ -101,21 +115,15 @@ func (s *Server) upgradeAdminPasswordHash(password string) {
 		return
 	}
 
-	s.mu.Lock()
 	// A change-password request may have landed while the hash was being
 	// computed. Leave the newer value alone rather than overwriting it with a
 	// hash of the older password.
-	if s.config.AdminPasswordHash != stored {
-		s.mu.Unlock()
-		return
-	}
-	s.config.AdminPasswordHash = newHash
-	// Save the config this write landed on, not whatever s.config points at by
-	// the time the disk write starts — a reload may have swapped it since.
-	cfg := s.config
-	s.mu.Unlock()
-
-	if err := cfg.Save(); err != nil {
+	err = s.commitConfigChange(func(next *config.Config) {
+		if next.AdminPasswordHash == stored {
+			next.AdminPasswordHash = newHash
+		}
+	})
+	if err != nil {
 		logger.Warn("Failed to persist upgraded admin password hash", "err", err)
 		return
 	}
@@ -146,7 +154,7 @@ func (s *Server) handleAuthCheck(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie(auth.SessionCookieName)
 		if err == nil && cookie != nil {
 			cookiePresent = true
-			stream, err = s.streamManager.AuthenticateToken(cookie.Value, s.adminUsername(), s.adminToken())
+			stream, _, err = s.streamManager.AuthenticateCookie(cookie.Value, s.adminUsername(), s.adminToken())
 			if err == nil {
 				logger.Debug("Auth check authenticated", "via", "cookie")
 				ok = true
@@ -205,6 +213,13 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
+	// End the session server-side too: clearing the cookie alone left a copy
+	// of it working.
+	if cookie, err := r.Cookie(auth.SessionCookieName); err == nil && cookie != nil && s.streamManager != nil {
+		if err := s.streamManager.EndSession(cookie.Value); err != nil {
+			logger.Warn("Failed to persist logout", "err", err)
+		}
+	}
 	http.SetCookie(w, auth.ClearSessionCookie(r))
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
@@ -214,10 +229,11 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Username        string `json:"username"`
+		Password        string `json:"password"`
+		CurrentPassword string `json:"current_password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid request"})
 		return
 	}
@@ -225,6 +241,30 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if req.Username != "" && req.Username != adminUsername {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid username"})
 		return
+	}
+	// The current password, checked here and not only in the browser: an
+	// admin session alone must not be enough to take the account over. The
+	// forced reset after a first login is the exception — the admin has just
+	// proved the password by logging in, and the reset screen has no field
+	// for it. A wrong guess counts against the login throttle like a login.
+	if !s.adminMustChangePassword() {
+		addr := httpx.ClientIP(r)
+		if wait := s.loginThrottle.begin(addr, time.Now()); wait > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)))
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many failed attempts. Try again later."})
+			return
+		}
+		ok := auth.VerifyPassword(req.CurrentPassword, s.adminPasswordHash())
+		if ok {
+			s.loginThrottle.recordSuccess(addr)
+		} else {
+			s.loginThrottle.recordFailure(addr, time.Now())
+		}
+		s.loginThrottle.finish(addr)
+		if !ok {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Current password is incorrect"})
+			return
+		}
 	}
 	if len(strings.TrimSpace(req.Password)) < 6 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Password must be at least 6 characters long"})
@@ -235,17 +275,54 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to hash password"})
 		return
 	}
-	s.mu.Lock()
-	s.config.AdminPasswordHash = newHash
-	s.config.AdminMustChangePassword = false
-	cfg := s.config
-	s.mu.Unlock()
-	if err := cfg.Save(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	// Copy, save, then swap, under the config write lock: changing the live
+	// config in place before the save left the new password working until a
+	// restart quietly brought the old one back when the save failed, and a
+	// settings save running alongside carried the old hash forward.
+	if err := s.commitConfigChange(func(next *config.Config) {
+		next.AdminPasswordHash = newHash
+		next.AdminMustChangePassword = false
+	}); err != nil {
+		logger.Error("Failed to save the new admin password", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "The new password could not be saved. Check the server log."})
 		return
+	}
+	// A new password ends every other browser session: one opened with the
+	// old password (or a stolen cookie) must not outlive it.
+	keep := ""
+	if cookie, err := r.Cookie(auth.SessionCookieName); err == nil && cookie != nil {
+		keep = cookie.Value
+	}
+	if s.streamManager != nil {
+		if err := s.streamManager.EndOtherAdminSessions(keep); err != nil {
+			logger.Warn("Failed to persist ending other sessions", "err", err)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"success": true,
 		"message": "Password updated successfully",
 	})
+}
+
+// commitConfigChange applies a small in-process change (not a client patch)
+// to a copy of the config, saves the copy, and only then makes it live, all
+// under the config write lock. The copy is shallow: change may set fields but
+// must not mutate shared maps or slices.
+func (s *Server) commitConfigChange(change func(next *config.Config)) error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	s.mu.RLock()
+	next := *s.config
+	s.mu.RUnlock()
+	change(&next)
+	if err := next.Save(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.config = &next
+	s.mu.Unlock()
+	if s.streamManager != nil {
+		s.streamManager.SetConfig(&next, nil)
+	}
+	return nil
 }

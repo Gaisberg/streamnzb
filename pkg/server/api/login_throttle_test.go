@@ -157,3 +157,25 @@ func TestLoginThrottleRoundsRetryAfterUp(t *testing.T) {
 		t.Fatalf("wait %v rounded down past the real deadline", wait)
 	}
 }
+
+// A failure is recorded only after the password check returns, so the penalty
+// check alone let a burst of parallel attempts through before the first
+// failure counted. begin admits one attempt per address at a time.
+func TestLoginThrottleAdmitsOneAttemptPerAddressAtATime(t *testing.T) {
+	var throttle loginThrottle
+	now := time.Now()
+	if wait := throttle.begin("10.0.0.1", now); wait != 0 {
+		t.Fatalf("first attempt should be admitted, got wait %v", wait)
+	}
+	if wait := throttle.begin("10.0.0.1", now); wait == 0 {
+		t.Fatal("a second concurrent attempt from the same address must wait")
+	}
+	if wait := throttle.begin("10.0.0.2", now); wait != 0 {
+		t.Fatalf("another address is independent, got wait %v", wait)
+	}
+	throttle.recordFailure("10.0.0.1", now)
+	throttle.finish("10.0.0.1")
+	if wait := throttle.begin("10.0.0.1", now); wait != 0 {
+		t.Fatalf("after the first attempt finished the next is admitted, got wait %v", wait)
+	}
+}

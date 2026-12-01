@@ -45,6 +45,10 @@ server {
 
 StreamNZB reads `X-Forwarded-Proto` to tell whether the browser reached it over HTTPS, and marks the admin session cookie `Secure` when it did — so the browser will not send that cookie back over plain HTTP. Caddy sets the header on its own; nginx needs the line above. Without it, everything still works, the cookie simply misses a protection it could have had.
 
+The session cookie holds a login session of its own, not your admin token. **Log out** ends that session on the server, so a copy of the cookie stops working too, and changing the admin password ends every other browser's session while keeping the one you changed it from. Sessions last seven days and survive a restart. The admin token itself never changes — API scripts, Home Assistant and Newznab download links built on it keep working.
+
+The cookie is `SameSite=Strict`, but a page served from another port of the same host counts as the same *site* to the browser and would get the cookie attached. So a cookie-authenticated request that changes something, and the WebSocket handshake, are also refused unless the browser marks them `Sec-Fetch-Site: same-origin` (or a direct navigation). The admin password change asks for the current password on the server too, except on the forced reset right after a first login.
+
 ## Behind a reverse-proxy login (Authelia, Authentik)
 
 If the proxy in front of StreamNZB already asks for a login — Authelia, Authentik, oauth2-proxy and similar — the dashboard's own login is a second door behind the first. Its session lasts seven days, so every week it asks for the admin password again even though the proxy already checked who you are. Trusted-proxy authentication removes that second door.

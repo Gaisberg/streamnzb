@@ -37,7 +37,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 		cookie, err := r.Cookie(auth.SessionCookieName)
 		if err == nil && cookie != nil {
-			stream, err = s.streamManager.AuthenticateToken(cookie.Value, s.adminUsername(), s.adminToken())
+			stream, _, err = s.streamManager.AuthenticateCookie(cookie.Value, s.adminUsername(), s.adminToken())
 			if err != nil {
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 				return
@@ -220,6 +220,9 @@ func (s *Server) reloadConfigAsync(newCfg *config.Config) {
 }
 
 func (s *Server) reloadConfig(newCfg *config.Config) {
+	s.mu.Lock()
+	s.reloadingFor = newCfg
+	s.mu.Unlock()
 	s.ensureAvailNZBReadyForReload(newCfg)
 
 	if s.app != nil {

@@ -84,6 +84,10 @@ type ListSearchDiagnosticsOptions struct {
 	ContentType string
 	ContentID   string
 	Limit       int
+	// Offset and Since page through older entries the way ListAttempts does,
+	// so the History page's "All time" reaches past the newest page.
+	Offset int
+	Since  *time.Time
 }
 
 // ListSearchDiagnostics returns diagnostics newest first. Limit default 50,
@@ -115,8 +119,16 @@ func (m *StateManager) ListSearchDiagnostics(opts ListSearchDiagnosticsOptions) 
 		query += ` AND content_id = ?`
 		args = append(args, opts.ContentID)
 	}
-	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
-	args = append(args, limit)
+	if opts.Since != nil {
+		query += ` AND created_at >= ?`
+		args = append(args, opts.Since.UnixMilli())
+	}
+	offset := opts.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	query += ` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
+	args = append(args, limit, offset)
 
 	rows, err := m.db.Query(query, args...)
 	if err != nil {

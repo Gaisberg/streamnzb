@@ -5,14 +5,18 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	neturl "net/url"
 	"strings"
 	"time"
 
 	"streamnzb/pkg/auth"
+	"streamnzb/pkg/core/config"
+	"streamnzb/pkg/core/httpx"
 	"streamnzb/pkg/core/logger"
 	"streamnzb/pkg/media/nzb"
 )
@@ -23,6 +27,14 @@ import (
 // refuses exactly the largest releases; 512 MiB clears a multi-TiB post while
 // still bounding what one request can make the server buffer.
 const MaxDirectPlayNZBSize = 512 << 20
+
+// Direct Play errors the API layer answers with something other than 400:
+// ErrDirectPlayUnavailable is the server's own failure (500, details logged),
+// ErrDirectPlayDownload a failed fetch of the caller's URL (502).
+var (
+	ErrDirectPlayUnavailable = errors.New("direct play is unavailable")
+	ErrDirectPlayDownload    = errors.New("the NZB could not be downloaded")
+)
 
 func (s *Server) CreateDirectPlaySessionFromURL(ctx context.Context, nzbURL string, stream *auth.Stream) (string, error) {
 	trimmedURL := strings.TrimSpace(nzbURL)
@@ -43,7 +55,7 @@ func (s *Server) CreateDirectPlaySessionFromURL(ctx context.Context, nzbURL stri
 
 func (s *Server) CreateDirectPlaySessionFromNZBData(ctx context.Context, sourceName string, nzbData []byte, stream *auth.Stream) (string, error) {
 	if s == nil || s.sessionManager == nil {
-		return "", fmt.Errorf("session manager unavailable")
+		return "", fmt.Errorf("%w: session manager unavailable", ErrDirectPlayUnavailable)
 	}
 	if len(nzbData) == 0 {
 		return "", fmt.Errorf("empty NZB payload")
@@ -71,7 +83,7 @@ func (s *Server) CreateDirectPlaySessionFromNZBData(ctx context.Context, sourceN
 		s.providerHostsForStream(stream),
 	)
 	if err != nil {
-		return "", fmt.Errorf("failed to create session: %w", err)
+		return "", fmt.Errorf("%w: failed to create session: %v", ErrDirectPlayUnavailable, err)
 	}
 	sess.StreamName = streamID(stream)
 	sess.ContentType = "direct"
@@ -94,14 +106,17 @@ func (s *Server) DirectPlayPathForSession(sessionID string, stream *auth.Stream)
 func (s *Server) downloadNZBForDirectPlay(ctx context.Context, nzbURL string) ([]byte, error) {
 	rt := s.runtime()
 	if s == nil {
-		return nil, fmt.Errorf("playback server unavailable")
+		return nil, fmt.Errorf("%w: playback server unavailable", ErrDirectPlayUnavailable)
 	}
 	dlCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
 	var nzbData []byte
 	var err error
-	if rt.indexer != nil {
+	// Only a URL on a configured indexer goes through the indexer clients: they
+	// may live on the LAN, carry the API key and count the grab, none of which
+	// is right for an arbitrary URL a caller typed in.
+	if rt.indexer != nil && urlOnConfiguredIndexer(rt.config, nzbURL) {
 		nzbData, err = rt.indexer.DownloadNZB(dlCtx, nzbURL)
 		if err == nil && len(nzbData) > 0 {
 			if len(nzbData) > MaxDirectPlayNZBSize {
@@ -115,17 +130,20 @@ func (s *Server) downloadNZBForDirectPlay(ctx context.Context, nzbURL string) ([
 	if reqErr != nil {
 		return nil, reqErr
 	}
-	resp, httpErr := http.DefaultClient.Do(req)
+	// Any other URL is fetched like a share code or catalog source: every dial,
+	// redirects included, is refused for internal addresses (loopback, LAN,
+	// the cloud metadata endpoint) unless the operator allowed that network.
+	// The transport error is logged, not returned: echoing "connection refused
+	// on 10.0.0.5:22" would turn this into a port scanner.
+	resp, httpErr := directPlayClient(rt.config).Do(req)
 	if httpErr != nil {
-		if err != nil {
-			return nil, fmt.Errorf("failed to download NZB: %w", err)
-		}
-		return nil, fmt.Errorf("failed to download NZB: %w", httpErr)
+		logger.Warn("Direct play NZB download failed", "host", req.URL.Hostname(), "indexer_err", err, "err", httpErr)
+		return nil, fmt.Errorf("%w from %s", ErrDirectPlayDownload, req.URL.Hostname())
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to download NZB (HTTP %d)", resp.StatusCode)
+		return nil, fmt.Errorf("%w: %s answered HTTP %d", ErrDirectPlayDownload, req.URL.Hostname(), resp.StatusCode)
 	}
 
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxDirectPlayNZBSize+1))
@@ -145,7 +163,37 @@ func newDirectPlaySessionID() (string, error) {
 	buf := make([]byte, 8)
 	if _, err := rand.Read(buf); err != nil {
 		logger.Error("Failed to generate direct play session id", "err", err)
-		return "", fmt.Errorf("failed to generate session id")
+		return "", fmt.Errorf("%w: failed to generate session id", ErrDirectPlayUnavailable)
 	}
 	return "direct-" + hex.EncodeToString(buf), nil
+}
+
+// directPlayClient fetches a Direct Play URL that is not on a configured
+// indexer, guarded against internal addresses outside the operator's allowed
+// networks (the same list catalog sources use).
+var directPlayClient = func(cfg *config.Config) *http.Client {
+	var allowed []*net.IPNet
+	if cfg != nil {
+		allowed = cfg.CatalogSourceAllowedNetworks()
+	}
+	return httpx.GuardedClient(60*time.Second, allowed)
+}
+
+// urlOnConfiguredIndexer reports whether rawURL's host is the host of one of
+// the configured indexers.
+func urlOnConfiguredIndexer(cfg *config.Config, rawURL string) bool {
+	if cfg == nil {
+		return false
+	}
+	target, err := neturl.Parse(strings.TrimSpace(rawURL))
+	if err != nil || target.Hostname() == "" {
+		return false
+	}
+	for _, idx := range cfg.Indexers {
+		base, err := neturl.Parse(strings.TrimSpace(idx.URL))
+		if err == nil && base.Hostname() != "" && strings.EqualFold(base.Hostname(), target.Hostname()) {
+			return true
+		}
+	}
+	return false
 }

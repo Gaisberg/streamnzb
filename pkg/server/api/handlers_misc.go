@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,9 +108,19 @@ func (s *Server) handleRefreshIndexerCaps(w http.ResponseWriter, r *http.Request
 	}
 	s.mu.RLock()
 	idx := s.indexer
+	previous := s.indexerCaps
 	s.mu.RUnlock()
 	caps := make(map[string]*indexer.Caps)
 	if agg, ok := idx.(*indexer.Aggregator); ok {
+		// A refresh that fails (a timeout, the indexer briefly down) keeps the
+		// capabilities already known rather than dropping the indexer from the
+		// list: inconclusive is not evidence (fail open). Indexers that are no
+		// longer configured are left out.
+		for _, i := range agg.Indexers {
+			if known, ok := previous[i.Name()]; ok {
+				caps[i.Name()] = known
+			}
+		}
 		var mu sync.Mutex
 		var wg sync.WaitGroup
 		for _, i := range agg.Indexers {
@@ -159,15 +170,32 @@ func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r, "Forbidden", http.MethodPost) {
 		return
 	}
-	go func() {
-
-		exe, _ := os.Executable()
+	// Start the replacement first, and only exit once it is running: exiting
+	// after a failed launch just stopped the server, with nothing to bring it
+	// back unless a supervisor happened to be watching.
+	exe, err := os.Executable()
+	if err == nil {
 		cmd := exec.Command(exe)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-		cmd.Start()
+		err = cmd.Start()
+	}
+	if err != nil {
+		logger.Error("Restart: could not launch a new process", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{
+			"success": false,
+			"message": "StreamNZB could not relaunch itself and is still running. Restart it from your service manager or container.",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "message": "Restarting..."})
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	// Exit just after the reply has gone out.
+	go func() {
+		time.Sleep(200 * time.Millisecond)
 		os.Exit(0)
 	}()
-	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "message": "Restarting..."})
 }
 
 func (s *Server) handleDownloadLogs(w http.ResponseWriter, r *http.Request) {
@@ -216,21 +244,12 @@ func (s *Server) handleNZBAttempts(w http.ResponseWriter, r *http.Request) {
 		ContentType: q.Get("content_type"),
 		ContentID:   q.Get("content_id"),
 	}
-	if v := q.Get("limit"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			opts.Limit = n
-		}
+	limit, offset, since, badParam := parseHistoryPaging(q)
+	if badParam != "" {
+		http.Error(w, badParam, http.StatusBadRequest)
+		return
 	}
-	if v := q.Get("offset"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			opts.Offset = n
-		}
-	}
-	if v := q.Get("since"); v != "" {
-		if t, err := time.Parse(time.RFC3339, v); err == nil {
-			opts.Since = &t
-		}
-	}
+	opts.Limit, opts.Offset, opts.Since = limit, offset, since
 	list, err := lister.ListAttempts(opts)
 	if err != nil {
 		logger.Error("ListAttempts failed", "err", err)
@@ -342,11 +361,12 @@ func (s *Server) handleSearchDiagnostics(w http.ResponseWriter, r *http.Request)
 		ContentType: q.Get("content_type"),
 		ContentID:   q.Get("content_id"),
 	}
-	if v := q.Get("limit"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			opts.Limit = n
-		}
+	limit, offset, since, badParam := parseHistoryPaging(q)
+	if badParam != "" {
+		http.Error(w, badParam, http.StatusBadRequest)
+		return
 	}
+	opts.Limit, opts.Offset, opts.Since = limit, offset, since
 	list, err := lister.ListSearchDiagnostics(opts)
 	if err != nil {
 		logger.Error("ListSearchDiagnostics failed", "err", err)
@@ -443,6 +463,12 @@ func (s *Server) handleStatsHistory(w http.ResponseWriter, r *http.Request) {
 
 		targetType := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type")))
 		name := strings.TrimSpace(r.URL.Query().Get("name"))
+		// An empty name matched every row of the type: a malformed request
+		// wiped all provider (or indexer) history and reported success.
+		if name == "" {
+			http.Error(w, "Missing name parameter", http.StatusBadRequest)
+			return
+		}
 
 		from, to, rangeErr := parseStatsRange(r)
 		if rangeErr != "" {
@@ -490,4 +516,32 @@ func (s *Server) handlePerformanceStats(w http.ResponseWriter, r *http.Request) 
 		RecentTTFF:    collector.GetPlaybackTTFFSamples(),
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// parseHistoryPaging reads limit, offset and since for the history lists. A
+// value that does not parse is refused rather than ignored: a dropped since
+// silently widened "last 30 days" to everything.
+func parseHistoryPaging(q url.Values) (limit, offset int, since *time.Time, bad string) {
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return 0, 0, nil, "limit must be a positive number"
+		}
+		limit = n
+	}
+	if v := q.Get("offset"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return 0, 0, nil, "offset must be zero or a positive number"
+		}
+		offset = n
+	}
+	if v := q.Get("since"); v != "" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			return 0, 0, nil, "since must be an RFC 3339 time"
+		}
+		since = &t
+	}
+	return limit, offset, since, ""
 }

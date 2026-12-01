@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -70,6 +71,10 @@ type LibraryItem struct {
 	HDR         string `json:"hdr,omitempty"`
 	DolbyVision bool   `json:"dolby_vision,omitempty"`
 	AudioCodec  string `json:"audio_codec,omitempty"`
+
+	// Exported is set by listings: a file on the NFS export (a download
+	// client's folder or an *arr's) aliases this row. Never stored.
+	Exported bool `json:"exported,omitempty"`
 }
 
 type LibraryStats struct {
@@ -81,7 +86,13 @@ type LibraryStats struct {
 	GoodItems       int64 `json:"good_items"`
 	PendingItems    int64 `json:"pending_items"`
 	BadItems        int64 `json:"bad_items"`
+	ExportedItems   int64 `json:"exported_items"`
 }
+
+// ErrLibraryItemExported refuses an unforced delete of a row a file on the
+// NFS export still aliases: the *arr imported that file, and deleting the row
+// makes it vanish from the *arr's library.
+var ErrLibraryItemExported = errors.New("library item is exported over NFS")
 
 type LibraryStore struct {
 	db  *connRef // shared read handle
@@ -547,6 +558,28 @@ func (ls *LibraryStore) TouchItem(id string) {
 	_, _ = ls.wdb.Exec(`UPDATE library_nzbs SET last_accessed_at = ? WHERE id = ?`, time.Now().Unix(), id)
 }
 
+// Library listing page bounds: a limit of zero or less means the default,
+// anything above the maximum is cut to it.
+const (
+	LibraryPageDefault = 50
+	LibraryPageMax     = 200
+)
+
+// ClampLibraryPage returns the offset and limit GetFilteredItems actually
+// uses for the requested ones, so a caller can report the page it got.
+func ClampLibraryPage(offset, limit int) (int, int) {
+	if limit <= 0 {
+		limit = LibraryPageDefault
+	}
+	if limit > LibraryPageMax {
+		limit = LibraryPageMax
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return offset, limit
+}
+
 func (ls *LibraryStore) GetFilteredItems(search, contentType string, pinnedOnly bool, statusFilter string, offset, limit int) ([]*LibraryItem, int, error) {
 	if ls == nil || ls.db == nil {
 		return nil, 0, nil
@@ -589,15 +622,7 @@ func (ls *LibraryStore) GetFilteredItems(search, contentType string, pinnedOnly 
 		return nil, 0, err
 	}
 
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	offset, limit = ClampLibraryPage(offset, limit)
 
 	query := `
 		SELECT n.id, n.content_type, n.content_id, n.season, n.episode, n.release_title,
@@ -605,7 +630,8 @@ func (ls *LibraryStore) GetFilteredItems(search, contentType string, pinnedOnly 
 		       n.last_accessed_at, n.last_verified_at, n.pinned, n.status, n.status_reason,
 		       b.blueprint_json, b.media_file_name, b.media_file_size,
 		       b.video_codec, b.height, b.bit_depth, b.hdr, b.dolby_vision, b.audio_codec,
-		       COALESCE(n.imdb_id, ''), COALESCE(n.tmdb_id, ''), COALESCE(n.tvdb_id, ''), COALESCE(n.kitsu_id, '')
+		       COALESCE(n.imdb_id, ''), COALESCE(n.tmdb_id, ''), COALESCE(n.tvdb_id, ''), COALESCE(n.kitsu_id, ''),
+		       CASE WHEN EXISTS (SELECT 1 FROM export_nodes e WHERE e.item_id = n.id) THEN 1 ELSE 0 END
 		FROM library_nzbs n
 		LEFT JOIN library_blueprints b ON n.id = b.nzb_id
 		WHERE ` + whereSQL + `
@@ -624,7 +650,7 @@ func (ls *LibraryStore) GetFilteredItems(search, contentType string, pinnedOnly 
 	for rows.Next() {
 		var item LibraryItem
 		var createdUnix, accessedUnix, verifiedUnix int64
-		var pinnedInt int
+		var pinnedInt, exportedInt int
 		var statusStr, statusReason sql.NullString
 		var bpJSON, mediaName, videoCodec, hdr, audioCodec sql.NullString
 		var mediaSize, height, bitDepth, dolbyVision sql.NullInt64
@@ -635,11 +661,12 @@ func (ls *LibraryStore) GetFilteredItems(search, contentType string, pinnedOnly 
 			&createdUnix, &accessedUnix, &verifiedUnix, &pinnedInt, &statusStr, &statusReason,
 			&bpJSON, &mediaName, &mediaSize,
 			&videoCodec, &height, &bitDepth, &hdr, &dolbyVision, &audioCodec,
-			&item.ImdbID, &item.TmdbID, &item.TvdbID, &item.KitsuID,
+			&item.ImdbID, &item.TmdbID, &item.TvdbID, &item.KitsuID, &exportedInt,
 		)
 		if err != nil {
 			return nil, 0, err
 		}
+		item.Exported = exportedInt == 1
 		item.CreatedAt = time.Unix(createdUnix, 0)
 		item.LastAccessedAt = time.Unix(accessedUnix, 0)
 		if verifiedUnix > 0 {
@@ -680,37 +707,98 @@ func (ls *LibraryStore) SetPinned(id string, pinned bool) error {
 	return err
 }
 
+// DeleteItem removes a row and its blueprint whether or not the export
+// aliases it. It is for re-keying a row that was just stored again under a
+// new id; an admin delete goes through DeleteItemChecked.
 func (ls *LibraryStore) DeleteItem(id string) error {
+	return ls.DeleteItemChecked(id, true)
+}
+
+// DeleteItemChecked removes a row and its blueprint in one transaction. A row
+// a file on the NFS export aliases is refused with ErrLibraryItemExported
+// unless includeExported is set. Deleting an id that does not exist is not an
+// error. The aliases themselves are left alone: they stop being listed once
+// their row is gone, and come back if the same release is stored again.
+func (ls *LibraryStore) DeleteItemChecked(id string, includeExported bool) error {
 	if ls == nil || ls.db == nil || id == "" {
 		return nil
 	}
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	_, _ = ls.wdb.Exec(`DELETE FROM library_blueprints WHERE nzb_id = ?`, id)
-	_, err := ls.wdb.Exec(`DELETE FROM library_nzbs WHERE id = ?`, id)
-	return err
+	return ls.wdb.withTx(func(tx *txn) error {
+		if !includeExported {
+			var aliases int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM export_nodes WHERE item_id = ?`, id).Scan(&aliases); err != nil {
+				return err
+			}
+			if aliases > 0 {
+				return ErrLibraryItemExported
+			}
+		}
+		if _, err := tx.Exec(`DELETE FROM library_blueprints WHERE nzb_id = ?`, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM library_nzbs WHERE id = ?`, id)
+		return err
+	})
 }
 
-// DeleteAll empties the library, pinned rows included: it is only reached from
-// an explicit admin "clear everything" action, where pinning (an LRU-eviction
-// guard) should not veto the request. Returns the number of rows removed.
-func (ls *LibraryStore) DeleteAll() (int, error) {
+// RekeyItem retires oldID after its row was stored again under newID (a
+// renumbered or renamed file): the NFS aliases pointing at oldID move to
+// newID, then the old row and its blueprint go, in one transaction. Deleting
+// the old row alone left the aliases pointing at nothing, so a file a
+// download client had already imported vanished from the share.
+func (ls *LibraryStore) RekeyItem(oldID, newID string) error {
+	if ls == nil || ls.db == nil || oldID == "" || newID == "" || oldID == newID {
+		return nil
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return ls.wdb.withTx(func(tx *txn) error {
+		if _, err := tx.Exec(`UPDATE export_nodes SET item_id = ? WHERE item_id = ?`, newID, oldID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM library_blueprints WHERE nzb_id = ?`, oldID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM library_nzbs WHERE id = ?`, oldID)
+		return err
+	})
+}
+
+// DeleteAll empties the library in one transaction and returns the number of
+// rows removed. Pinned rows go too: it is only reached from an explicit admin
+// "clear" action, where pinning (an LRU-eviction guard) should not veto the
+// request. With includeExported false, rows a file on the NFS export aliases
+// are kept, the same rows EnforceQuota never evicts.
+func (ls *LibraryStore) DeleteAll(includeExported bool) (int, error) {
 	if ls == nil || ls.db == nil {
 		return 0, nil
 	}
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 
-	var count int
-	_ = ls.db.QueryRow(`SELECT COUNT(*) FROM library_nzbs`).Scan(&count)
-
-	if _, err := ls.wdb.Exec(`DELETE FROM library_blueprints`); err != nil {
+	var deleted int64
+	err := ls.wdb.withTx(func(tx *txn) error {
+		blueprints, rows := `DELETE FROM library_blueprints`, `DELETE FROM library_nzbs`
+		if !includeExported {
+			blueprints += ` WHERE nzb_id IN (SELECT id FROM library_nzbs WHERE ` + notExportedSQL + `)`
+			rows += ` WHERE ` + notExportedSQL
+		}
+		if _, err := tx.Exec(blueprints); err != nil {
+			return err
+		}
+		res, err := tx.Exec(rows)
+		if err != nil {
+			return err
+		}
+		deleted, err = res.RowsAffected()
+		return err
+	})
+	if err != nil {
 		return 0, err
 	}
-	if _, err := ls.wdb.Exec(`DELETE FROM library_nzbs`); err != nil {
-		return 0, err
-	}
-	return count, nil
+	return int(deleted), nil
 }
 
 func (ls *LibraryStore) DeleteByDetailsURL(detailsURL string) error {
@@ -745,30 +833,44 @@ func (ls *LibraryStore) GetStats() (LibraryStats, error) {
 
 	// SUM over a 64-bit column yields numeric on Postgres, which will not scan
 	// into an int64; the CAST pins it to an integer on both backends.
-	_ = ls.db.QueryRow(`
+	if err := ls.db.QueryRow(`
 		SELECT COUNT(*),
 		       COALESCE(CAST(SUM(length(nzb_data)) AS BIGINT), 0),
 		       COALESCE(CAST(SUM(size_bytes) AS BIGINT), 0)
 		FROM library_nzbs
-	`).Scan(&stats.TotalItems, &stats.TotalNZBBytes, &stats.TotalSizeBytes)
+	`).Scan(&stats.TotalItems, &stats.TotalNZBBytes, &stats.TotalSizeBytes); err != nil {
+		return LibraryStats{}, fmt.Errorf("library totals: %w", err)
+	}
 
-	_ = ls.db.QueryRow(`
-		SELECT COALESCE(CAST(SUM(media_file_size) AS BIGINT), 0) FROM library_blueprints
-	`).Scan(&stats.TotalMediaBytes)
-
-	_ = ls.db.QueryRow(`SELECT COUNT(*) FROM library_nzbs WHERE pinned = 1`).Scan(&stats.PinnedItems)
-	_ = ls.db.QueryRow(`SELECT COUNT(*) FROM library_nzbs WHERE status = 'good'`).Scan(&stats.GoodItems)
-	_ = ls.db.QueryRow(`SELECT COUNT(*) FROM library_nzbs WHERE status = 'pending'`).Scan(&stats.PendingItems)
-	_ = ls.db.QueryRow(`SELECT COUNT(*) FROM library_nzbs WHERE status = 'bad'`).Scan(&stats.BadItems)
+	for _, q := range []struct {
+		dst   *int64
+		label string
+		query string
+	}{
+		{&stats.TotalMediaBytes, "media bytes", `SELECT COALESCE(CAST(SUM(media_file_size) AS BIGINT), 0) FROM library_blueprints`},
+		{&stats.PinnedItems, "pinned", `SELECT COUNT(*) FROM library_nzbs WHERE pinned = 1`},
+		{&stats.GoodItems, "good", `SELECT COUNT(*) FROM library_nzbs WHERE status = 'good'`},
+		{&stats.PendingItems, "pending", `SELECT COUNT(*) FROM library_nzbs WHERE status = 'pending'`},
+		{&stats.BadItems, "bad", `SELECT COUNT(*) FROM library_nzbs WHERE status = 'bad'`},
+		{&stats.ExportedItems, "exported", `SELECT COUNT(*) FROM library_nzbs WHERE id IN (` + exportedIDsSQL + `)`},
+	} {
+		if err := ls.db.QueryRow(q.query).Scan(q.dst); err != nil {
+			return LibraryStats{}, fmt.Errorf("library %s count: %w", q.label, err)
+		}
+	}
 	return stats, nil
 }
 
-// notExportedSQL keeps the quota away from rows a download client's folder
-// on the NFS export still points at. An *arr imported those as files; the
-// quota evicting one would make the file vanish from its library with no
-// word to anyone. Rows the generated library/ tree shows are not aliases
-// and stay subject to the quota.
-const notExportedSQL = `id NOT IN (SELECT item_id FROM export_nodes WHERE item_id IS NOT NULL AND item_id <> '')`
+// notExportedSQL keeps the quota away from rows any file on the NFS export
+// still aliases — in a download client's folder, or wherever an *arr renamed
+// it to on import. The *arr holds those as files; the quota evicting one
+// would make the file vanish from its library with no word to anyone. Rows
+// the generated library/ tree shows are not aliases and stay subject to the
+// quota.
+const notExportedSQL = `id NOT IN (` + exportedIDsSQL + `)`
+
+// exportedIDsSQL lists the library ids a file on the export aliases.
+const exportedIDsSQL = `SELECT item_id FROM export_nodes WHERE item_id IS NOT NULL AND item_id <> ''`
 
 func (ls *LibraryStore) EnforceQuota(maxItems int, maxSizeMB int) error {
 	if ls == nil || ls.db == nil {

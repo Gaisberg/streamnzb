@@ -1,6 +1,7 @@
 package api
 
 import (
+	"maps"
 	"strings"
 
 	"streamnzb/pkg/core/config"
@@ -32,6 +33,12 @@ func cloneStreamEntries(streams map[string]*config.StreamEntry) map[string]*conf
 		copied.MovieSearchQueries = append([]string(nil), stream.MovieSearchQueries...)
 		copied.SeriesSearchQueries = append([]string(nil), stream.SeriesSearchQueries...)
 		copied.IndexerOverrides = cloneIndexerOverrides(stream.IndexerOverrides)
+		// Every reference field, as auth's Stream.deepen does: the rename and
+		// drop passes write into these, and a shared map let a save that was
+		// then refused still change the live stream's bindings.
+		copied.DisabledProviders = append([]string(nil), stream.DisabledProviders...)
+		copied.ProviderConnectionLimits = maps.Clone(stream.ProviderConnectionLimits)
+		copied.FilterProfileByType = maps.Clone(stream.FilterProfileByType)
 		cloned[username] = &copied
 	}
 	return cloned
@@ -102,6 +109,22 @@ func applyStreamNameRenames(streams map[string]*config.StreamEntry, providerRena
 	}
 }
 
+// applySearchQueryRenames keeps each stream's movie and series search plan
+// lists pointing at renamed plans. The two lists are separate namespaces, so
+// each takes its own rename map.
+func applySearchQueryRenames(streams map[string]*config.StreamEntry, movieRenames, seriesRenames map[string]string) {
+	if len(movieRenames) == 0 && len(seriesRenames) == 0 {
+		return
+	}
+	for _, stream := range streams {
+		if stream == nil {
+			continue
+		}
+		stream.MovieSearchQueries = renameSelectionList(stream.MovieSearchQueries, movieRenames)
+		stream.SeriesSearchQueries = renameSelectionList(stream.SeriesSearchQueries, seriesRenames)
+	}
+}
+
 // applyFilterProfileRenames updates each stream's FilterProfileName when a filter
 // profile is renamed, so streams keep pointing at the same profile under its new name.
 func applyFilterProfileRenames(streams map[string]*config.StreamEntry, filterProfileRenames map[string]string) {
@@ -169,7 +192,23 @@ func applyFormatProfileRenames(streams map[string]*config.StreamEntry, formatPro
 	}
 }
 
+// renamedNamesByIndex finds renames by comparing the name at each index. A
+// differing name is only a rename when the old name is gone from next and the
+// new one is absent from current: a reorder moves names between indexes
+// without either disappearing, and reading that as renames swapped every
+// stream's selections between the moved entries.
 func renamedNamesByIndex[TCfg any](current, next []TCfg, nameOf func(TCfg) string) map[string]string {
+	nameSet := func(list []TCfg) map[string]bool {
+		set := make(map[string]bool, len(list))
+		for _, item := range list {
+			if name := strings.TrimSpace(nameOf(item)); name != "" {
+				set[strings.ToLower(name)] = true
+			}
+		}
+		return set
+	}
+	currentNames, nextNames := nameSet(current), nameSet(next)
+
 	limit := len(current)
 	if len(next) < limit {
 		limit = len(next)
@@ -182,6 +221,9 @@ func renamedNamesByIndex[TCfg any](current, next []TCfg, nameOf func(TCfg) strin
 			continue
 		}
 		if strings.EqualFold(currentName, nextName) {
+			continue
+		}
+		if nextNames[strings.ToLower(currentName)] || currentNames[strings.ToLower(nextName)] {
 			continue
 		}
 		renamed[strings.ToLower(currentName)] = nextName
