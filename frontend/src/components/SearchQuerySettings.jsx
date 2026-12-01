@@ -22,6 +22,7 @@ import {
   STOP_ENOUGH_HITS,
   STOP_OPTIONS,
   TARGET_ABSOLUTE,
+  TARGET_AIR_DATE,
   TARGET_EPISODE,
   TARGET_OPTIONS,
   attemptKey,
@@ -561,6 +562,9 @@ function AttemptRow({ kind, index, attempt, onChange, onRemove, canRemove, dupli
       ) : null}
       {isSeries && target === TARGET_ABSOLUTE ? (
         <Badge variant="outline" className="rounded-full px-2 py-0 text-[11px] font-normal text-muted-foreground">anime only</Badge>
+      ) : null}
+      {isSeries && target === TARGET_AIR_DATE ? (
+        <Badge variant="outline" className="rounded-full px-2 py-0 text-[11px] font-normal text-muted-foreground">dated episodes only</Badge>
       ) : null}
       {duplicateOf >= 0 ? (
         <Tooltip>

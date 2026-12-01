@@ -128,44 +128,55 @@ func (s *Server) tvdbEpisode(ids *session.AvailReportMeta) (ep tvdb.Episode, fou
 }
 
 // episodeAirDateFrom is the air date a daily show's date-named releases are
-// matched against, as YYYY-MM-DD, or "" when it is not known, given TVDB's
-// record for the episode (see settleEpisodeNumbering).
+// matched against — and an air-date attempt asks indexers by — as YYYY-MM-DD,
+// or "" when it is not known, given TVDB's record for the episode (see
+// settleEpisodeNumbering).
 //
-// It is TVDB's date for the request's season and episode, kept only when TMDB
-// does not contradict it. No single source can be trusted with the request's
-// numbering: TVMaze numbers WWE Raw's seasons differently (its S33E43 aired a
-// year after Stremio's), and Stremio's own numbering follows TVDB for some
-// daily shows and TMDB for others (Gutfeld!'s S4E246 is a different night on
-// each). A date from the wrong episode accepts another night's release, so the
-// date stands only when both sources agree on it, or when TMDB plainly numbers
+// It is TMDB's date for the request's season and episode, with TVDB holding a
+// veto. No single source can be trusted with the request's numbering: TVMaze
+// numbers WWE Raw's seasons differently (its S33E43 aired a year after
+// Stremio's), and Stremio's own numbering follows TVDB for some daily shows
+// and TMDB for others (Gutfeld!'s S4E246 is a different night on each). A date
+// from the wrong episode accepts another night's release, so when TVDB dates
+// the same numbers another night there is no date. TVDB that cannot answer —
+// not configured, failing, holding no such episode or no date for it — vetoes
+// nothing, and TMDB's date stands on its own.
+//
+// When TMDB holds no episode under those numbers because it plainly numbers
 // the season another way (Jimmy Kimmel Live's S24E2524 against TMDB's
-// S24E1-157). Anything TMDB cannot settle — a failed request, an undated
-// episode, an episode or season it does not list yet, a series it cannot be
-// shown to share with TVDB — leaves no date, and date-named releases are
-// dropped as before. Unlike the unaired gate, which only decides whether to
-// search, nothing falls back to another source.
+// S24E1-157), TVDB's date stands instead. Anything else TMDB cannot settle — a
+// failed request, an undated episode, an episode or season it does not list
+// yet, a series it cannot be shown to be the requested one — leaves no date,
+// and date-named releases are dropped as before. Unlike the unaired gate,
+// which only decides whether to search, TVMaze never enters.
 func (s *Server) episodeAirDateFrom(ids *session.AvailReportMeta, ep tvdb.Episode, found bool) string {
-	if !found {
-		return ""
+	tvdbDate := ""
+	if found {
+		if _, err := time.Parse(airDateLayout, ep.Aired); err == nil {
+			tvdbDate = ep.Aired
+		}
 	}
-	if _, err := time.Parse(airDateLayout, ep.Aired); err != nil {
-		return ""
+	tmdbDate, verdict := s.tmdbEpisodeAirDate(ids, tvdbDate)
+	switch {
+	case verdict == tmdbDated && (tvdbDate == "" || tvdbDate == tmdbDate):
+		return tmdbDate
+	case verdict == tmdbNumbersOtherwise && tvdbDate != "":
+		return tvdbDate
+	case verdict == tmdbDated:
+		verdict = tmdbDisagrees
 	}
-	if verdict := s.tmdbAirDateVerdict(ids, ep.Aired); verdict != tmdbAgrees && verdict != tmdbNumbersOtherwise {
-		logger.Debug("TVDB air date not confirmed by TMDB; date-named releases will not match",
-			"tvdb_id", ids.TvdbID, "tmdb_id", ids.TmdbID, "season", ids.Season, "episode", ids.Episode,
-			"tvdb_air_date", ep.Aired, "verdict", verdict)
-		return ""
-	}
-	return ep.Aired
+	logger.Debug("No air date settled; date-named releases will not match and air-date attempts will not run",
+		"tvdb_id", ids.TvdbID, "tmdb_id", ids.TmdbID, "season", ids.Season, "episode", ids.Episode,
+		"tvdb_air_date", tvdbDate, "tmdb_air_date", tmdbDate, "verdict", verdict)
+	return ""
 }
 
-// TMDB's answer about TVDB's date for one season and episode. Only
-// tmdbAgrees and tmdbNumbersOtherwise let the date stand; the rest are either
-// a contradiction or nothing TMDB could vouch for, which are logged apart but
-// end the same way.
+// TMDB's answer for one season and episode. tmdbDated carries TMDB's date;
+// tmdbNumbersOtherwise lets TVDB's date stand; the rest are nothing TMDB could
+// vouch for, which are logged apart but end the same way. tmdbDisagrees is
+// not TMDB's own answer but episodeAirDateFrom's reading of a TVDB veto.
 const (
-	tmdbAgrees           = "agrees"
+	tmdbDated            = "dated"
 	tmdbNumbersOtherwise = "numbers_otherwise"
 	tmdbSeasonUnlisted   = "season_unlisted"
 	tmdbEpisodeUnlisted  = "episode_unlisted"
@@ -190,59 +201,67 @@ const nightlySeasonEpisodes = 366
 // in the week after each episode airs.
 const tmdbRefreshWindow = 7 * 24 * time.Hour
 
-// tmdbAirDateVerdict asks TMDB whether it holds an episode under the same
-// season and episode numbers, and if so, whether it aired on tvdbDate. The
-// dates must match exactly: nightly episodes are a day apart, so a one-day
-// allowance would wave through the neighbouring episode.
-func (s *Server) tmdbAirDateVerdict(ids *session.AvailReportMeta, tvdbDate string) string {
+// tmdbEpisodeAirDate asks TMDB for the date of the episode under the request's
+// season and episode numbers. tvdbDate is TVDB's date for the same numbers, ""
+// when TVDB had none; it only decides whether a missing episode is worth asking
+// TMDB about again past its cache. The caller compares the dates exactly:
+// nightly episodes are a day apart, so a one-day allowance would wave through
+// the neighbouring episode.
+func (s *Server) tmdbEpisodeAirDate(ids *session.AvailReportMeta, tvdbDate string) (date, verdict string) {
 	rt := s.runtime()
 	if rt.tmdbClient == nil {
-		return tmdbUnavailable
+		return "", tmdbUnavailable
+	}
+	if ids.Season <= 0 || ids.Episode <= 0 {
+		return "", tmdbEpisodeUnlisted
 	}
 	tmdbID, err := strconv.Atoi(ids.TmdbID)
 	if err != nil || tmdbID <= 0 {
-		return tmdbSeriesUnknown
+		return "", tmdbSeriesUnknown
 	}
 	ext, err := rt.tmdbClient.GetExternalIDs(tmdbID, "tv")
 	if err != nil {
-		return tmdbRequestFailed
+		return "", tmdbRequestFailed
 	}
 	if !tmdbNamesSameSeries(ext, ids) {
-		return tmdbIdentityMismatch
+		return "", tmdbIdentityMismatch
 	}
-	verdict := tmdbEpisodeVerdict(rt.tmdbClient.GetTVDetails, rt.tmdbClient.GetTVSeasonDetails, tmdbID, ids, tvdbDate)
-	if aired, _ := time.Parse(airDateLayout, tvdbDate); (verdict != tmdbSeasonUnlisted && verdict != tmdbEpisodeUnlisted) || time.Since(aired) > tmdbRefreshWindow {
-		return verdict
+	date, verdict = tmdbEpisodeVerdict(rt.tmdbClient.GetTVDetails, rt.tmdbClient.GetTVSeasonDetails, tmdbID, ids)
+	if (verdict != tmdbSeasonUnlisted && verdict != tmdbEpisodeUnlisted) || tvdbDate == "" {
+		return date, verdict
 	}
-	// The cached series or season may predate the episode: it is the newest
-	// one, the very night a wrong TVDB date would let another night through.
-	// Only what lacked it is asked again.
+	if aired, _ := time.Parse(airDateLayout, tvdbDate); time.Since(aired) > tmdbRefreshWindow {
+		return date, verdict
+	}
+	// The cached series or season may predate the episode: TVDB dates it this
+	// week, the very night a stale cache would hide. Only what lacked it is
+	// asked again.
 	getDetails := rt.tmdbClient.GetTVDetails
 	if verdict == tmdbSeasonUnlisted {
 		getDetails = rt.tmdbClient.RefreshTVDetails
 	}
-	return tmdbEpisodeVerdict(getDetails, rt.tmdbClient.RefreshTVSeasonDetails, tmdbID, ids, tvdbDate)
+	return tmdbEpisodeVerdict(getDetails, rt.tmdbClient.RefreshTVSeasonDetails, tmdbID, ids)
 }
 
-// tmdbEpisodeVerdict is tmdbAirDateVerdict's reading of one series details
+// tmdbEpisodeVerdict is tmdbEpisodeAirDate's reading of one series details
 // and season answer, however they were fetched.
 func tmdbEpisodeVerdict(
 	getDetails func(int) (*tmdb.TVDetails, error),
 	getSeason func(int, int) (*tmdb.TVSeasonDetails, error),
-	tmdbID int, ids *session.AvailReportMeta, tvdbDate string,
-) string {
+	tmdbID int, ids *session.AvailReportMeta,
+) (date, verdict string) {
 	// The season list tells a season TMDB does not have from a request that
 	// failed, which the season request's own error cannot.
 	details, err := getDetails(tmdbID)
 	if err != nil {
-		return tmdbRequestFailed
+		return "", tmdbRequestFailed
 	}
 	if !slices.ContainsFunc(details.Seasons, func(season tmdb.TVSeasonInfo) bool { return season.SeasonNumber == ids.Season }) {
-		return tmdbSeasonUnlisted
+		return "", tmdbSeasonUnlisted
 	}
 	season, err := getSeason(tmdbID, ids.Season)
 	if err != nil {
-		return tmdbRequestFailed
+		return "", tmdbRequestFailed
 	}
 	last := 0
 	for _, ep := range season.Episodes {
@@ -250,29 +269,25 @@ func tmdbEpisodeVerdict(
 		if ep.EpisodeNumber != ids.Episode {
 			continue
 		}
-		switch ep.AirDate {
-		case tvdbDate:
-			return tmdbAgrees
-		case "":
-			return tmdbEpisodeUndated
-		default:
-			return tmdbDisagrees
+		if _, err := time.Parse(airDateLayout, ep.AirDate); err != nil {
+			return "", tmdbEpisodeUndated
 		}
+		return ep.AirDate, tmdbDated
 	}
 	if ids.Episode > last+nightlySeasonEpisodes {
-		return tmdbNumbersOtherwise
+		return "", tmdbNumbersOtherwise
 	}
-	return tmdbEpisodeUnlisted
+	return "", tmdbEpisodeUnlisted
 }
 
-// tmdbNamesSameSeries reports whether TMDB's series is the one TVDB was asked
-// about: TMDB maps it to the same TVDB id, or — when it maps it to none — to
+// tmdbNamesSameSeries reports whether TMDB's series is the requested one: TMDB
+// maps it to the request's TVDB id, or — when either side has no TVDB id — to
 // the same IMDb id the request carries.
 func tmdbNamesSameSeries(ext *tmdb.ExternalIDsResponse, ids *session.AvailReportMeta) bool {
 	if ext == nil {
 		return false
 	}
-	if ext.TVDBID > 0 {
+	if ext.TVDBID > 0 && ids.TvdbID != "" {
 		return strconv.Itoa(ext.TVDBID) == ids.TvdbID
 	}
 	return ext.IMDbID != "" && ext.IMDbID == ids.ImdbID

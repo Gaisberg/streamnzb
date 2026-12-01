@@ -9,6 +9,7 @@ import {
   STOP_ENOUGH_HITS,
   STOP_FIRST_HIT,
   TARGET_ABSOLUTE,
+  TARGET_AIR_DATE,
   TARGET_EPISODE,
   TARGET_SEASON,
   attemptLabel,
@@ -41,6 +42,13 @@ describe('normalizeAttempt', () => {
   it('keeps a title attempt whole', () => {
     expect(normalizeAttempt({ address: 'title', target: 'absolute', title: 'en-US', year: true }, 'series'))
       .toEqual({ address: ADDRESS_TITLE, target: TARGET_ABSOLUTE, title: 'en-US', year: true })
+  })
+
+  it('keeps an air-date attempt, by id or by title', () => {
+    expect(normalizeAttempt({ address: 'id', target: 'AIR_DATE' }, 'series'))
+      .toEqual({ address: ADDRESS_ID, target: TARGET_AIR_DATE })
+    expect(attemptLabel(normalizeAttempt({ address: 'title', target: 'air_date', title: 'en-US' }, 'series'), 'series'))
+      .toBe('Title · Air date')
   })
 
   it('falls back to a title attempt for anything unrecognized', () => {
@@ -116,6 +124,11 @@ describe('nextAttempt', () => {
       { address: ADDRESS_TITLE, target: 'series', title: 'en-US' },
       { address: ADDRESS_TITLE, target: TARGET_ABSOLUTE, title: 'en-US' },
     ]
+    expect(attemptLabel(nextAttempt(asked, 'series'), 'series')).toBe('ID · Air date')
+    asked.push(
+      { address: ADDRESS_ID, target: TARGET_AIR_DATE },
+      { address: ADDRESS_TITLE, target: TARGET_AIR_DATE, title: 'en-US' },
+    )
     expect(attemptLabel(nextAttempt(asked, 'series'), 'series')).toBe('ID · Episode')
   })
 

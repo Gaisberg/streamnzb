@@ -22,12 +22,15 @@ const (
 
 	// SearchTargetEpisode asks for one episode, SearchTargetSeason for the
 	// whole season, SearchTargetSeries for the series alone (title or id, no
-	// season or episode), and SearchTargetAbsolute for the anime absolute
-	// episode number ("One Piece 63"). Movie plans carry no target.
+	// season or episode), SearchTargetAbsolute for the anime absolute
+	// episode number ("One Piece 63"), and SearchTargetAirDate for the
+	// episode's air date, the way indexers file daily shows (season=2026,
+	// ep=01/02 for 2 January 2026). Movie plans carry no target.
 	SearchTargetEpisode  = "episode"
 	SearchTargetSeason   = "season"
 	SearchTargetSeries   = "series"
 	SearchTargetAbsolute = "absolute"
+	SearchTargetAirDate  = "air_date"
 
 	// SearchStopFirstHit stops the plan at the first attempt that matched
 	// anything; SearchStopEnoughHits keeps going until the attempts so far
@@ -111,7 +114,7 @@ func NormalizeSearchAddress(address string) string {
 	return SearchAddressTitle
 }
 
-// NormalizeSearchTarget maps a raw target to one of the four; anything else is
+// NormalizeSearchTarget maps a raw target to one of the five; anything else is
 // the episode, the narrowest and the default.
 func NormalizeSearchTarget(target string) string {
 	switch strings.ToLower(strings.TrimSpace(target)) {
@@ -121,6 +124,8 @@ func NormalizeSearchTarget(target string) string {
 		return SearchTargetSeries
 	case SearchTargetAbsolute:
 		return SearchTargetAbsolute
+	case SearchTargetAirDate:
+		return SearchTargetAirDate
 	}
 	return SearchTargetEpisode
 }
@@ -215,21 +220,23 @@ func NormalizeSearchAttempts(attempts []SearchAttempt, isSeries bool) []SearchAt
 
 // SearchPlanContext is what the executor knows about one request that the plan
 // itself cannot: whether there is a season and episode to aim at, whether the
-// content is anime, and whether the season has finished airing.
+// content is anime, whether the episode has a settled air date, and whether
+// the season has finished airing.
 type SearchPlanContext struct {
 	IsSeries        bool
 	HasSeason       bool
 	HasEpisode      bool
 	IsAnime         bool
 	HasAbsolute     bool
+	HasAirDate      bool
 	SeasonCompleted bool
 }
 
 // SearchPlanAttempts is the attempts to actually run, in order.
 //
 // It drops what this request cannot use rather than dispatching a query that
-// cannot match: an absolute attempt for non-anime, an episode attempt with no
-// episode. It also collapses attempts that would ask the same question — with
+// cannot match: an absolute attempt for non-anime, an air-date attempt for an
+// episode with no settled air date, an episode attempt with no episode. It also collapses attempts that would ask the same question — with
 // no episode number an episode attempt *is* a season attempt — because a
 // duplicate round trip is not a fallback.
 func (sq *SearchQueryConfig) SearchPlanAttempts(ctx SearchPlanContext) []SearchAttempt {
@@ -249,6 +256,14 @@ func (sq *SearchQueryConfig) SearchPlanAttempts(ctx SearchPlanContext) []SearchA
 		if attempt.Target == SearchTargetAbsolute {
 			// The absolute number is how anime is named, and nothing else.
 			if !ctx.IsAnime || !ctx.HasAbsolute || attempt.Address == SearchAddressID {
+				continue
+			}
+			usable = append(usable, attempt)
+			continue
+		}
+		if attempt.Target == SearchTargetAirDate {
+			// Asking by a date nobody settled would ask for another night.
+			if !ctx.HasAirDate {
 				continue
 			}
 			usable = append(usable, attempt)

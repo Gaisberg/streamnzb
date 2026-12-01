@@ -45,6 +45,7 @@ func BuildQueryCacheKey(indexerName string, req SearchRequest) string {
 		"abs=" + strings.TrimSpace(req.AbsoluteEpisode),
 		"limit=" + fmt.Sprintf("%d", req.Limit),
 		"scope=" + strings.TrimSpace(req.SeriesSearchScope),
+		"air=" + strings.TrimSpace(req.AirDate),
 		"no_filter=" + fmt.Sprintf("%t", req.DisableResultFiltering),
 		"year_val=" + fmt.Sprintf("%t", req.EnableYearValidation),
 		"pass=" + req.Passthrough.CacheKey(),

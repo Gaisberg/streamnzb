@@ -12,6 +12,9 @@ export const TARGET_EPISODE = 'episode'
 export const TARGET_SEASON = 'season'
 export const TARGET_SERIES = 'series'
 export const TARGET_ABSOLUTE = 'absolute'
+// The episode's air date, the way indexers file daily shows (season=2026,
+// ep=01/02); it runs only when TMDB has dated the episode.
+export const TARGET_AIR_DATE = 'air_date'
 
 export const STOP_FIRST_HIT = 'first_hit'
 export const STOP_ENOUGH_HITS = 'enough_hits'
@@ -34,6 +37,7 @@ export const TARGET_OPTIONS = [
   { value: TARGET_SEASON, label: 'Season' },
   { value: TARGET_SERIES, label: 'Series' },
   { value: TARGET_ABSOLUTE, label: 'Absolute' },
+  { value: TARGET_AIR_DATE, label: 'Air date' },
 ]
 
 export const STOP_OPTIONS = [
@@ -61,6 +65,8 @@ export function normalizeTarget(target) {
       return TARGET_SERIES
     case TARGET_ABSOLUTE:
       return TARGET_ABSOLUTE
+    case TARGET_AIR_DATE:
+      return TARGET_AIR_DATE
     default:
       return TARGET_EPISODE
   }
@@ -168,6 +174,7 @@ const TARGET_LABELS = {
   [TARGET_SEASON]: 'Season',
   [TARGET_SERIES]: 'Series',
   [TARGET_ABSOLUTE]: 'Absolute',
+  [TARGET_AIR_DATE]: 'Air date',
 }
 
 export function attemptLabel(attempt, kind) {

@@ -44,6 +44,7 @@ func (f searchFacts) PlanContext(seasonCompleted func() bool) config.SearchPlanC
 		HasEpisode:  f.HasEpisode,
 		IsAnime:     f.IsAnime,
 		HasAbsolute: f.Absolute > 0,
+		HasAirDate:  f.AirDate != "",
 	}
 	if seasonCompleted != nil {
 		ctx.SeasonCompleted = seasonCompleted()
@@ -110,6 +111,34 @@ func absoluteEpisodeQueries(params *query.SearchParams, language string, absolut
 		queries = query.AppendUniqueSearchQuery(queries, fmt.Sprintf("%s %02d", title, absolute))
 	}
 	return queries
+}
+
+// airDateQueries builds the air-date text queries for one title language
+// ("WWE SmackDown 2026 01 02" for 2026-01-02) — the date daily-show releases
+// are named by, spaced as normalized query text is.
+func airDateQueries(params *query.SearchParams, language, airDate string) []string {
+	token := airDateToken(airDate)
+	if params == nil || token == "" {
+		return nil
+	}
+	var queries []string
+	for _, title := range query.BuildSeriesQueriesFromMetadata(params.Metadata, language, false, "", "", config.SeriesSearchScopeNone) {
+		if strings.TrimSpace(title) == "" {
+			continue
+		}
+		queries = query.AppendUniqueSearchQuery(queries, title+" "+token)
+	}
+	return queries
+}
+
+// airDateToken is the "2026 01 02" form of an air date, and "" for anything
+// that is not a YYYY-MM-DD date.
+func airDateToken(airDate string) string {
+	d, err := time.Parse(airDateLayout, strings.TrimSpace(airDate))
+	if err != nil {
+		return ""
+	}
+	return d.Format("2006 01 02")
 }
 
 func logMetadataLookup(streamLabel, contentType, id string) {
@@ -761,7 +790,7 @@ func (s *Server) buildRawSearchResult(ctx context.Context, contentType, id strin
 	}
 	// The air date a daily show's releases are named by, and the absolute
 	// number TVDB has had its say on. The date is not the gate's: see
-	// episodeAirDateFrom for why it takes TVDB and TMDB agreeing. Resolved
+	// episodeAirDateFrom for why it is TMDB's with a TVDB veto. Resolved
 	// after the gates that answer without searching, before the library and
 	// the search that both read them.
 	s.settleEpisodeNumbering(contentType, params.ContentIDs)
@@ -1422,6 +1451,8 @@ func scopeForTarget(target string) string {
 		return config.SeriesSearchScopeSeason
 	case config.SearchTargetSeries, config.SearchTargetAbsolute:
 		return config.SeriesSearchScopeNone
+	case config.SearchTargetAirDate:
+		return config.SeriesSearchScopeAirDate
 	default:
 		return config.SeriesSearchScopeSeasonEpisode
 	}
@@ -1509,13 +1540,20 @@ func (s *Server) buildSearchParamsForAttempt(base *query.SearchParams, plan *con
 				req.Query = seasonEpisodeToken(req.Season, req.Episode)
 			case config.SearchTargetSeason:
 				req.Query = query.AppendSeasonQuery("", req.Season)
+			case config.SearchTargetAirDate:
+				req.Query = airDateToken(facts.AirDate)
 			}
 		}
 		return params, nil
 	}
 
-	if target == config.SearchTargetAbsolute {
+	switch target {
+	case config.SearchTargetAbsolute:
 		params.PreparedQueries = absoluteEpisodeQueries(params, language, facts.Absolute)
+	case config.SearchTargetAirDate:
+		params.PreparedQueries = airDateQueries(params, language, facts.AirDate)
+	}
+	if target == config.SearchTargetAbsolute || target == config.SearchTargetAirDate {
 		if len(params.PreparedQueries) > 0 {
 			req.Query = params.PreparedQueries[0]
 		}

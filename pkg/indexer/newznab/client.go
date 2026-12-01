@@ -583,8 +583,18 @@ func (c *Client) Search(ctx context.Context, req indexer.SearchRequest) (*indexe
 			}
 		}
 	} else if isTVSearch {
-		searchSeason, searchEpisode = config.SeriesSearchScopeSearchTarget(req.SeriesSearchScope, req.SearchMode, req.Season, req.Episode)
+		searchSeason, searchEpisode = config.SeriesSearchScopeSearchTarget(req.SeriesSearchScope, req.SearchMode, req.Season, req.Episode, req.AirDate)
 		useTVSearchParams = config.SeriesSearchScopeUsesSeasonParams(req.SeriesSearchScope, req.SearchMode) && (searchSeason != "" || searchEpisode != "")
+		if !isTextMode && searchSeason == "" && config.NormalizeSeriesSearchScope(req.SeriesSearchScope) == config.SeriesSearchScopeAirDate {
+			// Without a date the request would name the whole series.
+			logger.Debug("Indexer skipped for request",
+				"stream", req.StreamLabel,
+				"request", req.RequestLabel,
+				"indexer", c.Name(),
+				"reason", "air-date search without an air date",
+			)
+			return emptySearchResponse(), nil
+		}
 		if isTextMode {
 			params.Set("t", "search")
 		} else {

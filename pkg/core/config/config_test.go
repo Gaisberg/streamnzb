@@ -1099,6 +1099,49 @@ func TestSearchPlanAttemptsDropsWhatARequestCannotUse(t *testing.T) {
 	}
 }
 
+// An air-date attempt runs where it was listed, by id or by title, and only
+// for an episode with a settled air date: asking by a date nobody settled
+// would ask for another night.
+func TestSearchPlanAttemptsRunsAirDateOnlyWithADate(t *testing.T) {
+	plan := SearchQueryConfig{Attempts: []SearchAttempt{
+		{Address: SearchAddressID, Target: SearchTargetEpisode},
+		{Address: SearchAddressID, Target: SearchTargetAirDate},
+		{Address: SearchAddressTitle, Target: SearchTargetAirDate, Title: ptrString("en-US")},
+	}}
+	ctx := SearchPlanContext{IsSeries: true, HasSeason: true, HasEpisode: true, HasAirDate: true}
+	want := []string{"id·episode", "id·air_date", "title·air_date"}
+	if got := labelsOf(plan.SearchPlanAttempts(ctx)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("dated attempts = %v, want %v", got, want)
+	}
+
+	ctx.HasAirDate = false
+	want = []string{"id·episode"}
+	if got := labelsOf(plan.SearchPlanAttempts(ctx)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("undated attempts = %v, want %v", got, want)
+	}
+}
+
+func TestAirDateSearchTarget(t *testing.T) {
+	for _, tc := range []struct {
+		date, season, episode string
+	}{
+		{"2026-01-02", "2026", "01/02"},
+		{"2026-11-27", "2026", "11/27"},
+		{" 2026-11-27 ", "2026", "11/27"},
+		{"", "", ""},
+		{"2026-13-01", "", ""},
+		{"2026.01.02", "", ""},
+	} {
+		season, episode := AirDateSearchTarget(tc.date)
+		if season != tc.season || episode != tc.episode {
+			t.Errorf("AirDateSearchTarget(%q) = %q, %q; want %q, %q", tc.date, season, episode, tc.season, tc.episode)
+		}
+	}
+	if season, episode := SeriesSearchScopeSearchTarget(SeriesSearchScopeAirDate, "text", "28", "1", "2026-01-02"); season != "" || episode != "" {
+		t.Fatalf("a text search sent season/ep params %q/%q, want none", season, episode)
+	}
+}
+
 // A finished season is where the season pack lives, so the adaptive ordering
 // leads with the season attempts — and leaves the listed order alone within
 // each group, so the plan is reordered rather than rewritten.
