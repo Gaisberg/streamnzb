@@ -99,26 +99,17 @@ The PR template will remind you of these.
 
 ## Where code goes
 
-Packages are layered, and imports only ever point downward:
-
-```
-cmd/streamnzb                                 composition root: flags, config, wiring
-  ↓
-pkg/server/{stremio,api,jellyfin,newznab,web} HTTP only — parse, call a service, respond
-  ↓
-pkg/playback  pkg/search  pkg/session          orchestration + domain logic
-  ↓
-pkg/media/*  pkg/indexer/*  pkg/services/*      media plans, indexer clients, external APIs
-  ↓
-pkg/usenet/*  pkg/core/*  pkg/release           NNTP, config, persistence, logging
-```
+Packages sit in tiers, and a package may only import its own tier or a lower
+one. The tiers are a table in `pkg/architecture_test.go`, so `go test ./pkg/`
+fails when an import points upward or a new package has no tier yet. The
+diagram, and the table mapping each kind of change to its package, are in
+[the skill](.claude/skills/streamnzb-dev/SKILL.md#2-architecture--where-code-belongs).
 
 A handler should read as *resolve inputs → call one service → format the
 result*. If a change seems to need an upward import, or a handler that
-downloads, decodes or retries, the logic is in the wrong layer. The skill has a
-table mapping the kind of change to the package it belongs in, plus the
-boundaries that must not be crossed (`loader` never imports `unpack`,
-`search/query` is pure, only `usenet/pool` fetches playback segments).
+downloads, decodes or retries, the logic is in the wrong layer. Raising a
+package's tier, or adding to the test's `debt` list to get a change through,
+is a design change: raise it in the issue or PR first.
 
 ## Design principles that shape reviews
 
@@ -130,7 +121,8 @@ up front:
   metadata client-agnostically; the client decides what it can play.
 - **Fail-open on inconclusive checks.** Only definitive evidence (a 430 on
   every provider, corrupt data) may poison a release or slot. Timeouts and
-  cancellations must never blacklist anything.
+  cancellations must never blacklist anything. The one deliberate exception is
+  parental rating caps, which block an unknown certification.
 - **Validation is layered.** Article existence → STAT sweeps; archive
   structure → RAR scan / blueprint; decodability → ffprobe; sustained
   playability → playback with failover. Use the right layer for the question.
@@ -143,6 +135,9 @@ up front:
 ## Review
 
 Every PR gets an automated review from CodeRabbit and a maintainer review.
+The maintainer checklist is
+[`.claude/skills/streamnzb-review/SKILL.md`](.claude/skills/streamnzb-review/SKILL.md);
+reading it before you open the PR saves a round trip.
 Address or reply to each comment; "fixed in abc123" is enough. Force-pushing
 after review is fine — the PR is squash-merged anyway — but a follow-up commit
 is easier to re-review.
