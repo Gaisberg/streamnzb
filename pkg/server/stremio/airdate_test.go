@@ -17,6 +17,8 @@ import (
 	"streamnzb/pkg/core/config"
 	"streamnzb/pkg/core/logger"
 	"streamnzb/pkg/indexer"
+	"streamnzb/pkg/search/query"
+	"streamnzb/pkg/services/metadata/tmdb"
 	"streamnzb/pkg/services/metadata/tvdb"
 	"streamnzb/pkg/session"
 )
@@ -564,4 +566,21 @@ func airDateOf(srv *Server, contentType string, ids *session.AvailReportMeta) st
 	copied := *ids
 	srv.settleEpisodeNumbering(contentType, &copied)
 	return copied.AirDate
+}
+
+// A title air-date attempt puts the date after the title, and the series' year
+// between them only when the attempt asks for it ("+ year").
+func TestAirDateQueriesHonourTheYearOption(t *testing.T) {
+	params := &query.SearchParams{Metadata: &query.ResolvedSearchMetadata{
+		TVDetails: &tmdb.TVDetails{Name: "WWE SmackDown", OriginalLanguage: "en", FirstAirDate: "1999-04-29"},
+	}}
+	if got := airDateQueries(params, "", false, "2026-01-02"); len(got) == 0 || got[0] != "WWE SmackDown 2026 01 02" {
+		t.Fatalf("queries without year = %q, want WWE SmackDown 2026 01 02 first", got)
+	}
+	if got := airDateQueries(params, "", true, "2026-01-02"); len(got) == 0 || got[0] != "WWE SmackDown 1999 2026 01 02" {
+		t.Fatalf("queries with year = %q, want WWE SmackDown 1999 2026 01 02 first", got)
+	}
+	if got := airDateQueries(params, "", false, ""); got != nil {
+		t.Fatalf("queries without a date = %q, want none", got)
+	}
 }

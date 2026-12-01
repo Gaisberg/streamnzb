@@ -45,8 +45,10 @@ that lists the episode as `S2026E102` answers it), by title it sends the date
 date (see [Daily shows](#validation)) and is skipped otherwise. Nothing
 identifies a show as daily: put the Air date row after the Episode rows of a
 *Stop at first hit* plan, and it only runs when the numbered rows found
-nothing — for an ordinary show that costs one extra request on a miss, never a
-wrong result, since only a release named by that exact date is accepted.
+nothing — for an ordinary show that costs one extra request on a miss. What it
+finds is validated like any other attempt's results (see [Validation](#validation)):
+a release named only by a date must carry the episode's air date, and a
+numbered release is judged by its numbers.
 
 Titles are normalized before they go out: accents are transliterated the way release names spell them (`König der Löwen` → `Koenig der Loewen`), apostrophes drop, other punctuation becomes spaces.
 

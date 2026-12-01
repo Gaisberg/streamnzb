@@ -115,14 +115,15 @@ func absoluteEpisodeQueries(params *query.SearchParams, language string, absolut
 
 // airDateQueries builds the air-date text queries for one title language
 // ("WWE SmackDown 2026 01 02" for 2026-01-02) — the date daily-show releases
-// are named by, spaced as normalized query text is.
-func airDateQueries(params *query.SearchParams, language, airDate string) []string {
+// are named by, spaced as normalized query text is. includeYear puts the
+// series' year after the title, as the attempt's "+ year" option asks.
+func airDateQueries(params *query.SearchParams, language string, includeYear bool, airDate string) []string {
 	token := airDateToken(airDate)
 	if params == nil || token == "" {
 		return nil
 	}
 	var queries []string
-	for _, title := range query.BuildSeriesQueriesFromMetadata(params.Metadata, language, false, "", "", config.SeriesSearchScopeNone) {
+	for _, title := range query.BuildSeriesQueriesFromMetadata(params.Metadata, language, includeYear, "", "", config.SeriesSearchScopeNone) {
 		if strings.TrimSpace(title) == "" {
 			continue
 		}
@@ -1551,7 +1552,7 @@ func (s *Server) buildSearchParamsForAttempt(base *query.SearchParams, plan *con
 	case config.SearchTargetAbsolute:
 		params.PreparedQueries = absoluteEpisodeQueries(params, language, facts.Absolute)
 	case config.SearchTargetAirDate:
-		params.PreparedQueries = airDateQueries(params, language, facts.AirDate)
+		params.PreparedQueries = airDateQueries(params, language, yearInQuery, facts.AirDate)
 	}
 	if target == config.SearchTargetAbsolute || target == config.SearchTargetAirDate {
 		if len(params.PreparedQueries) > 0 {
