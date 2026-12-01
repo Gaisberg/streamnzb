@@ -46,6 +46,18 @@ export function isBlocked(record) {
   return record?.state === HEALTH_STATE_BLOCKED
 }
 
+// componentStatus is what a component's status dot shows. It uses exactly two
+// synchronous facts: the enabled switch (disabled shows gray at once) and the
+// health verdict. It deliberately ignores the stats snapshot: presence there
+// lags the switch through a debounced save, an async reload and a stats tick,
+// which is how the dot and the switch used to disagree for seconds at a time.
+export function componentStatus(record, { enabled = true } = {}) {
+  if (!enabled) return { tone: 'disabled', label: 'Disabled' }
+  if (isBlocked(record)) return { tone: 'blocked', label: healthReasonLabel(record.reason) }
+  if (record) return { tone: 'degraded', label: healthReasonLabel(record.reason) }
+  return { tone: 'ok', label: 'Active' }
+}
+
 // indexHealth turns the flat API list into a lookup keyed by kind and name.
 export function indexHealth(components) {
   const map = new Map()

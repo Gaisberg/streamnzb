@@ -35,9 +35,14 @@ export function useProfilePreview(profile, { titles, kind, targetTitle, original
   useEffect(() => {
     const wanted = (titles || []).map((t) => t.trim()).filter(Boolean)
     if (!profile || wanted.length === 0) {
+      // Invalidate a request still in flight, or its answer would bring back
+      // the results just cleared, and stop the spinner a pending debounce had
+      // already started.
+      requestRef.current += 1
       setResults(null)
       setAggregates([])
       setError("")
+      setLoading(false)
       return undefined
     }
 

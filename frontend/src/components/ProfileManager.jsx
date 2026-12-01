@@ -8,7 +8,7 @@ import { useProfileDrafts } from "@/hooks/useProfileDrafts"
 import { nameKey } from "@/lib/usage"
 
 // ProfileManager is the named-profile half of the master/detail pages
-// (filters, metadata, formatting): ManagerShell provides the layout, and this
+// (filters, metadata, formatting, search plans): ManagerShell provides the layout, and this
 // supplies what a profile means — an inline name that auto-saves, the
 // duplicate/delete/export actions, and the draft lifecycle in useProfileDrafts.
 export function ProfileManager({
@@ -18,6 +18,12 @@ export function ProfileManager({
   summarize,
   newProfile,
   describeDelete,
+  // deleteBlockedReason(profile, usage) returns why a profile cannot be
+  // deleted, or "" when it can. A reason turns the delete confirm into a
+  // notice with no Delete button.
+  deleteBlockedReason,
+  // renderEditor(draft, setDraft, { index }) — index is the selected row, for
+  // editors that scope a refused save's per-field errors to it.
   renderEditor,
   entityLabel = "profile",
   addButtonLabel = "New profile",
@@ -43,6 +49,9 @@ export function ProfileManager({
   const saveError = saveStatus?.type === "error"
     ? String((saveStatus.errors && Object.values(saveStatus.errors)[0]) || saveStatus.msg || "Save failed")
     : ""
+
+  const deleteTarget = confirmDelete !== null ? profiles[confirmDelete] : null
+  const blockedReason = deleteTarget && deleteBlockedReason ? deleteBlockedReason(deleteTarget, usage) : ""
 
   const importButton = sharing && (
     <Button variant="outline" size="sm" onClick={sharing.openImport}>
@@ -140,10 +149,11 @@ export function ProfileManager({
           <ConfirmDialog
             open={confirmDelete !== null}
             onOpenChange={(open) => { if (!open) setConfirmDelete(null) }}
-            title={`Delete ${entityLabel}`}
-            description={confirmDelete !== null && describeDelete ? describeDelete(profiles[confirmDelete], usage) : ""}
+            title={blockedReason ? `Cannot delete ${entityLabel}` : `Delete ${entityLabel}`}
+            description={blockedReason || (deleteTarget && describeDelete ? describeDelete(deleteTarget, usage) : "")}
             confirmLabel="Delete"
-            onConfirm={() => { deleteProfile(confirmDelete); setConfirmDelete(null) }}
+            cancelLabel={blockedReason ? "Close" : "Cancel"}
+            onConfirm={blockedReason ? undefined : () => { deleteProfile(confirmDelete); setConfirmDelete(null) }}
           />
           {sharing?.dialogs}
         </>
@@ -152,7 +162,7 @@ export function ProfileManager({
       {draft && (
         <>
           {children}
-          {renderEditor(draft, setDraft)}
+          {renderEditor(draft, setDraft, { index: selected })}
         </>
       )}
     </ManagerShell>

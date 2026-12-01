@@ -169,11 +169,11 @@ export const IntegrationsSettingsSection = React.memo(function IntegrationsSetti
   return (
     <Form {...form}>
       <form className="space-y-6">
-        <div className="grid grid-cols-1 gap-6 2xl:grid-cols-2">
+        <div className="space-y-6">
           <Card>
             <CardHeader>
               <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1 max-w-104 space-y-0.5">
+                <div className="min-w-0 flex-1 max-w-prose space-y-0.5">
                   <CardTitle>Newznab Endpoint</CardTitle>
                   <CardDescription>Serve your configured indexers to any Newznab-compatible application as a single indexer.</CardDescription>
                 </div>
@@ -233,7 +233,7 @@ export const IntegrationsSettingsSection = React.memo(function IntegrationsSetti
           <Card>
             <CardHeader>
               <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1 max-w-104 space-y-0.5">
+                <div className="min-w-0 flex-1 max-w-prose space-y-0.5">
                   <CardTitle>NNTP Proxy Server</CardTitle>
                   <CardDescription>Allow other apps (SABnzbd, NZBGet) to use StreamNZB as a localized news server.</CardDescription>
                 </div>
@@ -325,7 +325,7 @@ export const IntegrationsSettingsSection = React.memo(function IntegrationsSetti
           <Card>
             <CardHeader>
               <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1 max-w-104 space-y-0.5">
+                <div className="min-w-0 flex-1 max-w-prose space-y-0.5">
                   <CardTitle>NFS Export</CardTitle>
                   <CardDescription>Serve the release library as an NFS share. Radarr and Sonarr import into it by renaming; Plex, Emby or Kodi scan and play from it.</CardDescription>
                 </div>
@@ -401,7 +401,7 @@ export const IntegrationsSettingsSection = React.memo(function IntegrationsSetti
           <Card>
             <CardHeader>
               <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1 max-w-104 space-y-0.5">
+                <div className="min-w-0 flex-1 max-w-prose space-y-0.5">
                   <CardTitle>Download Client API</CardTitle>
                   <CardDescription>Let Radarr and Sonarr hand their grabs to StreamNZB as if it were SABnzbd. Each release is validated, stored in the library and reported complete on the NFS export.</CardDescription>
                 </div>

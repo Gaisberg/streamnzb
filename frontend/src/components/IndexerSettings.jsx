@@ -1,24 +1,27 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Switch } from "@/components/ui/switch"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { ComponentHealthBadge } from "@/components/ComponentHealth"
-import { healthFor, healthReasonLabel, indexHealth, isBlocked } from "@/lib/health"
+import { componentStatus, healthFor, indexHealth } from "@/lib/health"
+import { EntityList } from "@/components/EntityList"
+import { moveItem } from "@/lib/entityList"
+import { PageIntro } from "@/components/ui/page"
 import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { EntityDialog } from "@/components/EntityDialog"
 import {
   useEntityDialog,
+  entryFieldErrors,
   dialogRowClass, dialogLabelClass, dialogControlWideClass, dialogControlNameClass, dialogControlNarrowClass,
 } from "@/hooks/useEntityDialog"
 import { UsageChips } from "@/components/UsageChips"
 import { apiFetch } from "@/api"
 import { assignedStreams } from "@/lib/usage"
 import { mapStreamsByUsername } from "@/lib/streams"
-import { subscriptionExpiryStatus } from "@/lib/subscription"
+import { saveErrorMessage } from "@/lib/config"
+import { SubscriptionExpiryChip } from "@/components/SubscriptionExpiryChip"
 import { AlertTriangle, Download, Plus, Settings, Trash2 } from "lucide-react"
 
 function normalizeName(value) {
@@ -92,13 +95,6 @@ function normalizeIndexerDraft(draft) {
   }
 }
 
-const SUBSCRIPTION_TONE_CLASS = {
-  ok: 'border-border',
-  warning: 'border-amber-500/50 text-amber-500',
-  urgent: 'border-destructive/50 text-destructive',
-  expired: 'border-destructive/50 text-destructive',
-}
-
 function emptyIndexerDraft() {
   return normalizeIndexerDraft({})
 }
@@ -124,7 +120,7 @@ function formatLimitValue(value) {
   return value > 0 ? String(value) : '∞'
 }
 
-function summarizeIndexer(indexer, defaultProxyURL = '') {
+function summarizeIndexer(indexer) {
   const parts = []
   parts.push(indexer.type === 'aggregator' ? 'Aggregator' : indexer.type === 'easynews' ? 'Easynews' : 'Newznab')
   if (indexer.url) parts.push(indexer.url)
@@ -135,8 +131,6 @@ function summarizeIndexer(indexer, defaultProxyURL = '') {
   parts.push(`RPS: ${formatLimitValue(indexer.rate_limit_rps)}`)
   if (indexer.content_scope === 'anime') parts.push('Content: anime only')
   else if (indexer.content_scope === 'non_anime') parts.push('Content: no anime')
-  if (indexer.proxy_url) parts.push('Proxy: override')
-  else if (defaultProxyURL) parts.push('Proxy: default')
   if (indexer.grab_header) parts.push(`Grab UA: ${indexer.grab_header}`)
   if (indexer.query_header) parts.push(`Query UA: ${indexer.query_header}`)
   if (indexer.search_results_cache_time > 0) parts.push(`Cache time: ${indexer.search_results_cache_time}m`)
@@ -147,7 +141,7 @@ function assignedStreamsForIndexer(streamsByName, indexerName) {
   return assignedStreams(streamsByName, 'indexer_selections', indexerName)
 }
 
-function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus, title, description, saveLabel, existingNames = [], existingIndexers = [], editing = false }) {
+function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus, title, description, saveLabel, existingNames = [], existingIndexers = [], editing = false, entryIndex }) {
   const [presetTooltipOpen, setPresetTooltipOpen] = useState(false)
   const [presetMenuOpen, setPresetMenuOpen] = useState(false)
   const nameInputRef = useRef(null)
@@ -210,25 +204,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
       return nextFieldErrors
     },
     commit: () => onSave(normalizeIndexerDraft(draft)),
-    mapError: (error) => {
-      const nextErrors = {}
-      Object.entries(error?.fieldErrors || {}).forEach(([path, message]) => {
-        if (path.includes('.name')) nextErrors.name = message
-        else if (path.includes('.url')) nextErrors.url = message
-        else if (path.includes('.api_path')) nextErrors.api_path = message
-        else if (path.includes('.api_key')) nextErrors.api_key = message
-        else if (path.includes('.username')) nextErrors.username = message
-        else if (path.includes('.password')) nextErrors.password = message
-        else if (path.includes('.timeout_seconds')) nextErrors.timeout_seconds = message
-        else if (path.includes('.api_hits_day')) nextErrors.api_hits_day = message
-        else if (path.includes('.downloads_day')) nextErrors.downloads_day = message
-        else if (path.includes('.rate_limit_rps')) nextErrors.rate_limit_rps = message
-        else if (path.includes('.proxy_url')) nextErrors.proxy_url = message
-        else if (path.includes('.search_results_cache_time')) nextErrors.search_results_cache_time = message
-        else if (path.includes('.subscription_expires_at')) nextErrors.subscription_expires_at = message
-      })
-      return nextErrors
-    },
+    mapError: (error) => entryFieldErrors(error?.fieldErrors, 'indexers', entryIndex),
   })
 
   return (
@@ -422,7 +398,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
               <div className={rowClass}>
                 <div className={labelClass}>
                   <Label className="text-sm font-medium">HTTP(S) proxy</Label>
-                  <p className="mt-1 text-xs text-muted-foreground">Optional proxy override</p>
+                  <p className="mt-1 text-xs text-muted-foreground">Leave empty to use the default proxy.</p>
                 </div>
                 <div className={controlWideClass}>
                   <Input
@@ -554,7 +530,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
   )
 }
 
-export function IndexerSettings({ fields = [], append, update, replace, defaultProxyURL = '', onPersist, onClearStatus, onStatus, componentHealth, streamsByName = {} }) {
+export function IndexerSettings({ children, fields = [], append, update, replace, defaultProxyURL = '', onPersist, onClearStatus, onStatus, componentHealth, streamsByName = {} }) {
   const indexers = fields
   const [editingIndex, setEditingIndex] = useState(null)
   const [showAddDialog, setShowAddDialog] = useState(false)
@@ -608,7 +584,7 @@ export function IndexerSettings({ fields = [], append, update, replace, defaultP
     } catch (error) {
       onStatus?.({
         type: 'error',
-        message: error?.message || `Failed to delete indexer "${indexer.name || indexer.url}".`,
+        message: `Couldn't delete "${indexer.name || indexer.url}": ${saveErrorMessage(error)}`,
       })
     }
   }
@@ -627,148 +603,115 @@ export function IndexerSettings({ fields = [], append, update, replace, defaultP
     onStatus?.({ type: 'success', message: `Indexer "${current.name || current.url}" ${enabled ? 'enabled' : 'disabled'} successfully` })
   }
 
+  // Same contract as providers: the list order is saved as the configured
+  // order, shown optimistically and put back if the save is refused.
+  const handleMove = async (from, to) => {
+    const moved = indexers[from]
+    const nextIndexers = moveItem(indexers, from, to).map((indexer) => normalizeIndexerDraft(indexer))
+    replace(nextIndexers)
+    try {
+      await onPersist?.(nextIndexers)
+      onStatus?.({ type: 'success', message: `Moved "${moved?.name || moved?.url}" to position ${to + 1}.${CACHE_CLEARED_SUFFIX}` })
+    } catch (error) {
+      replace(indexers.map((indexer) => normalizeIndexerDraft(indexer)))
+      onStatus?.({ type: 'error', message: `Couldn't save the new order, so it was put back. ${saveErrorMessage(error)}` })
+    }
+  }
+
+  const items = indexers.map((indexer, index) => {
+    const normalized = normalizeIndexerDraft(indexer)
+    const name = normalized.name || normalized.url || `Indexer ${index + 1}`
+    const healthRecord = healthFor(healthByName, 'indexer', (normalized.name || '').trim())
+    return {
+      // Names are unique (the dialog enforces it), and unlike the index they
+      // survive the reorder dnd-kit is animating.
+      id: name,
+      name,
+      subtitle: normalized.url,
+      searchText: normalized.url,
+      status: componentStatus(healthRecord, { enabled: normalized.enabled !== false }),
+      enabled: normalized.enabled !== false,
+      onToggleEnabled: (checked) => {
+        handleToggleEnabled(index, checked).catch((error) => {
+          onStatus?.({ type: 'error', message: `Couldn't ${checked ? 'enable' : 'disable'} "${name}": ${saveErrorMessage(error)}` })
+        })
+      },
+      highlighted: Boolean(deleteBlockedName) && deleteBlockedName === name,
+      cells: [normalized.proxy_url ? 'Custom' : defaultProxyURL ? 'Default' : 'Direct'],
+      details: (
+        <>
+          <div>
+            <Label htmlFor={`indexer-proxy-${index}`}>Proxy override</Label>
+            <Input id={`indexer-proxy-${index}`} key={normalized.proxy_url}
+              defaultValue={normalized.proxy_url} autoComplete="off" placeholder="http://proxy:8888"
+              onBlur={async (event) => {
+                const input = event.currentTarget
+                const proxy = input.value.trim()
+                if (proxy === normalized.proxy_url) return
+                try {
+                  await handleSave(index, { ...normalized, proxy_url: proxy })
+                } catch (error) {
+                  input.value = normalized.proxy_url
+                  onStatus?.({ type: 'error', message: `Couldn't save the proxy override: ${saveErrorMessage(error)}` })
+                }
+              }} />
+            <p className="mt-1 text-xs text-muted-foreground">Clear to use the default proxy. Changes save automatically.</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <ComponentHealthBadge record={healthRecord} />
+            <SubscriptionExpiryChip value={normalized.subscription_expires_at} />
+            {summarizeIndexer(normalized).map((part) => <span key={part}>{part}</span>)}
+          </div>
+          <UsageChips labels={assignedStreamsForIndexer(streamsByName, normalized.name)} />
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => { onClearStatus?.(); setEditingIndex(index) }}><Settings /> Edit indexer</Button>
+            <Button type="button" variant="ghost" size="sm" onClick={() => void onRequestDelete(index)}><Trash2 /> Delete</Button>
+          </div>
+        </>
+      ),
+    }
+  })
+
   return (
     <TooltipProvider delayDuration={100}>
       <div className="space-y-4">
-        <Card>
-          <CardHeader>
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
-              <div className="min-w-0 space-y-0.5">
-                <CardTitle>Indexers</CardTitle>
-                <CardDescription className="wrap-break-word">Configure your search sources.</CardDescription>
-              </div>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button type="button" variant="destructive" size="icon" className="h-9 w-9 shrink-0" onClick={() => setShowAddDialog(true)} aria-label="Add indexer">
-                    <Plus className="h-4 w-4" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Add Indexer</TooltipContent>
-              </Tooltip>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {indexers.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No indexers configured yet.</p>
-            ) : (
-              indexers.map((indexer, index) => {
-                const normalized = normalizeIndexerDraft(indexer)
-                const summary = summarizeIndexer(normalized, defaultProxyURL)
-                const subscription = subscriptionExpiryStatus(normalized.subscription_expires_at)
-                const nameKey = (normalized.name || '').trim()
-                const healthRecord = healthFor(healthByName, 'indexer', nameKey)
-                // The dot shows exactly two synchronous facts: the switch next
-                // to it (disabled = gray, instantly) and the health verdict
-                // (red blocked / amber degraded / green). It deliberately does
-                // NOT consult the stats snapshot: presence there lags the
-                // enabled toggle through a debounced save, an async reload and
-                // a stats tick, which is how the dot and the switch used to
-                // disagree for seconds at a time.
-                const isDisabled = normalized.enabled === false
-                const dotClass = isDisabled ? 'bg-muted-foreground/40'
-                  : isBlocked(healthRecord) ? 'bg-red-500'
-                    : healthRecord ? 'bg-amber-500'
-                      : 'bg-green-500'
-                const dotTitle = isDisabled ? 'Disabled'
-                  : healthRecord ? healthReasonLabel(healthRecord.reason)
-                    : 'Active'
-                return (
-                  <Card
-                    key={`${normalized.name || normalized.url || 'indexer'}-${index}`}
-                    className={deleteBlockedName && deleteBlockedName === (normalized.name || normalized.url || '') ? 'border-destructive/60 ring-1 ring-destructive/30' : ''}
-                  >
-                    <CardContent className="pt-6">
-                      <div className="min-w-0 flex-1 space-y-3">
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                          <div className="flex items-center gap-2 self-end sm:order-2">
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <div className="inline-flex h-9 w-20 items-center justify-center rounded-md border border-border/60 bg-muted/30 px-2">
-                                  <Switch
-                                    checked={normalized.enabled !== false}
-                                    onCheckedChange={(checked) => handleToggleEnabled(index, checked === true)}
-                                    aria-label={normalized.enabled !== false ? `Disable indexer ${normalized.name || normalized.url || index + 1}` : `Enable indexer ${normalized.name || normalized.url || index + 1}`}
-                                    className="h-6 w-12 data-[state=checked]:bg-green-500 data-[state=unchecked]:bg-muted-foreground/30"
-                                    thumbClassName="flex h-5 w-5 items-center justify-center data-[state=checked]:translate-x-6 data-[state=unchecked]:translate-x-0"
-                                  />
-                                </div>
-                              </TooltipTrigger>
-                              <TooltipContent>{normalized.enabled !== false ? 'Disable indexer' : 'Enable indexer'}</TooltipContent>
-                            </Tooltip>
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <Button type="button" variant="outline" size="icon" className="h-9 w-9" aria-label={`Edit indexer ${normalized.name || normalized.url || index + 1}`} onClick={() => {
-                                  setDeleteBlockedName('')
-                                  onClearStatus?.()
-                                  setEditingIndex(index)
-                                }}>
-                                  <Settings className="h-4 w-4" />
-                                </Button>
-                              </TooltipTrigger>
-                              <TooltipContent>Edit indexer</TooltipContent>
-                            </Tooltip>
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <Button type="button" variant="destructive" size="icon" className="h-9 w-9" aria-label={`Delete indexer ${normalized.name || normalized.url || index + 1}`} onClick={() => void onRequestDelete(index)}>
-                                  <Trash2 className="h-4 w-4" />
-                                </Button>
-                              </TooltipTrigger>
-                              <TooltipContent>Delete indexer</TooltipContent>
-                            </Tooltip>
-                          </div>
-                          <div className="min-w-0 font-semibold sm:order-1">{normalized.name || normalized.url || `Indexer ${index + 1}`}</div>
-                        </div>
-                        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
-                          <div className="flex flex-wrap gap-2 text-xs text-muted-foreground min-w-0">
-                            <span className="rounded-full border border-border px-2 py-1" title={dotTitle}>
-                              Status:{' '}
-                              <span className={`inline-block h-2 w-2 rounded-full ${dotClass}`} />
-                            </span>
-                            <ComponentHealthBadge record={healthRecord} />
-                            {subscription && (
-                              <span
-                                className={`rounded-full border px-2 py-1 ${SUBSCRIPTION_TONE_CLASS[subscription.tone]}`}
-                                title={`Subscription expires ${normalized.subscription_expires_at}`}
-                              >
-                                {subscription.label}
-                              </span>
-                            )}
-                            {summary.map((part) => (
-                              <span key={part} className="rounded-full border border-border px-2 py-1">{part}</span>
-                            ))}
-                          </div>
-                        </div>
-                        <UsageChips labels={assignedStreamsForIndexer(streamsByName, normalized.name)} />
-                      </div>
-                    </CardContent>
-
-                    <IndexerDialog
-                      open={editingIndex === index}
-                      onOpenChange={(nextOpen) => {
-                        if (!nextOpen) {
-                          setDeleteBlockedName('')
-                        }
-                        setEditingIndex(nextOpen ? index : null)
-                      }}
-                      initialValue={normalized}
-                      existingNames={indexers.filter((_, currentIndex) => currentIndex !== index).map((indexer) => indexer?.name || '')}
-                      existingIndexers={indexers.filter((_, currentIndex) => currentIndex !== index)}
-                      onSave={(draft) => handleSave(index, draft)}
-                      onClearStatus={onClearStatus}
-                      title={normalized.name || normalized.url || 'Edit Indexer'}
-                      description="Edit indexer settings."
-                      saveLabel="Save"
-                      editing
-                    />
-                  </Card>
-                )
-              })
-            )}
-          </CardContent>
-        </Card>
+        <div className="space-y-4">
+          <PageIntro>Where searches go. Every enabled indexer is asked; drag rows into whatever order suits you.</PageIntro>
+          {children}
+          <EntityList
+            label="Indexers"
+            nameHeader="Indexer"
+            items={items}
+            columns={[{ header: 'Proxy', width: 'w-16' }]}
+            orderStorageKey="indexers-display-order"
+            onMove={(from, to) => void handleMove(from, to)}
+            actions={<Button type="button" onClick={() => setShowAddDialog(true)}><Plus /> Add indexer</Button>}
+            emptyText="No indexers configured yet."
+          />
+        </div>
 
         <IndexerDialog
+          open={editingIndex !== null}
+          entryIndex={editingIndex}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) {
+              setDeleteBlockedName('')
+              setEditingIndex(null)
+            }
+          }}
+          initialValue={normalizeIndexerDraft(indexers[editingIndex] ?? {})}
+          existingNames={indexers.filter((_, currentIndex) => currentIndex !== editingIndex).map((indexer) => indexer?.name || '')}
+          existingIndexers={indexers.filter((_, currentIndex) => currentIndex !== editingIndex)}
+          onSave={(draft) => handleSave(editingIndex, draft)}
+          onClearStatus={onClearStatus}
+          title={indexers[editingIndex]?.name || indexers[editingIndex]?.url || 'Edit Indexer'}
+          description="Edit indexer settings."
+          saveLabel="Save"
+          editing
+        />
+        <IndexerDialog
           open={showAddDialog}
+          entryIndex={indexers.length}
           onOpenChange={(nextOpen) => {
             setShowAddDialog(nextOpen)
           }}

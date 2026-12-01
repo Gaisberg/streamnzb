@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react'
-import { Database, LayoutDashboard, Server, Trash2 } from "lucide-react"
+import { Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { PageToolbar } from "@/components/ui/page"
+import { PageViews } from "@/components/PageViews"
 import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { apiFetch } from "@/api"
 import {
@@ -21,8 +22,6 @@ import { OverviewTab } from "./statistics/OverviewTab"
 import { IndexersTab } from "./statistics/IndexersTab"
 import { ProvidersTab } from "./statistics/ProvidersTab"
 
-const TABS = ['overview', 'indexers', 'providers']
-const TAB_STORAGE_KEY = 'statisticsTab'
 const EMPTY_HISTORY = { providers: [], indexers: [] }
 
 function normalizeHistoryStats(data) {
@@ -33,21 +32,18 @@ function normalizeHistoryStats(data) {
   return { providers, indexers }
 }
 
-function initialTab() {
-  const stored = localStorage.getItem(TAB_STORAGE_KEY)
-  return TABS.includes(stored) ? stored : 'overview'
-}
-
-export const StatisticsPage = memo(function StatisticsPage() {
+// view is the route's view (overview / indexers / providers): the tabs are
+// links, so each has its own URL like the History / Logs views.
+export const StatisticsPage = memo(function StatisticsPage({ view = 'overview' }) {
   const [historyStats, setHistoryStats] = useState(EMPTY_HISTORY)
   const [perfStats, setPerfStats] = useState(null)
-  const [tab, setTab] = useState(initialTab)
   const [preset, setPreset] = useState('24h')
   const [activeRange, setActiveRange] = useState(() => rangeFromPreset('24h'))
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [deleteTarget, setDeleteTarget] = useState(null)
   const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const inFlightRef = useRef(false)
   const lastSignatureRef = useRef(JSON.stringify(EMPTY_HISTORY))
 
@@ -92,6 +88,7 @@ export const StatisticsPage = memo(function StatisticsPage() {
   const handleDeleteStats = useCallback(async () => {
     if (!deleteTarget) return
     setDeleting(true)
+    setDeleteError('')
     try {
       const query = new URLSearchParams()
       query.set('type', deleteTarget.type)
@@ -102,7 +99,9 @@ export const StatisticsPage = memo(function StatisticsPage() {
       setDeleteTarget(null)
       await loadStats(activeRange.from, activeRange.to)
     } catch (err) {
-      console.error('Failed to delete statistics:', err)
+      // Shown in the dialog, which stays open: a refusal that only reached
+      // the console left the user clicking Delete on an unchanged dialog.
+      setDeleteError(`Couldn't delete these statistics: ${err?.message || 'request failed'}`)
     } finally {
       setDeleting(false)
     }
@@ -168,11 +167,6 @@ export const StatisticsPage = memo(function StatisticsPage() {
     void loadStats(nextRange.from, nextRange.to)
   }
 
-  const handleTabChange = (value) => {
-    setTab(value)
-    localStorage.setItem(TAB_STORAGE_KEY, value)
-  }
-
   const deleteAction = (type) => (row) => (
     <Button
       type="button"
@@ -188,15 +182,10 @@ export const StatisticsPage = memo(function StatisticsPage() {
   )
 
   return (
-    <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6 px-4 lg:px-6">
-      <Tabs value={tab} onValueChange={handleTabChange} className="flex flex-col gap-4 md:gap-6">
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <TabsList className="h-10 w-full justify-start overflow-x-auto md:w-auto">
-            <TabsTrigger value="overview" className="h-8"><LayoutDashboard className="h-4 w-4" />Overview</TabsTrigger>
-            <TabsTrigger value="indexers" className="h-8"><Server className="h-4 w-4" />Indexers<span className="text-xs text-muted-foreground">{indexers.length}</span></TabsTrigger>
-            <TabsTrigger value="providers" className="h-8"><Database className="h-4 w-4" />Providers<span className="text-xs text-muted-foreground">{providers.length}</span></TabsTrigger>
-          </TabsList>
-          <div className="flex items-center justify-between gap-3 md:justify-end">
+    <>
+      <PageToolbar
+        actions={
+          <>
             <span className="text-xs text-muted-foreground">
               {loading ? 'Refreshing…' : <>Showing <span className="font-medium text-foreground">{rangeLabel}</span></>}
             </span>
@@ -206,36 +195,40 @@ export const StatisticsPage = memo(function StatisticsPage() {
               onSelectPreset={(id) => applyRange(id, rangeFromPreset(id))}
               onApplyCustom={(range) => applyRange('custom', range)}
             />
-          </div>
-        </div>
+          </>
+        }
+      >
+        <PageViews page="statistics" view={view} counts={{ indexers: indexers.length, providers: providers.length }} />
+      </PageToolbar>
 
-        {loadError && (
-          <Card>
-            <CardContent className="pt-6 text-sm text-destructive">{loadError}</CardContent>
-          </Card>
-        )}
+      {loadError && (
+        <Card>
+          <CardContent className="pt-6 text-sm text-destructive">{loadError}</CardContent>
+        </Card>
+      )}
 
-        <TabsContent value="overview" className="mt-0">
-          <OverviewTab indexerSummary={indexerSummary} providerSummary={providerSummary} perfStats={perfStats} />
-        </TabsContent>
-        <TabsContent value="indexers" className="mt-0">
-          <IndexersTab rows={indexers} summary={indexerSummary} actions={deleteAction('indexer')} />
-        </TabsContent>
-        <TabsContent value="providers" className="mt-0">
-          <ProvidersTab rows={providers} summary={providerSummary} actions={deleteAction('provider')} />
-        </TabsContent>
-      </Tabs>
+      {view === 'indexers' ? (
+        <IndexersTab rows={indexers} summary={indexerSummary} actions={deleteAction('indexer')} />
+      ) : view === 'providers' ? (
+        <ProvidersTab rows={providers} summary={providerSummary} actions={deleteAction('provider')} />
+      ) : (
+        <OverviewTab indexerSummary={indexerSummary} providerSummary={providerSummary} perfStats={perfStats} />
+      )}
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
-          if (!open && !deleting) setDeleteTarget(null)
+          if (!open && !deleting) {
+            setDeleteTarget(null)
+            setDeleteError('')
+          }
         }}
         title={`Delete ${deleteTarget?.type === 'provider' ? 'Provider' : 'Indexer'} Statistics?`}
-        description={deleteTarget ? `Are you sure you want to delete statistics for ${deleteTarget.type} "${deleteTarget.name}" in the selected range (${rangeLabel})? This action cannot be undone.` : ''}
+        description={deleteError || (deleteTarget ? `Are you sure you want to delete statistics for ${deleteTarget.type} "${deleteTarget.name}" in the selected range (${rangeLabel})? This action cannot be undone.` : '')}
         confirmLabel="Delete"
+        confirming={deleting}
         onConfirm={handleDeleteStats}
       />
-    </div>
+    </>
   )
 })

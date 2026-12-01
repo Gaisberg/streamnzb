@@ -58,6 +58,8 @@ describe('useStreamDraft', () => {
     await settle()
     expect(result.current.error).toBe('Validation failed')
     expect(result.current.fieldErrors).toEqual({ indexers: 'pick one' })
+    // The refused draft is what's on screen, not what's saved.
+    expect(result.current.dirty).toBe(true)
   })
 
   // An external refresh is welcome, but not over something half-typed.

@@ -1,3 +1,5 @@
+import { normalizeSearchTitleLanguage, normalizeSearchTitleLanguages } from '@/lib/config'
+
 // The search-plan vocabulary, mirroring pkg/core/config/searchplan.go.
 //
 // A search request is a plan: an ordered list of attempts, one rule for when to
@@ -342,4 +344,123 @@ export function normalizeSearchPlan(kind, plan) {
     next.accept.packs = accept.packs !== false
   }
   return next
+}
+
+// The editor's side of a plan: the shapes the plan editor works on, the summary
+// a plan's list row shows, and the per-field errors of a refused save. Shared
+// by the Search plans page and the editor fields it renders.
+
+export const TITLE_LANGUAGE_OPTIONS = [
+  { value: '', label: 'Original' },
+  { value: 'en-US', label: 'English' },
+  { value: 'de-DE', label: 'German' },
+  { value: 'fr-FR', label: 'French' },
+  { value: 'es-ES', label: 'Spanish' },
+  { value: 'it-IT', label: 'Italian' },
+  { value: 'nl-NL', label: 'Dutch' },
+  { value: 'pl-PL', label: 'Polish' },
+  { value: 'pt-BR', label: 'Portuguese (Brazil)' },
+  { value: 'pt-PT', label: 'Portuguese (Portugal)' },
+  { value: 'sv-SE', label: 'Swedish' },
+  { value: 'no-NO', label: 'Norwegian' },
+  { value: 'da-DK', label: 'Danish' },
+  { value: 'fi-FI', label: 'Finnish' },
+  { value: 'cs-CZ', label: 'Czech' },
+  { value: 'sk-SK', label: 'Slovak' },
+  { value: 'hu-HU', label: 'Hungarian' },
+  { value: 'ro-RO', label: 'Romanian' },
+  { value: 'tr-TR', label: 'Turkish' },
+  { value: 'ru-RU', label: 'Russian' },
+  { value: 'uk-UA', label: 'Ukrainian' },
+  { value: 'ja-JP', label: 'Japanese' },
+  { value: 'ko-KR', label: 'Korean' },
+  { value: 'zh-CN', label: 'Chinese (Simplified)' },
+  { value: 'zh-TW', label: 'Chinese (Traditional)' },
+]
+
+export function titleLanguageLabel(value) {
+  return TITLE_LANGUAGE_OPTIONS.find((option) => option.value === normalizeSearchTitleLanguage(value))?.label || 'Original'
+}
+
+export function emptyDraft(kind) {
+  return { name: kind === 'movie' ? 'MovieQuery01' : 'TVQuery01', ...presetPlan(kind, 'balanced'), search_result_limit: 0, categories: '' }
+}
+
+export function normalizeAccept(kind, accept) {
+  const value = accept || {}
+  const next = {
+    titles: normalizeSearchTitleLanguages(value.titles),
+    year: value.year === true,
+  }
+  if (isSeriesKind(kind)) {
+    next.packs = value.packs !== false
+  }
+  return next
+}
+
+export function normalizeDraft(kind, draft) {
+  const value = draft || {}
+  return {
+    name: (value.name || '').trim(),
+    // Settled but not deduped: the editor has to be able to show a row that
+    // repeats another one, or an edit that produces one looks like the row
+    // being deleted.
+    attempts: settleAttempts(value.attempts, kind),
+    stop: normalizeStop(value.stop),
+    min_hits: normalizeMinHits(value.stop, value.min_hits),
+    order: isSeriesKind(kind) ? normalizeOrder(value.order) : undefined,
+    accept: normalizeAccept(kind, value.accept),
+    search_result_limit: value.search_result_limit ?? 0,
+    categories: String(value.categories ?? '').trim(),
+  }
+}
+
+export function persistableDraft(kind, draft) {
+  const next = normalizeDraft(kind, draft)
+  // Two attempts asking the same question are one wasted round trip; saving
+  // one of each matches what the backend would keep anyway.
+  next.attempts = normalizeAttempts(next.attempts, kind)
+  return next
+}
+
+export function extractScopedQueryFieldErrors(fieldErrors, kind, index) {
+  if (!fieldErrors || typeof fieldErrors !== 'object') return {}
+  const prefix = `${kind === 'movie' ? 'movie_search_queries' : 'series_search_queries'}.${index}.`
+  return Object.entries(fieldErrors).reduce((acc, [path, message]) => {
+    if (!path.startsWith(prefix) || typeof message !== 'string' || message.trim() === '') {
+      return acc
+    }
+    const field = path.slice(prefix.length)
+    if (field) {
+      acc[field] = message
+    }
+    return acc
+  }, {})
+}
+
+export function summarizeQuery(query, kind) {
+  const value = normalizeDraft(kind, query)
+  const primary = value.attempts.map((attempt) => attemptLabel(attempt, kind))
+  const validation = []
+  if (value.stop === STOP_ALL) {
+    validation.push('Runs every attempt')
+  } else if (value.stop === STOP_ENOUGH_HITS) {
+    validation.push(`Stops after ${value.min_hits} hits`)
+  } else {
+    validation.push('Stops at first hit')
+  }
+  if (value.order === ORDER_ADAPTIVE_SEASON) validation.push('Season first once aired')
+  validation.push(`Titles: ${value.accept.titles.length === 0 ? 'attempt language' : value.accept.titles.map(titleLanguageLabel).join(', ')}`)
+  validation.push(`Year: ${value.accept.year ? 'Must match' : 'Ignored'}`)
+  if (isSeriesKind(kind)) validation.push(`Packs: ${value.accept.packs ? 'Accepted' : 'Rejected'}`)
+
+  const extra = []
+  extra.push(`Limit: ${Number(value.search_result_limit || 0) === 0 ? 'Max' : value.search_result_limit}`)
+  if (value.categories) extra.push(`Categories: ${value.categories}`)
+
+  return { primary, validation, extra }
+}
+
+export function defaultQueryName(kind, index) {
+  return kind === 'movie' ? `MovieQuery${String(index + 1).padStart(2, '0')}` : `TVQuery${String(index + 1).padStart(2, '0')}`
 }

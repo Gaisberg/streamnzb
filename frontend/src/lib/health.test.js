@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatSince, healthFor, healthReasonHint, healthReasonLabel, indexHealth, isBlocked } from './health'
+import { componentStatus, formatSince, healthFor, healthReasonHint, healthReasonLabel, indexHealth, isBlocked } from './health'
 
 describe('component health helpers', () => {
   it('labels every reason the backend can send', () => {
@@ -47,5 +47,13 @@ describe('component health helpers', () => {
     expect(formatSince(ago(50 * 60 * 60 * 1000))).toBe('for 2d')
     expect(formatSince('')).toBe('')
     expect(formatSince('not a date')).toBe('')
+  })
+
+  it('puts the enabled switch ahead of the health verdict in the status dot', () => {
+    const blocked = { state: 'blocked', reason: 'auth_failed' }
+    expect(componentStatus(blocked, { enabled: false })).toEqual({ tone: 'disabled', label: 'Disabled' })
+    expect(componentStatus(blocked)).toEqual({ tone: 'blocked', label: 'Credentials rejected' })
+    expect(componentStatus({ state: 'degraded', reason: 'throttled' })).toEqual({ tone: 'degraded', label: 'Rate limited' })
+    expect(componentStatus(null)).toEqual({ tone: 'ok', label: 'Active' })
   })
 })

@@ -11,9 +11,9 @@ Send a token as `Authorization: Bearer <token>`, or as `?token=<token>` for tool
 | Token | Sees |
 |---|---|
 | Admin token, returned as `token` by `POST /api/login` | Every session, every stream, connection counts, per-provider and per-indexer rows |
-| A stream's token, from its card under **Settings → Streams** | That stream's own sessions and speed only. Asking for another stream returns `403`. |
+| A stream's token, from its card under **Streams** | On `/api/stats/current`, that stream's own sessions and speed only; asking for another stream returns `403`. |
 
-For a household dashboard, use a stream's token when one stream is all you want to track. It can't read anything else, and rotating it only affects that stream. The admin token unlocks the whole API, configuration included, so give it to Home Assistant only if you want the full view.
+For a household dashboard, use a stream's token when one stream is all you want to track. It can't change settings or read the configuration, and rotating it only affects that stream. The statistics routes are readable with any token, though: `/api/stats/history`, `/api/stats/persisted` and `/api/stats/performance` return the server-wide provider and indexer counters and recent request timings for every stream, the same figures the **Overview → Statistics** page shows. The admin token unlocks the whole API, configuration included, so give it to Home Assistant only if you want the full view.
 
 ## The response
 

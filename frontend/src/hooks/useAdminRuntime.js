@@ -99,6 +99,9 @@ export function useAdminRuntime({
 
     const isActiveSocket = (socket) => !cancelled && !hasLoggedOutRef.current && activeSocketRef.current === socket
 
+    // Consecutive closes without a successful open, for the reconnect backoff.
+    let failedConnects = 0
+
     const connect = () => {
       if (cancelled || hasLoggedOutRef.current) return
       if (reconnectTimeoutRef.current) {
@@ -122,6 +125,7 @@ export function useAdminRuntime({
 
       socket.onopen = () => {
         if (!isActiveSocket(socket)) return
+        failedConnects = 0
         if (isRestartingRef.current) {
           window.location.reload()
           return
@@ -229,11 +233,19 @@ export function useAdminRuntime({
         setWs(null)
         window.ws = null
         if (!hasLoggedOutRef.current) {
+          // A handshake refused with 401 (logged out in another tab, admin
+          // token changed) looks like any other close, and retrying it forever
+          // left the page on "Retrying connection...". Ask the auth check
+          // first: its 401 raises the unauthorized event, which shows the
+          // login screen. Back off while the server stays away.
+          failedConnects += 1
+          apiFetch('/api/auth/check').catch(() => {})
+          const delay = Math.min(30000, 1000 * 2 ** Math.min(failedConnects - 1, 5))
           reconnectTimeoutRef.current = setTimeout(() => {
             if (!cancelled && authenticated && !hasLoggedOutRef.current && !activeSocketRef.current) {
               connect()
             }
-          }, 3000)
+          }, delay)
         }
       }
 
@@ -310,7 +322,11 @@ export function useAdminRuntime({
       return apiFetch('/api/auth/change-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: payload?.username, password: payload?.password }),
+        body: JSON.stringify({
+          username: payload?.username,
+          password: payload?.password,
+          current_password: payload?.currentPassword,
+        }),
       })
     }
 

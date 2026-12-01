@@ -19,6 +19,19 @@ export function firstFieldErrorMessage(fieldErrors, fallback) {
   return first || fallback
 }
 
+// entryFieldErrors picks the server's field errors that belong to one entry of
+// a list ("providers.2.host" for entry 2) and keys them by field ("host"). An
+// error on another entry is not this dialog's to show on a field; the banner
+// names it through the save error's summary instead.
+export function entryFieldErrors(fieldErrors, listKey, index) {
+  const prefix = `${listKey}.${index}.`
+  const out = {}
+  for (const [path, message] of Object.entries(fieldErrors || {})) {
+    if (index != null && path.startsWith(prefix)) out[path.slice(prefix.length)] = message
+  }
+  return out
+}
+
 // One set of layout classes for label-left/control-right dialog field rows.
 export const dialogRowClass = "flex flex-col gap-3 min-[360px]:flex-row min-[360px]:items-center min-[360px]:gap-4"
 export const dialogLabelClass = "min-w-0 min-[360px]:flex-1"
@@ -98,7 +111,9 @@ export function useEntityDialog({ open, onOpenChange, initialValue, makeDraft, n
     } catch (error) {
       const mapped = mapError?.(error) || {}
       setFieldErrors(mapped)
-      setSaveError(firstFieldErrorMessage(mapped, firstFieldErrorMessage(error?.fieldErrors, error?.message || "Save failed")))
+      // error.summary names the entry at fault ("Eweka: auth failed"), which
+      // matters when the refusal is about an entry other than this one.
+      setSaveError(firstFieldErrorMessage(mapped, error?.summary || firstFieldErrorMessage(error?.fieldErrors, error?.message || "Save failed")))
     } finally {
       setSaving(false)
     }

@@ -1,6 +1,7 @@
 import React, { useMemo } from "react"
+import { PageIntro } from "@/components/ui/page"
 import { Card, CardContent } from "@/components/ui/card"
-import { Type } from "lucide-react"
+
 import { ProfileManager } from "@/components/ProfileManager"
 import { ResultFormatEditor } from "@/components/ResultFormatEditor"
 import { RemoteSourceCard } from "@/components/RemoteSourceCard"
@@ -46,16 +47,11 @@ export function FormattingPage({ config, onPersist, isSaving, saveStatus }) {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="flex items-center gap-2 text-lg font-medium text-foreground">
-          <Type className="h-4 w-4" /> Formatting
-        </h2>
-        <p className="text-sm text-muted-foreground">
+      <PageIntro>
           A format profile decides how a stream&apos;s results render in Stremio — name and description, in Go
           template syntax over each release&apos;s parsed data. Bind one to a stream from the Streams page; a
           stream without one uses the built-in format. AIOStreams responses keep their fixed format.
-        </p>
-      </div>
+      </PageIntro>
 
       <ProfileManager
         profiles={profiles}

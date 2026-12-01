@@ -1,6 +1,6 @@
 # Statistics
 
-**Settings → Statistics** shows how the indexers and providers you configured are
+**Overview → Statistics** shows how the indexers and providers you configured are
 actually behaving: how fast they answer, how much of your traffic each one
 carries, and which of them are earning their keep.
 

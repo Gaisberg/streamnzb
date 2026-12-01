@@ -11,6 +11,11 @@ ahead cannot serve. Priority does not cap how much a provider is used, and it
 does not make a provider a last resort — a provider low in the list still takes
 part in normal streaming.
 
+The priority is the order of the list under **Sources → Providers**: drag a row
+by its handle to change it. Dragging is available while the list shows
+**Priority** order; switching the view to **Name A–Z** or **Name Z–A** only
+changes the display, so the handles disappear until you switch back.
+
 Three things move traffic down the list:
 
 - **Failover.** A provider that answers `430 No Such Article` is excluded for
@@ -26,7 +31,7 @@ Three things move traffic down the list:
 
 ## Backup only
 
-Switch **Backup only** on (Settings → Providers → edit a provider) to take a
+Switch **Backup only** on (Sources → Providers → expand a provider → **Edit provider**) to take a
 provider out of that rotation entirely. A backup:
 
 - is never raced for a first segment,
@@ -57,10 +62,26 @@ The [NNTP proxy](nntp-proxy.md) follows the same order — primaries in priority
 order, backups only after all of them miss — so a downloader pointed at
 StreamNZB gets the same treatment as playback.
 
+## Subscription expiry
+
+A provider can carry an optional **Subscription expires** date (provider
+settings, `subscription_expires_at` in the config, formatted `YYYY-MM-DD`). The
+provider's expanded row under Sources → Providers and its dashboard card then
+show a chip such as
+*Expires in 45 days*, amber at 30 days or less and red at 7 days or less or once
+expired. It works the same way as the
+[indexer reminder](component-health.md#subscription-expiry-reminder): nothing is
+disabled when the date passes, and editing only the date neither re-dials the
+provider nor rebuilds its connections.
+
+Providers don't publish the date over NNTP (Newshosting's server, for one, sends
+nothing account-related even after login), so StreamNZB can't fill it in for
+you. Copy it from the provider's account page, and update it when you renew.
+
 ## Environment
 
 Providers declared through the environment take `PROVIDER_<n>_BACKUP` (default
-`false`); see the [configuration reference](configuration.md#bootstrapping-providers-and-indexers).
+`false`) and `PROVIDER_<n>_SUBSCRIPTION_EXPIRES_AT`; see the [configuration reference](configuration.md#bootstrapping-providers-and-indexers).
 
 ## Connections
 

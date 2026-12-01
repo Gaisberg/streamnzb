@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -7,18 +6,24 @@ import { Switch } from "@/components/ui/switch"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { ComponentHealthBadge } from "@/components/ComponentHealth"
-import { healthFor, healthReasonLabel, indexHealth, isBlocked } from "@/lib/health"
+import { componentStatus, healthFor, indexHealth } from "@/lib/health"
+import { EntityList } from "@/components/EntityList"
+import { moveItem } from "@/lib/entityList"
+import { PageIntro } from "@/components/ui/page"
 import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { EntityDialog } from "@/components/EntityDialog"
 import {
   useEntityDialog,
+  entryFieldErrors,
   dialogRowClass, dialogLabelClass, dialogControlWideClass, dialogControlNameClass, dialogControlNarrowClass, dialogControlSwitchClass,
 } from "@/hooks/useEntityDialog"
 import { ProviderSpeedTestDialog } from "@/components/ProviderSpeedTestDialog"
 import { UsageChips } from "@/components/UsageChips"
+import { SubscriptionExpiryChip } from "@/components/SubscriptionExpiryChip"
 import { apiFetch } from "@/api"
 import { assignedStreams } from "@/lib/usage"
 import { mapStreamsByUsername } from "@/lib/streams"
+import { saveErrorMessage } from "@/lib/config"
 import { Download, ExternalLink, Gauge, Plus, Settings, Trash2 } from "lucide-react"
 
 const PROVIDER_PRESETS = [
@@ -160,6 +165,7 @@ function normalizeProviderDraft(draft) {
     // provider keeps inheriting the deployment default rather than pinning
     // whatever number happened to be on screen.
     pipeline_depth: normalizePipelineDepth(value.pipeline_depth),
+    subscription_expires_at: (value.subscription_expires_at || '').trim(),
   }
 }
 
@@ -196,7 +202,7 @@ function assignedStreamsForProvider(streamsByName, providerName) {
   return assignedStreams(streamsByName, 'provider_selections', providerName)
 }
 
-function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatus, title, description, saveLabel, existingNames = [], existingProviders = [], editing = false }) {
+function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatus, title, description, saveLabel, existingNames = [], existingProviders = [], editing = false, entryIndex }) {
   const nameInputRef = useRef(null)
   const dialog = useEntityDialog({
     open,
@@ -235,6 +241,14 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
       if (!draft.password?.trim()) {
         nextFieldErrors.password = 'Password is required'
       }
+      const connections = Number(draft.connections)
+      if (!Number.isInteger(connections) || connections < 1 || connections > 1000) {
+        nextFieldErrors.connections = 'Connections must be a whole number between 1 and 1000'
+      }
+      const port = Number(draft.port)
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        nextFieldErrors.port = 'Port must be between 1 and 65535'
+      }
       if (duplicateName) {
         nextFieldErrors.name = 'Provider name already exists'
       }
@@ -245,18 +259,7 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
       return nextFieldErrors
     },
     commit: () => onSave(normalizeProviderDraft(draft)),
-    mapError: (error) => {
-      const nextErrors = {}
-      Object.entries(error?.fieldErrors || {}).forEach(([path, message]) => {
-        if (path.includes('.name')) nextErrors.name = message
-        else if (path.includes('.host')) nextErrors.host = message
-        else if (path.includes('.username')) nextErrors.username = message
-        else if (path.includes('.password')) nextErrors.password = message
-        else if (path.includes('.port')) nextErrors.port = message
-        else if (path.includes('.connections')) nextErrors.connections = message
-      })
-      return nextErrors
-    },
+    mapError: (error) => entryFieldErrors(error?.fieldErrors, 'providers', entryIndex),
   })
 
   return (
@@ -478,6 +481,23 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
             <p className="mt-1 text-[10px] text-muted-foreground">
               Set it to Off if this provider mishandles more than one request at a time — the symptom is stalled or corrupt playback that clears up once it is off.
             </p>
+
+            <div className={`${rowClass} mt-4 border-t border-border/60 pt-4`}>
+              <div className={labelClass}>
+                <Label className="text-sm font-medium">Subscription expires</Label>
+              </div>
+              <div className={controlWideClass}>
+                <Input
+                  className={`h-9 ${fieldClass('subscription_expires_at')}`}
+                  type="date"
+                  value={draft.subscription_expires_at}
+                  onChange={(event) => update('subscription_expires_at', event.target.value)}
+                />
+              </div>
+            </div>
+            <p className="mt-3 text-[10px] text-muted-foreground">
+              Optional reminder shown on the provider card and the dashboard. Nothing is disabled when the date passes.
+            </p>
           </div>
         </div>
     </EntityDialog>
@@ -577,7 +597,7 @@ export function ProviderSettings({ fields = [], replace, onPersist, onClearStatu
     } catch (error) {
       onStatus?.({
         type: 'error',
-        message: error?.message || `Failed to delete provider "${provider.name || provider.host}".`,
+        message: `Couldn't delete "${provider.name || provider.host}": ${saveErrorMessage(error)}`,
       })
     }
   }
@@ -601,154 +621,117 @@ export function ProviderSettings({ fields = [], replace, onPersist, onClearStatu
     onStatus?.({ type: 'success', message: `Provider "${current.name || current.host}" ${enabled ? 'enabled' : 'disabled'} successfully.${CACHE_CLEARED_SUFFIX}` })
   }
 
+  // Dragging rewrites priority: the list order is the order providers are asked.
+  const handleMove = async (from, to) => {
+    const moved = providers[from]
+    const normalizedProviders = moveItem(providers, from, to).map((provider, index) => ({
+      ...normalizeProviderDraft(provider),
+      priority: index + 1,
+    }))
+    replaceProviders(normalizedProviders)
+    try {
+      await onPersist?.(normalizedProviders)
+      onStatus?.({ type: 'success', message: `Moved "${moved?.name || moved?.host}" to priority ${to + 1}.${CACHE_CLEARED_SUFFIX}` })
+    } catch (error) {
+      // Back to the saved order, so the list never shows a priority that a
+      // reload would silently undo.
+      replaceProviders(providers)
+      onStatus?.({ type: 'error', message: `Couldn't save the new order, so it was put back. ${saveErrorMessage(error)}` })
+    }
+  }
+
+  const items = providers.map((provider, index) => {
+    const normalized = normalizeProviderDraft(provider)
+    const name = normalized.name || normalized.host || `Provider ${index + 1}`
+    const healthRecord = healthFor(healthByName, 'provider', (normalized.name || '').trim())
+    const openDialog = (open) => {
+      setDeleteBlockedName('')
+      onClearStatus?.()
+      open(index)
+    }
+    return {
+      // Names are unique (the dialog enforces it), and unlike the index they
+      // survive the reorder dnd-kit is animating.
+      id: name,
+      name,
+      subtitle: normalized.host ? `${normalized.host}:${normalized.port || 563}` : '',
+      searchText: normalized.host,
+      status: componentStatus(healthRecord, { enabled: normalized.enabled !== false }),
+      enabled: normalized.enabled !== false,
+      onToggleEnabled: (checked) => {
+        handleToggleEnabled(index, checked).catch((error) => {
+          onStatus?.({ type: 'error', message: `Couldn't ${checked ? 'enable' : 'disable'} "${name}": ${saveErrorMessage(error)}` })
+        })
+      },
+      highlighted: Boolean(deleteBlockedName) && deleteBlockedName === name,
+      cells: [normalized.backup ? 'Backup' : 'Primary', normalized.connections || 30],
+      details: (
+        <>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <ComponentHealthBadge record={healthRecord} />
+            <SubscriptionExpiryChip value={normalized.subscription_expires_at} />
+            {summarizeProvider(normalized).map((part) => (
+              <span key={part} className="rounded-full border border-border px-2 py-1">{part}</span>
+            ))}
+          </div>
+          <UsageChips labels={assignedStreamsForProvider(streamsByName, normalized.name)} />
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => openDialog(setEditingIndex)}><Settings /> Edit provider</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => openDialog(setSpeedTestIndex)}><Gauge /> Speed test</Button>
+            <Button type="button" variant="ghost" size="sm" onClick={() => void onRequestDelete(index)}><Trash2 /> Delete</Button>
+          </div>
+        </>
+      ),
+    }
+  })
+
   return (
     <TooltipProvider delayDuration={100}>
       <div className="space-y-4">
-        <Card>
-          <CardHeader>
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
-              <div className="min-w-0 space-y-0.5">
-                <CardTitle>Providers</CardTitle>
-                <CardDescription className="wrap-break-word">Configure your Usenet provider connections.</CardDescription>
-              </div>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button type="button" variant="destructive" size="icon" className="h-9 w-9 shrink-0" onClick={() => setShowAddDialog(true)}>
-                    <Plus className="h-4 w-4" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Add Provider</TooltipContent>
-              </Tooltip>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {providers.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No providers configured yet.</p>
-            ) : (
-              providers.map((provider, index) => {
-                const normalized = normalizeProviderDraft(provider)
-                const summary = summarizeProvider(normalized)
-                const healthRecord = healthFor(healthByName, 'provider', (normalized.name || '').trim())
-                // Same contract as the indexer dot: the switch and the health
-                // verdict, nothing derived or delayed. Matching by name also
-                // ends the by-host lookup that made two providers on one host
-                // share a status.
-                const isDisabled = normalized.enabled === false
-                const dotClass = isDisabled ? 'bg-muted-foreground/40'
-                  : isBlocked(healthRecord) ? 'bg-red-500'
-                    : healthRecord ? 'bg-amber-500'
-                      : 'bg-green-500'
-                const dotTitle = isDisabled ? 'Disabled'
-                  : healthRecord ? healthReasonLabel(healthRecord.reason)
-                    : 'Active'
-                return (
-                  <Card
-                    key={`${normalized.name || normalized.host || 'provider'}-${index}`}
-                    className={deleteBlockedName && deleteBlockedName === (normalized.name || normalized.host || '') ? 'border-destructive/60 ring-1 ring-destructive/30' : ''}
-                  >
-                    <CardContent className="pt-6">
-                      <div className="min-w-0 flex-1 space-y-3">
-                          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                            <div className="flex items-center gap-2 self-end sm:order-2">
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <div className="inline-flex h-9 w-20 items-center justify-center rounded-md border border-border/60 bg-muted/30 px-2">
-                                    <Switch
-                                      checked={normalized.enabled !== false}
-                                      onCheckedChange={(checked) => handleToggleEnabled(index, checked === true)}
-                                      className="h-6 w-12 data-[state=checked]:bg-green-500 data-[state=unchecked]:bg-muted-foreground/30"
-                                      thumbClassName="flex h-5 w-5 items-center justify-center data-[state=checked]:translate-x-6 data-[state=unchecked]:translate-x-0"
-                                    />
-                                  </div>
-                                </TooltipTrigger>
-                                <TooltipContent>{normalized.enabled !== false ? 'Disable provider' : 'Enable provider'}</TooltipContent>
-                              </Tooltip>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button type="button" variant="outline" size="icon" className="h-9 w-9" onClick={() => {
-                                    setDeleteBlockedName('')
-                                    onClearStatus?.()
-                                    setSpeedTestIndex(index)
-                                  }}>
-                                    <Gauge className="h-4 w-4" />
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent>Speed test provider</TooltipContent>
-                              </Tooltip>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button type="button" variant="outline" size="icon" className="h-9 w-9" onClick={() => {
-                                    setDeleteBlockedName('')
-                                    onClearStatus?.()
-                                    setEditingIndex(index)
-                                  }}>
-                                    <Settings className="h-4 w-4" />
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent>Edit provider</TooltipContent>
-                              </Tooltip>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button type="button" variant="destructive" size="icon" className="h-9 w-9" onClick={() => void onRequestDelete(index)}>
-                                    <Trash2 className="h-4 w-4" />
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent>Delete provider</TooltipContent>
-                              </Tooltip>
-                            </div>
-                            <div className="min-w-0 font-semibold sm:order-1">{normalized.name || normalized.host || `Provider ${index + 1}`}</div>
-                          </div>
-                          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
-                            <div className="flex flex-wrap gap-2 text-xs text-muted-foreground min-w-0">
-                              <span className="rounded-full border border-border px-2 py-1" title={dotTitle}>
-                                Status:{' '}
-                                <span className={`inline-block h-2 w-2 rounded-full ${dotClass}`} />
-                              </span>
-                              <ComponentHealthBadge record={healthRecord} />
-                              {summary.map((part) => (
-                                <span key={part} className="rounded-full border border-border px-2 py-1">{part}</span>
-                              ))}
-                            </div>
-                          </div>
-                          <UsageChips labels={assignedStreamsForProvider(streamsByName, normalized.name)} />
-                      </div>
-                    </CardContent>
+        <PageIntro>Your Usenet servers. They are asked in priority order, top first: drag a row to change it.</PageIntro>
+        <EntityList
+          label="Providers"
+          nameHeader="Provider"
+          items={items}
+          columns={[{ header: 'Role', width: 'w-20' }, { header: 'Conns', width: 'w-14' }]}
+          orderStorageKey="providers-display-order"
+          configuredOrderLabel="Priority"
+          onMove={(from, to) => void handleMove(from, to)}
+          actions={<Button type="button" onClick={() => setShowAddDialog(true)}><Plus /> Add provider</Button>}
+          emptyText="No providers configured yet."
+        />
 
-                    <ProviderDialog
-                      open={editingIndex === index}
-                      onOpenChange={(nextOpen) => {
-                        if (!nextOpen) {
-                          setDeleteBlockedName('')
-                        }
-                        setEditingIndex(nextOpen ? index : null)
-                      }}
-                      initialValue={normalized}
-                      existingNames={providers.filter((_, currentIndex) => currentIndex !== index).map((provider) => provider?.name || '')}
-                      existingProviders={providers.filter((_, currentIndex) => currentIndex !== index)}
-                      onSave={(draft) => handleSave(index, draft)}
-                      onClearStatus={onClearStatus}
-                      title="Change Provider"
-                      description="Edit provider settings."
-                      saveLabel="Save"
-                      editing
-                    />
+        <ProviderDialog
+          open={editingIndex !== null}
+          entryIndex={editingIndex}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) {
+              setDeleteBlockedName('')
+              setEditingIndex(null)
+            }
+          }}
+          initialValue={normalizeProviderDraft(providers[editingIndex] ?? {})}
+          existingNames={providers.filter((_, currentIndex) => currentIndex !== editingIndex).map((provider) => provider?.name || '')}
+          existingProviders={providers.filter((_, currentIndex) => currentIndex !== editingIndex)}
+          onSave={(draft) => handleSave(editingIndex, draft)}
+          onClearStatus={onClearStatus}
+          title="Change Provider"
+          description="Edit provider settings."
+          saveLabel="Save"
+          editing
+        />
 
-                    <ProviderSpeedTestDialog
-                      open={speedTestIndex === index}
-                      onOpenChange={(nextOpen) => setSpeedTestIndex(nextOpen ? index : null)}
-                      provider={normalized}
-                      onApplyConnections={(connections) => handleApplyConnections(index, connections)}
-                      onApplyPipelineDepth={(depth) => handleApplyPipelineDepth(index, depth)}
-                    />
-                  </Card>
-                )
-              })
-            )}
-          </CardContent>
-        </Card>
+        <ProviderSpeedTestDialog
+          open={speedTestIndex !== null}
+          onOpenChange={(nextOpen) => { if (!nextOpen) setSpeedTestIndex(null) }}
+          provider={normalizeProviderDraft(providers[speedTestIndex] ?? {})}
+          onApplyConnections={(connections) => handleApplyConnections(speedTestIndex, connections)}
+          onApplyPipelineDepth={(depth) => handleApplyPipelineDepth(speedTestIndex, depth)}
+        />
 
         <ProviderDialog
           open={showAddDialog}
+          entryIndex={providers.length}
           onOpenChange={(nextOpen) => {
             setShowAddDialog(nextOpen)
           }}

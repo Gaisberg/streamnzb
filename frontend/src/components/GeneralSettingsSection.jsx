@@ -6,8 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Form, FormField, FormItem, FormLabel, FormControl, FormMessage, FormDescription } from "@/components/ui/form"
-import { Switch } from "@/components/ui/switch"
-import { PasswordInput } from "@/components/ui/password-input"
+
 import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { EnvOverrideIndicator } from "@/components/EnvOverrideIndicator"
 import { useFieldAutoSave } from '@/hooks/useFieldAutoSave'
@@ -177,11 +176,11 @@ export const GeneralSettingsSection = React.memo(function GeneralSettingsSection
   return (
     <Form {...form}>
       <form className="space-y-6">
-        <div className="grid grid-cols-1 items-start gap-6 2xl:grid-cols-2">
+        <div className="space-y-6">
           <Card>
             <CardHeader>
               <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1 max-w-104 space-y-0.5">
+                <div className="min-w-0 flex-1 max-w-prose space-y-0.5">
                   <CardTitle>Addon</CardTitle>
                   <CardDescription>Configure how the Stremio addon listens and is accessed. Changes save automatically.</CardDescription>
                 </div>
@@ -218,7 +217,7 @@ export const GeneralSettingsSection = React.memo(function GeneralSettingsSection
           <Card>
             <CardHeader>
               <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1 max-w-104 space-y-0.5">
+                <div className="min-w-0 flex-1 max-w-prose space-y-0.5">
                   <CardTitle>Database</CardTitle>
                   <CardDescription>Where the library, NZB history, and metrics are stored. Changes are applied without a restart.</CardDescription>
                 </div>

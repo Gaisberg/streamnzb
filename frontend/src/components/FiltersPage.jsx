@@ -1,5 +1,6 @@
 import React, { useMemo } from "react"
-import { Library, SlidersHorizontal, TriangleAlert } from "lucide-react"
+import { Library, TriangleAlert } from "lucide-react"
+import { PageIntro } from "@/components/ui/page"
 import { ProfileManager } from "@/components/ProfileManager"
 import { ProfileEditor } from "@/components/ProfileEditor"
 import { DefineLibraryEditor } from "@/components/DefineLibraryEditor"
@@ -132,15 +133,10 @@ export function FiltersPage({ config, onSave, onSaveLibraries, isSaving, saveSta
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="flex items-center gap-2 text-lg font-medium text-foreground">
-          <SlidersHorizontal className="h-4 w-4" /> Filters
-        </h2>
-        <p className="text-sm text-muted-foreground">
+      <PageIntro>
           A profile decides which releases you are offered, how they are scored, and what order they arrive in.
           Assign one to a stream from the Streams page.
-        </p>
-      </div>
+      </PageIntro>
 
       {profiles.length > 0 && !anyInUse && (
         <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3.5 py-2.5">

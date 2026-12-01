@@ -12,7 +12,7 @@ searched.
 
 ## Turning it on
 
-Off by default. Turn it on under **Settings → Integrations → Download Client
+Off by default. Turn it on under **System → Integrations → Download Client
 API**, which also holds the complete directory. It rides on the addon
 listener, so no port needs opening, and the switch applies at once.
 
@@ -38,7 +38,7 @@ The log says `SABnzbd-compatible download client API enabled` at startup and
 | Port | the addon port (`7000` by default) |
 | Use SSL | as your addon URL is served |
 | URL Base | `/sabnzbd` |
-| API Key | a **stream token** — each stream card under Settings → Streams shows it in its Download client panel |
+| API Key | a **stream token** — each stream card under Streams shows it in its Download client panel |
 | Category | `movies` in Radarr, `tv` in Sonarr. The *arr's **Test** checks the name is one the client lists: `tv`, `movies`, `anime`, `sonarr`, `radarr` always are, any name set in `SABNZBD_CATEGORIES` (comma-separated) is, and so is any name an earlier job arrived with |
 | Remote Path Mappings | none needed when `SABNZBD_COMPLETE_DIR` matches where the *arr sees the mount |
 
@@ -210,6 +210,24 @@ client's folder on the export still points at is never evicted: the *arr
 imported it as a file, and the file disappearing would be a silent loss in
 its library. Rows shown only under the generated `library/` tree remain
 subject to the quota.
+
+## Deleting from the Library page
+
+The same rows are guarded when you delete by hand. A release a file on the
+export points at (in `downloads/` or an *arr's folder) shows an
+**Exported** badge on the Library page, and its delete dialog warns that
+Radarr or Sonarr imported it and loses the file; only confirming that
+deletes it. **Clear Library** offers
+two actions:
+
+- **Clear Non-Exported** deletes every release except the exported ones.
+- **Clear Everything** deletes the exported ones too; the dialog says how
+  many, and each disappears from the *arr library that imported it.
+
+Both remove pinned releases: a pin only protects a row from the quota. Over
+the API, `DELETE /api/library/delete?id=…` answers `409` for an exported row
+unless `force=true` is added, and `DELETE /api/library/clear` takes
+`mode=unexported`, or `mode=all` with `confirm=true` (without it, `409`).
 
 ## When a stored release goes bad
 

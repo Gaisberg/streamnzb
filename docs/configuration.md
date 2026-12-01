@@ -119,7 +119,7 @@ The endpoint is always served; see [Jellyfin endpoint](jellyfin.md).
 
 Indexers increasingly gate content on the client version, so a header pinned to
 whatever was current when it was typed eventually starts being rejected.
-**Update to latest** on the Settings → General User-Agent card looks up what
+**Update to latest** on the System → General User-Agent card looks up what
 each of these tools is on today and lifts the headers to it:
 
 | Tool | Version source |
@@ -135,6 +135,12 @@ list is left untouched. Headers set from the environment are never rewritten —
 the process value wins over config regardless. Results are cached for an hour,
 since GitHub allows 60 unauthenticated requests per hour per IP.
 
+### Indexer list and proxies
+
+In Sources → Indexers, drag rows by their handle to change the configured order, or view the list by **Name A–Z** or **Name Z–A** (dragging is off while a name order is shown). The browser remembers your display order, with a search box for filtering by name or address. Sources → Providers has the same controls, with **Priority** in place of configured order (see [Providers](providers.md#priority)). Expand a row to view its settings, stream assignments, and management actions.
+
+The **Proxy** column shows **Default** for an inherited HTTP(S) proxy, **Custom** for an indexer override, and **Direct** when both fields are empty. Edit the shared default above the list or change an override inside the expanded row. Both proxy fields save when you leave the field.
+
 ### Bootstrapping providers and indexers
 
 For provisioned deployments, up to 10 providers and 10 indexers can be defined entirely from the environment, numbered `1`–`10`. A provider is picked up when its `HOST` is set; an indexer when its `URL` is set.
@@ -148,6 +154,7 @@ For provisioned deployments, up to 10 providers and 10 indexers can be defined e
 | `PROVIDER_<n>_SSL` | Use SSL (default true) |
 | `PROVIDER_<n>_BACKUP` | Hold this provider back for failover only (default false). See [Providers](providers.md#backup-only) |
 | `PROVIDER_<n>_PIPELINE_DEPTH` | Articles per request for this provider; unset inherits the default, `1` switches pipelining off. See [Article pipelining](speed-test.md#article-pipelining) |
+| `PROVIDER_<n>_SUBSCRIPTION_EXPIRES_AT` | Optional `YYYY-MM-DD` reminder date shown on the provider card. See [Providers](providers.md#subscription-expiry) |
 | `PROVIDER_<n>_NAME`, `PROVIDER_<n>_PRIORITY`, `PROVIDER_<n>_ENABLED` | Optional display name, priority (default `<n>`), enabled flag |
 | `INDEXER_<n>_URL` | Newznab indexer URL (required) |
 | `INDEXER_<n>_API_KEY` | API key |

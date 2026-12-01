@@ -20,8 +20,10 @@ import {
 import { ComposedChart, Area, Line, XAxis, YAxis } from "recharts"
 import { Activity, ChevronDown, Globe, ListFilter, X, MonitorPlay, Loader2, Settings2 } from "lucide-react"
 import { ComponentHealthNotice } from "@/components/ComponentHealth"
+import { SubscriptionExpiryChip } from "@/components/SubscriptionExpiryChip"
 import { isAvailNZBEnabled } from "@/lib/availnzb"
-import { healthFor, healthReasonLabel, indexHealth, isBlocked } from "@/lib/health"
+import { componentStatus, healthFor, indexHealth } from "@/lib/health"
+import { StatusDot } from "@/components/ui/status-dot"
 import { cn, formatBytes, streamSeriesKey } from "@/lib/utils"
 import { DEFAULT_STREAM_NAME } from "@/hooks/useAdminRuntime"
 
@@ -135,6 +137,7 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
         current_speed_mbps: stat?.current_speed_mbps ?? 0,
         downloaded_mb: stat?.downloaded_mb ?? 0,
         enabled: provider.enabled !== false,
+        subscription_expires_at: provider.subscription_expires_at || '',
       })
       statMap.delete(name)
     })
@@ -205,7 +208,7 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
 
   return (
     <>
-      <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6 px-4 lg:px-6">
+      <div className="flex flex-col gap-4 md:gap-6">
         {/* KPI cards */}
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
         <Card className="overflow-hidden">
@@ -476,7 +479,7 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
                 const loadPct = (p.active_conns / (p.max_conns || 1)) * 100
                 const isEnabled = p.enabled !== false
                 const healthRecord = healthFor(healthByName, 'provider', (p.name || '').trim())
-                const healthBlocked = isBlocked(healthRecord)
+                const status = componentStatus(healthRecord, { enabled: isEnabled })
                 return (
                   <Card
                     key={p.name}
@@ -489,19 +492,19 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <Badge variant="outline" className="ml-auto h-5 min-w-5 rounded-full px-1.5">
-                                <span className={cn("h-1.5 w-1.5 rounded-full",
-                                  !isEnabled || healthBlocked ? "bg-destructive"
-                                    : healthRecord ? "bg-amber-500"
-                                      : "bg-green-600")} />
+                                <StatusDot tone={status.tone} className="size-1.5" />
                               </Badge>
                             </TooltipTrigger>
                             <TooltipContent>
-                              {!isEnabled ? 'Inactive' : healthRecord ? healthReasonLabel(healthRecord.reason) : 'Active'}
+                              {status.label}
                             </TooltipContent>
                           </Tooltip>
                         </TooltipProvider>
                       </div>
-                      <p className="text-[10px] text-muted-foreground truncate" title={p.host}>{p.host}</p>
+                      <div className="flex items-center gap-2">
+                        <p className="min-w-0 truncate text-[10px] text-muted-foreground" title={p.host}>{p.host}</p>
+                        <SubscriptionExpiryChip value={p.subscription_expires_at} className="ml-auto shrink-0 px-1.5 py-0 text-[10px]" />
+                      </div>
                     </CardHeader>
                     <CardContent className="p-3 pt-0">
                       <div className="flex items-center justify-between mt-2">
@@ -561,7 +564,7 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
                 const isEnabled = idx.enabled !== false
                 const indexerUrl = indexerUrls.get((idx.name || '').trim()) || ''
                 const healthRecord = healthFor(healthByName, 'indexer', (idx.name || '').trim())
-                const healthBlocked = isBlocked(healthRecord)
+                const status = componentStatus(healthRecord, { enabled: isEnabled })
                 return (
                   <Card
                     key={idx.name}
@@ -574,14 +577,11 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <Badge variant="outline" className="ml-auto h-5 min-w-5 rounded-full px-1.5">
-                                <span className={cn("h-1.5 w-1.5 rounded-full",
-                                  !isEnabled || healthBlocked ? "bg-destructive"
-                                    : healthRecord ? "bg-amber-500"
-                                      : "bg-green-600")} />
+                                <StatusDot tone={status.tone} className="size-1.5" />
                               </Badge>
                             </TooltipTrigger>
                             <TooltipContent>
-                              {!isEnabled ? 'Inactive' : healthRecord ? healthReasonLabel(healthRecord.reason) : 'Active'}
+                              {status.label}
                             </TooltipContent>
                           </Tooltip>
                         </TooltipProvider>

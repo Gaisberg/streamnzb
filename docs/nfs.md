@@ -17,7 +17,10 @@ and sorts nothing itself.
 The export opens a port of its own and its only credential is a stream token
 in the mount path, so it is **off by default**. Turn it on under **Settings →
 Integrations → NFS Export**, where the bind host and port live too and where
-a listener that failed to bind says so. Changes apply at once; no restart.
+a listener that failed to bind says so. Saving with the export enabled checks the
+bind host is an address of this machine and, when the export is switched on or
+moved to another port, test-binds that port — an address in use is refused
+with the reason rather than saved. Changes apply at once; no restart.
 
 The same settings can be pinned by environment, which wins on restart and
 greys the fields out:
@@ -48,7 +51,7 @@ A mount names the StreamNZB host, the **stream token** as the exported path,
 and the port — twice, because MOUNT and NFS are separate RPC programs and the
 client would otherwise ask the portmapper on 111, which StreamNZB also
 answers when it can bind that port (see [Windows](#windows)). Every stream
-card under **Settings → Streams** shows its own ready-made mount line next to
+card under **Streams** shows its own ready-made mount line next to
 the Stremio manifest and the Jellyfin login, with the token filled in.
 
 Linux:
@@ -152,8 +155,11 @@ Apart from `library/`, the share is a directory tree of names the client
 chooses, kept in StreamNZB's database; only `downloads/` is there from the
 start. A file in it is an **alias to a library row**:
 renaming or moving it is a row update, deleting it drops the alias, and the
-release it pointed at stays in the library. No media is ever written, moved
-or copied — there is none to move.
+release it pointed at stays in the library. The other way round is
+guarded: the library quota never evicts a release a file on the share
+points at, and deleting one or clearing the Library page asks first (see
+[Deleting from the Library page](sabnzbd.md#deleting-from-the-library-page)).
+No media is ever written, moved or copied — there is none to move.
 
 - **`downloads/`** is where the [download client API](sabnzbd.md) publishes
   each finished job, as `<job name>/<media file>`, the way SABnzbd leaves a

@@ -1,6 +1,6 @@
 # Search requests
 
-The **Search** page (under Settings) holds reusable search requests — one list for movies, one for TV. A request describes *how* to ask your indexers for a title; streams then select which requests they use and in what order. Query strings are built automatically from resolved metadata (title, year, season/episode) — there is nothing to type per search.
+**Streams → Search plans** holds reusable search requests (plans) — one list under **Movies**, one under **TV**. Pick a plan on the left and edit it on the right; changes save as you make them, like filter and format profiles. A request describes *how* to ask your indexers for a title; streams then select which requests they use and in what order. Query strings are built automatically from resolved metadata (title, year, season/episode) — there is nothing to type per search.
 
 ## Anatomy of a search request
 
@@ -9,7 +9,7 @@ stop**, and one description of what a matching release **must look like**.
 
 | Field | Meaning |
 |---|---|
-| **Name** | Unique identifier; streams reference it. Fixed after creation. |
+| **Name** | Unique within its list; streams reference it. Renaming a plan updates every stream that uses it, and a plan in use cannot be deleted. |
 | **Attempts** | The questions the request asks indexers, in order — one indexer query per row. Each row has an **Address** and, for TV, a **Target**; Title rows also carry a language and whether to put the year in the query. Presets (*Balanced*, *Precise*, *Broad*) fill in a sensible list; drag rows to reorder. Two rows asking exactly the same question are one wasted round trip rather than a fallback: the repeat is marked *same as #n* and the request will not save until it is changed or removed. |
 | **When to stop** | **Stop at first hit** walks the rows in order and stops at the first one that matched anything. **Stop after enough hits** keeps walking until the rows asked so far have matched at least **Minimum hits** distinct releases between them. **Run every attempt** asks every row every time and merges the results. |
 | **Minimum hits** | The threshold for *Stop after enough hits* (default 10). Counts releases that passed validation, with the same release listed by several indexers counted once; everything found on the way is kept. |
@@ -159,14 +159,14 @@ worth keeping rather than clutter worth deleting.
 
 Notes on execution:
 
-- An ID attempt is skipped for content with no usable database ID, and a Title attempt is skipped when no title could be prepared — the History page shows what actually ran, attempt by attempt.
+- An ID attempt is skipped for content with no usable database ID, and a Title attempt is skipped when no title could be prepared — the History view (Overview → Activity) shows what actually ran, attempt by attempt.
 - An indexer that cannot answer a kind of attempt sits it out rather than failing it: Easynews is text-only, so it takes Title attempts but never ID ones.
 - Episodes that haven't aired yet are answered with no results without touching indexers.
 - An indexer that has spent a daily limit sits the request out — see [Daily limits](#daily-limits).
 
 ## Daily limits
 
-Each indexer (Settings → Indexers) carries an **API hits** and a **Downloads** daily limit, measured over a **trailing 24 hours** rather than a calendar day — the same rolling window most indexers meter themselves, so a hit stops counting exactly 24 hours after it was made instead of everything resetting at midnight. API hits are spent by searches (and the occasional credential ping or capability fetch, which count too; an Easynews search spends one however many result pages it fetches, see [Easynews result pages](easynews.md#result-pages)), downloads by fetching an NZB when playback starts. Capability documents are cached for a week, so restarts and settings saves reuse them instead of re-asking every indexer — a fresh fetch happens only when the cache is stale or the indexer's URL or API key changed. Live counters are on the Stats page, and the indexer's own `X-RateLimit-*` / `X-DNZBLimit-*` response headers govern them whenever it sends them: the server sees consumption our counter cannot (another app sharing the account, say) and its own resets, so its numbers win in both directions — except that a server advertising a bigger quota than the configured limit never talks StreamNZB out of your cap, so a deliberately conservative limit holds.
+Each indexer (Sources → Indexers) carries an **API hits** and a **Downloads** daily limit, measured over a **trailing 24 hours** rather than a calendar day — the same rolling window most indexers meter themselves, so a hit stops counting exactly 24 hours after it was made instead of everything resetting at midnight. API hits are spent by searches (and the occasional credential ping or capability fetch, which count too; an Easynews search spends one however many result pages it fetches, see [Easynews result pages](easynews.md#result-pages)), downloads by fetching an NZB when playback starts. Capability documents are cached for a week, so restarts and settings saves reuse them instead of re-asking every indexer — a fresh fetch happens only when the cache is stale or the indexer's URL or API key changed. Live counters are on the Stats page, and the indexer's own `X-RateLimit-*` / `X-DNZBLimit-*` response headers govern them whenever it sends them: the server sees consumption our counter cannot (another app sharing the account, say) and its own resets, so its numbers win in both directions — except that a server advertising a bigger quota than the configured limit never talks StreamNZB out of your cap, so a deliberately conservative limit holds.
 
 Either limit running out takes the indexer out of searches, not just out of grabs: a release that cannot be fetched is a dead result, and offering it would cost you a failover hop per candidate at playback time. Releases already sitting in a cached result list are dropped for the same reason, so streams from a spent indexer stop being offered without waiting for the cache to expire — unless another indexer holds a copy of the same release, in which case that copy takes over and the release stays offered (see [Same-release variants](#same-release-variants)).
 
@@ -181,7 +181,7 @@ Skipped indexers appear in Debug logs as *Indexer skipped: limit reached*. Relea
 
 ## Per-indexer content scope
 
-Each indexer (Settings → Indexers) carries a **Content** setting that decides which searches it participates in:
+Each indexer (Sources → Indexers) carries a **Content** setting that decides which searches it participates in:
 
 - **All content** (default) — the indexer is queried for everything.
 - **Anime only** — the indexer is only queried for anime.

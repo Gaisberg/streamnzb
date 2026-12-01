@@ -44,7 +44,7 @@ Full reference, including the supported functions and what is deliberately *not*
 
 The same catalogs, metadata and playback the Stremio addon serves, presented as a **Jellyfin server** — for clients that speak Jellyfin rather than Stremio, and for platforms where a Stremio client is not an option.
 
-There is nothing to turn on: every stream card under **Settings → Streams** shows the server URL to add in the client next to that stream's login — the stream name as the username and a password you set there (or the stream's token). It rides on the addon listener, so there is no extra port to open.
+There is nothing to turn on: every stream card under **Streams** shows the server URL to add in the client next to that stream's login — the stream name as the username and a password you set there (or the stream's token). It rides on the addon listener, so there is no extra port to open.
 
 Each stream is its own Jellyfin user, with its own libraries and its own server-side watch progress. Nothing is transcoded: every release is offered as a direct-play media source, so the client's own decoder decides what it can handle.
 

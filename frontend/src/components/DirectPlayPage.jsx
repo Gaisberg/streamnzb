@@ -6,6 +6,7 @@ import "./direct-play-player.css"
 
 import { apiFetch } from "@/api"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { PageIntro } from "@/components/ui/page"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -131,13 +132,10 @@ export const DirectPlayPage = memo(function DirectPlayPage({ libraryItem = null,
   const canSubmit = Boolean(file || url.trim()) && !submitting
 
   return (
-    <div className="pt-4 md:pt-5 pb-3 px-4 lg:px-5 space-y-4">
+    <>
+      <PageIntro>Drop an .nzb file or paste an NZB URL to start playback in the browser.</PageIntro>
       <Card>
-        <CardHeader>
-          <CardTitle>Direct NZB Play</CardTitle>
-          <CardDescription>Drop an `.nzb` file or paste an NZB URL to start playback in the browser.</CardDescription>
-        </CardHeader>
-        <CardContent>
+        <CardContent className="pt-6">
           <form onSubmit={onSubmit} className="space-y-4">
             <div
               className={`rounded-lg border-2 border-dashed p-6 text-center transition-colors ${
@@ -231,6 +229,6 @@ export const DirectPlayPage = memo(function DirectPlayPage({ libraryItem = null,
           </div>
         </div>
       )}
-    </div>
+    </>
   )
 })

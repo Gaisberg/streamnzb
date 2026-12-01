@@ -5,7 +5,7 @@ An indexer or provider being **enabled** says what you asked for. It does not sa
 StreamNZB tracks a second, separate fact for every configured indexer and provider: whether it is actually usable right now. It is never written back into your configuration — your switch stays yours — and it appears in three places:
 
 - **Dashboard** — inside the affected provider or indexer card in the *Usenet Providers* / *Indexers* sections: the status dot turns red (blocked) or amber (degraded) and a notice underneath names the reason and quotes the server's own line, with **Check again** right there for blocked components.
-- **Settings → Indexers / Providers** — a badge on the affected card, next to the status dot.
+- **Sources → Indexers / Providers** — the row's status dot and label name the state, and a badge in the expanded row carries the details.
 - **Live** — state changes are pushed to the open UI, so a subscription that lapses mid-session appears where you are already looking.
 
 ## The three states
@@ -55,7 +55,7 @@ Deleting an indexer or provider drops its health with it, and the state survives
 
 ## Subscription expiry reminder
 
-Health only notices a lapsed subscription after the indexer starts refusing you. To hear about it beforehand, an indexer can carry an optional **Subscription expires** date (indexer settings, `subscription_expires_at` in the config, formatted `YYYY-MM-DD`). The indexer card then shows a chip such as *Expires in 45 days*, which turns amber at 30 days or less, red at 7 days or less, and stays red as *Expired 3 days ago* once the date has passed.
+Health only notices a lapsed subscription after the indexer starts refusing you. To hear about it beforehand, an indexer (or a [provider](providers.md#subscription-expiry)) can carry an optional **Subscription expires** date (indexer settings, `subscription_expires_at` in the config, formatted `YYYY-MM-DD`). The indexer card then shows a chip such as *Expires in 45 days*, which turns amber at 30 days or less, red at 7 days or less, and stays red as *Expired 3 days ago* once the date has passed.
 
 It is a reminder and nothing else. Reaching the date never disables the indexer or changes how it is searched, so a subscription you renewed without updating the date keeps working. Changing only the date saves without re-checking the indexer, so it costs no API hit and works while the indexer is down. Clear the field to remove it.
 

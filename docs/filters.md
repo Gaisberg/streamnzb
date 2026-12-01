@@ -435,7 +435,7 @@ everything else, and says it out loud.
 
 ## Seeing what a profile did
 
-The **History** page shows the full funnel per search: raw results → validated →
+The **History** view (Overview → Activity) shows the full funnel per search: raw results → validated →
 deduped (with **Variants kept**, the duplicates that were merged into a result
 rather than discarded — see [Same-release variants](search-queries.md#same-release-variants)) →
 known-bad removed → **Profile (name) input → kept**, with a separate
