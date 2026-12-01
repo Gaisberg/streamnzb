@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -414,7 +415,9 @@ func (s *Server) bootstrapPlaylistForPlay(ctx context.Context, key StreamSlotKey
 }
 
 // recoverPlaySessionAfterEviction re-runs the /stream bootstrap and resolves to a playable slot.
-// Prioritizes the requested slot index from sessionID, falling back sequentially and wrapping around.
+// The requested slot is tried first. If it can't be resolved (or isn't in the rebuilt list),
+// recovery continues with the slots that follow it in the list's play order — the posted
+// AIOStreams order when one applies, which is not slot index order — then wraps to the top.
 func (s *Server) recoverPlaySessionAfterEviction(ctx context.Context, sessionID string, stream *auth.Stream) (*session.Session, string, error) {
 	streamId, contentType, id, requestedIndex, ok := parseStreamSlotID(sessionID)
 	if !ok {
@@ -425,17 +428,27 @@ func (s *Server) recoverPlaySessionAfterEviction(ctx context.Context, sessionID 
 	if err != nil {
 		return nil, "", err
 	}
-	currentID := ""
-	currentIndex := -1
-	startAtRequested := false
-	if ok && requestedIndex < len(list.Candidates) {
-		currentIndex = requestedIndex - 1
-		startAtRequested = true
+	currentID := key.SlotPath(requestedIndex)
+	currentIndex := requestedIndex
+	nextID := ""
+	scannedFromStart := false
+	switch {
+	case playlistHasSlot(list, currentID, requestedIndex):
+		if !s.sessionManager.GetSlotFailedDuringPlayback(currentID) {
+			nextID = currentID
+		}
+	case streamUsesAIOStreamsProfile(stream) && s.nextSlotPositionFromFailoverOrder(currentID, key, list, stream) < 0:
+		// Neither the list nor the posted order places the requested slot, so there
+		// is no "after it" — and comparing slot indexes against a list in posted
+		// order would start somewhere in the middle. Start from the top instead.
+		currentID, currentIndex = "", -1
+		scannedFromStart = true
 	}
-	scannedFromStart := !startAtRequested
 
 	for {
-		nextID := s.deriveNextSlotIDFromPlaylist(currentID, key, currentIndex, list, stream)
+		if nextID == "" {
+			nextID = s.deriveNextSlotIDFromPlaylist(currentID, key, currentIndex, list, stream)
+		}
 		if nextID == "" {
 			if !scannedFromStart {
 				scannedFromStart = true
@@ -462,8 +475,19 @@ func (s *Server) recoverPlaySessionAfterEviction(ctx context.Context, sessionID 
 		logger.Debug("Play recovery skipped unresolvable slot", "slot", nextID, "err", err)
 		s.sessionManager.SetSlotFailedDuringPlayback(nextID)
 		currentID = nextID
+		nextID = ""
 		_, _, _, currentIndex, _ = parseStreamSlotID(currentID)
 	}
+}
+
+// playlistHasSlot reports whether slotPath addresses a candidate in list. Slot paths,
+// when present, are the authority (the list may be filtered and reordered); otherwise
+// the slot index is the candidate index.
+func playlistHasSlot(list *playlistResult, slotPath string, index int) bool {
+	if len(list.SlotPaths) == len(list.Candidates) {
+		return slices.Contains(list.SlotPaths, slotPath)
+	}
+	return index >= 0 && index < len(list.Candidates)
 }
 
 func (s *Server) applyExposedPlaylistOrder(list *playlistResult, key StreamSlotKey, stream *auth.Stream) *playlistResult {

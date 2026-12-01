@@ -135,6 +135,63 @@ func TestDeriveNextSlotFollowsAIOStreamsOrderAfterPurge(t *testing.T) {
 	}
 }
 
+// #413: recovery after eviction must honour the slot the user picked, not jump
+// to the top of the AIOStreams order, and must continue from the picked slot in
+// that order when the picked slot can't be resolved.
+func TestRecoverPlaySessionAfterEvictionFollowsAIOStreamsOrder(t *testing.T) {
+	initFailoverTestLogger()
+	t.Parallel()
+
+	key := StreamSlotKey{StreamID: "stream_test", ContentType: "series", ID: "tt0182576:24:2"}
+	stream := &auth.Stream{Token: "tok", FilterSortingMode: "aiostreams"}
+
+	tests := []struct {
+		name      string
+		order     []int
+		broken    int // slot whose candidate has no release (unresolvable); -1 for none
+		requested int
+		want      int
+	}{
+		{name: "requested slot ranked below a higher index", order: []int{5, 1, 3, 4, 2}, broken: -1, requested: 2, want: 2},
+		{name: "unresolvable requested slot continues in posted order", order: []int{5, 1, 2, 4, 3}, broken: 2, requested: 2, want: 4},
+		// Slot 2 is a real candidate but not in the posted order; slot 1 ranks
+		// first even though slot 5 is the first index above the requested one.
+		{name: "requested slot outside the order starts from the top", order: []int{1, 5, 3}, broken: -1, requested: 2, want: 1},
+		{name: "requested slot past the list starts from the top", order: []int{5, 1, 3}, broken: -1, requested: 9, want: 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager := session.NewManager(nil, time.Minute)
+			t.Cleanup(manager.Shutdown)
+			server := &Server{config: &config.Config{}, sessionManager: manager}
+
+			order := make([]string, 0, len(tt.order))
+			for _, idx := range tt.order {
+				order = append(order, key.SlotPath(idx))
+			}
+			manager.SetStreamFailoverOrder(stream.Token, key.CacheKey(), order)
+
+			list := &playlistResult{Params: &query.SearchParams{ContentType: key.ContentType, ID: key.ID}}
+			for i := 0; i < 6; i++ {
+				cand := triage.Candidate{Release: &release.Release{Link: fmt.Sprintf("https://example.invalid/%d", i)}}
+				if i == tt.broken {
+					cand = triage.Candidate{}
+				}
+				list.Candidates = append(list.Candidates, cand)
+			}
+			server.playlistCache.Store(key.CacheKey(), &playlistCacheEntry{result: list, until: time.Now().Add(time.Minute)})
+
+			sess, recoveredID, err := server.recoverPlaySessionAfterEviction(context.Background(), key.SlotPath(tt.requested), stream)
+			if err != nil {
+				t.Fatalf("recoverPlaySessionAfterEviction returned error: %v", err)
+			}
+			if want := key.SlotPath(tt.want); recoveredID != want || sess == nil || sess.ID != want {
+				t.Fatalf("recovered %q, want %q", recoveredID, want)
+			}
+		})
+	}
+}
+
 func TestApplyReportedBadReleaseToCachesMarksCachedReleaseUnavailable(t *testing.T) {
 	initFailoverTestLogger()
 	t.Parallel()
