@@ -111,7 +111,7 @@ export function SettingsCard({ title, description, actions, notice, children, cl
         </div>
         {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
       </CardHeader>
-      {notice && <div className="space-y-2 px-6 pb-4 empty:hidden">{notice}</div>}
+      {notice && <div className="space-y-2 px-4 pb-4 empty:hidden sm:px-6">{notice}</div>}
       <div className="divide-y divide-border/60 border-t border-border/60">{children}</div>
     </Card>
   )
@@ -120,7 +120,7 @@ export function SettingsCard({ title, description, actions, notice, children, cl
 // SettingsCardBlock is a SettingsCard row that is not a single field: an
 // address to copy, a status line, a group of buttons.
 export function SettingsCardBlock({ children, className }) {
-  return <div className={cn("space-y-2 px-6 py-4 empty:hidden", className)}>{children}</div>
+  return <div className={cn("space-y-2 px-4 py-3 empty:hidden sm:px-6 sm:py-4", className)}>{children}</div>
 }
 
 // StatusNote is a short status line in a SettingsCard's notice area: an error
@@ -151,7 +151,7 @@ export function FormSettingRow({ control, name, label, badge, description, stack
       control={control}
       name={name}
       render={({ field }) => (
-        <FormItem className={cn("space-y-0 px-6 py-4", className)}>
+        <FormItem className={cn("space-y-0 px-4 py-3 sm:px-6 sm:py-4", className)}>
           <div className={cn("flex flex-col gap-2", !stacked && "sm:flex-row sm:items-center sm:justify-between sm:gap-6")}>
             <FormLabel className="flex min-w-0 items-center gap-1.5 text-sm font-medium sm:flex-1">
               {label}

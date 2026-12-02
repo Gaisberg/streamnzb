@@ -186,7 +186,7 @@ export const StatisticsPage = memo(function StatisticsPage({ view = 'overview' }
       <PageToolbar
         actions={
           <>
-            <span className="text-xs text-muted-foreground">
+            <span className="hidden text-xs text-muted-foreground sm:inline">
               {loading ? 'Refreshing…' : <>Showing <span className="font-medium text-foreground">{rangeLabel}</span></>}
             </span>
             <RangePicker

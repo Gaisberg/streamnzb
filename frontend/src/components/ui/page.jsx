@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils"
 export function PageToolbar({ children, actions, className }) {
   return (
     <div className={cn("flex min-h-9 flex-wrap items-center gap-x-4 gap-y-2", className)}>
-      <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-2">{children}</div>
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">{children}</div>
       {actions && <div className="ml-auto flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   )

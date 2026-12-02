@@ -17,7 +17,7 @@ export function PageViews({ page, view, counts = {}, className }) {
             href={`#${routeHash({ page, view: item.id })}`}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+              "flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-sm font-medium sm:px-3 outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-ring",
               active ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
             )}
           >

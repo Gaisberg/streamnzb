@@ -22,13 +22,14 @@ function useSectionTargets(activePage, activeHash, hasAccount) {
   }
 }
 
-function SectionLink({ section, href, active, className }) {
+function SectionLink({ section, href, active, className, compact = false }) {
   return (
     <a
       href={href}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "group flex flex-col items-center gap-1 rounded-lg text-[11px] font-medium outline-hidden transition-colors",
+        "group flex flex-col items-center rounded-lg font-medium outline-hidden transition-colors",
+        compact ? "gap-0.5 text-[10px]" : "gap-1 text-[11px]",
         "focus-visible:ring-2 focus-visible:ring-ring",
         active ? "text-sidebar-accent-foreground" : "text-sidebar-foreground hover:text-foreground",
         className
@@ -36,11 +37,12 @@ function SectionLink({ section, href, active, className }) {
     >
       <span
         className={cn(
-          "flex h-8 w-12 items-center justify-center rounded-full transition-colors",
+          "flex items-center justify-center rounded-full transition-colors",
+          compact ? "h-7 w-10" : "h-8 w-12",
           active ? "bg-sidebar-accent" : "group-hover:bg-sidebar-accent/60"
         )}
       >
-        <section.icon className="size-5" />
+        <section.icon className={compact ? "size-[18px]" : "size-5"} />
       </span>
       {section.title}
     </a>
@@ -91,7 +93,8 @@ export function AppRail({ activePage, activeHash, hasAccount, accountMenuProps }
             section={section}
             href={sectionHref(section)}
             active={section.id === activeSection}
-            className="flex-1 py-2"
+            className="flex-1 py-1.5"
+            compact
           />
         ))}
       </nav>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { Search, Zap } from "lucide-react"
+import { Search } from "lucide-react"
 import { AccountMenu } from "@/components/AccountMenu"
 import { pageInfo, visiblePages } from "@/lib/navigation"
 import { cn } from "@/lib/utils"
@@ -60,25 +60,10 @@ export function SiteHeader({ activePage, hasAccount, accountMenuProps, onOpenPal
 
   return (
     <header className="shrink-0 border-b border-border bg-background">
-      <div className="flex items-center gap-3 px-4 pt-3 pb-1 md:hidden">
-        <a href="#dashboard" aria-label="StreamNZB dashboard" className="flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground">
-          <Zap className="size-5" />
-        </a>
-        <h1 className="flex-1 font-headline text-base font-semibold tracking-tight">{section.title}</h1>
-        {onOpenPalette && (
-          <button
-            type="button"
-            onClick={onOpenPalette}
-            aria-label="Search pages and settings"
-            className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <Search className="size-4" />
-          </button>
-        )}
-        <AccountMenu {...accountMenuProps} side="bottom" align="end" className="size-8 [&_svg]:size-4" />
-      </div>
-      <div className="flex items-end gap-6 px-2 md:px-4 lg:px-5">
-        <h1 className="hidden py-3 font-headline text-base font-semibold tracking-tight md:block">{section.title}</h1>
+      {/* One row on phones as on desktop: the section's name is already in
+          the bottom bar, so a title row of its own only cost a screen line. */}
+      <div className="flex items-end gap-2 px-2 md:gap-6 md:px-4 lg:px-5">
+        <h1 className="sr-only py-3 font-headline text-base font-semibold tracking-tight md:not-sr-only">{section.title}</h1>
         <nav
           ref={tabsRef}
           aria-label={`${section.title} pages`}
@@ -117,6 +102,19 @@ export function SiteHeader({ activePage, hasAccount, accountMenuProps, onOpenPal
             <kbd className="rounded border bg-muted px-1.5 text-[10px]">{IS_MAC ? "⌘" : "Ctrl"} K</kbd>
           </button>
         )}
+        {onOpenPalette && (
+          <button
+            type="button"
+            onClick={onOpenPalette}
+            aria-label="Search pages and settings"
+            className="mb-1.5 flex size-8 shrink-0 items-center justify-center self-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground md:hidden"
+          >
+            <Search className="size-4" />
+          </button>
+        )}
+        <div className="mb-1.5 shrink-0 self-center md:hidden">
+          <AccountMenu {...accountMenuProps} side="bottom" align="end" className="size-8 [&_svg]:size-4" />
+        </div>
       </div>
     </header>
   )

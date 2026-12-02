@@ -190,7 +190,7 @@ export const IntegrationsSettingsSection = React.memo(function IntegrationsSetti
             {/* Hand-built rather than FormSettingRow: the control is an input
                 plus a button, and the label must point at the input. */}
             <FormField control={control} name="newznab_api_key" render={({ field }) => (
-              <FormItem className="space-y-0 px-6 py-4">
+              <FormItem className="space-y-0 px-4 py-3 sm:px-6 sm:py-4">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
                   <FormLabel className="min-w-0 text-sm font-medium sm:flex-1">API Key</FormLabel>
                   <div className={cn('flex items-center gap-2', controlWideClass)}>

@@ -99,7 +99,7 @@
 /* Height of the mobile section bar (AppRail), which is gone from md up. Page
    padding and fixed toasts read it so nothing ends up under the bar. */
 :root {
-  --mobile-nav-offset: calc(4.25rem + env(safe-area-inset-bottom));
+  --mobile-nav-offset: calc(3.5rem + env(safe-area-inset-bottom));
 }
 @media (min-width: 48rem) {
   :root {
