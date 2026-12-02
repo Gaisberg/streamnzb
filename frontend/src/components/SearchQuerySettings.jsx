@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 
+import { Select } from "@/components/ui/select"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -278,20 +279,19 @@ function ToggleRow({ label, items, value, onChange, onLabel = 'On', offLabel = '
         <LabelWithHelp label={label} items={items} />
       </div>
       <div className={className}>
-        <select
-          className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2"
+        <Select
+          
           value={value ? 'on' : 'off'}
           onChange={(event) => onChange(event.target.value === 'on')}
         >
           <option value="on">{onLabel}</option>
           <option value="off">{offLabel}</option>
-        </select>
+        </Select>
       </div>
     </div>
   )
 }
 
-const attemptSelectClass = "h-8 rounded-md border border-input bg-background px-2 text-xs ring-offset-background focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-1"
 
 // AttemptRow is one question in the plan. Everything it needs is on the row —
 // address, target, and for a title attempt the language it queries under and
@@ -317,8 +317,8 @@ function AttemptRow({ kind, index, attempt, onChange, onRemove, canRemove, dupli
       <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold text-muted-foreground">
         {index + 1}
       </span>
-      <select
-        className={attemptSelectClass}
+      <Select
+        size="sm"
         value={address}
         onChange={(event) => update({ address: event.target.value })}
         aria-label={`Attempt ${index + 1} address`}
@@ -326,10 +326,10 @@ function AttemptRow({ kind, index, attempt, onChange, onRemove, canRemove, dupli
         {ADDRESS_OPTIONS.map((option) => (
           <option key={option.value} value={option.value}>{option.label}</option>
         ))}
-      </select>
+      </Select>
       {isSeries ? (
-        <select
-          className={attemptSelectClass}
+        <Select
+          size="sm"
           value={target}
           onChange={(event) => update({ target: event.target.value })}
           aria-label={`Attempt ${index + 1} target`}
@@ -339,11 +339,11 @@ function AttemptRow({ kind, index, attempt, onChange, onRemove, canRemove, dupli
               {option.label}
             </option>
           ))}
-        </select>
+        </Select>
       ) : null}
       {isTitle ? (
-        <select
-          className={attemptSelectClass}
+        <Select
+          size="sm"
           value={normalizeSearchTitleLanguage(attempt.title ?? '')}
           onChange={(event) => update({ title: event.target.value })}
           aria-label={`Attempt ${index + 1} title language`}
@@ -351,7 +351,7 @@ function AttemptRow({ kind, index, attempt, onChange, onRemove, canRemove, dupli
           {TITLE_LANGUAGE_OPTIONS.map((option) => (
             <option key={option.value || 'original'} value={option.value}>{option.label}</option>
           ))}
-        </select>
+        </Select>
       ) : null}
       {isTitle ? (
         <Button
@@ -537,8 +537,8 @@ export function QueryDraftFields({ kind, draft, setDraft, editing = false, field
                 <LabelWithHelp label="When to stop" items={STOP_HINT_ITEMS} />
               </div>
               <div className={controlMediumClass}>
-                <select
-                  className={`flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2 ${fieldClass('stop')}`}
+                <Select
+                  className={fieldClass('stop')}
                   value={stop}
                   onChange={(event) => {
                     // Switching to a threshold rule starts from the default
@@ -550,7 +550,7 @@ export function QueryDraftFields({ kind, draft, setDraft, editing = false, field
                   {STOP_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>{option.label}</option>
                   ))}
-                </select>
+                </Select>
               </div>
             </div>
           </div>
@@ -589,15 +589,15 @@ export function QueryDraftFields({ kind, draft, setDraft, editing = false, field
                   <LabelWithHelp label="Ordering" items={ORDER_HINT_ITEMS} />
                 </div>
                 <div className={controlWideClass}>
-                  <select
-                    className={`flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2 ${fieldClass('order')}`}
+                  <Select
+                    className={fieldClass('order')}
                     value={order}
                     onChange={(event) => update({ order: event.target.value })}
                   >
                     {ORDER_OPTIONS.map((option) => (
                       <option key={option.value} value={option.value}>{option.label}</option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               </div>
             </div>

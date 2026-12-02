@@ -1,11 +1,11 @@
 import React, { useState } from "react"
+import { Select } from "@/components/ui/select"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Copy, Download, Import } from "lucide-react"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { uniqueProfileName } from "@/hooks/useProfileDrafts"
-import { selectClass } from "@/lib/utils"
 
 // One box style for every share-code textarea.
 const shareBoxClass = "w-full resize-y rounded-md border border-input bg-background p-2.5 font-mono text-[11px] leading-relaxed focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
@@ -189,15 +189,15 @@ export function useProfileSharing({ profiles, onSave, isSaving, codec, noun = "p
                     state: picking a template fills the URL, and editing that
                     URL to anything else drops the select back to its prompt,
                     so the two can never claim different sources. */}
-                <select
-                  className={`${selectClass} text-xs`}
+                <Select
+                  size="sm"
                   value={templates.find((t) => t.url === importUrl)?.url || ""}
                   onChange={(e) => { setImportUrl(e.target.value); setImportError("") }}
                   aria-label="Community templates"
                 >
                   <option value="">Pick a known-good {noun} to import…</option>
                   {templates.map((t) => <option key={t.url} value={t.url}>{t.label}</option>)}
-                </select>
+                </Select>
               </div>
             )}
             <div className="space-y-1.5">

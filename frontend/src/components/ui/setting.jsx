@@ -2,6 +2,8 @@ import React, { useState } from "react"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form"
 import { CircleHelp } from "lucide-react"
 import { cn } from "@/lib/utils"
 
@@ -91,6 +93,77 @@ export function SettingBlock({ label, badge, hint, description, children, classN
       )}
       {children}
     </div>
+  )
+}
+
+// SettingsCard is one titled card of settings rows, the layout every System
+// page uses: the header carries the title, a one-line description and the
+// card's actions (a save spinner, a button); the rows run edge to edge under
+// it, divided by hairlines. The card is the only box — no bordered list
+// nested inside it.
+export function SettingsCard({ title, description, actions, notice, children, className }) {
+  return (
+    <Card className={cn("overflow-hidden", className)}>
+      <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
+        <div className="min-w-0 max-w-prose space-y-1">
+          <CardTitle className="text-base">{title}</CardTitle>
+          {description && <CardDescription>{description}</CardDescription>}
+        </div>
+        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      </CardHeader>
+      {notice && <div className="space-y-2 px-6 pb-4 empty:hidden">{notice}</div>}
+      <div className="divide-y divide-border/60 border-t border-border/60">{children}</div>
+    </Card>
+  )
+}
+
+// SettingsCardBlock is a SettingsCard row that is not a single field: an
+// address to copy, a status line, a group of buttons.
+export function SettingsCardBlock({ children, className }) {
+  return <div className={cn("space-y-2 px-6 py-4 empty:hidden", className)}>{children}</div>
+}
+
+// StatusNote is a short status line in a SettingsCard's notice area: an error
+// (a listener that failed to bind) or a plain note.
+export function StatusNote({ tone, children }) {
+  return (
+    <p
+      role={tone === "error" ? "alert" : undefined}
+      className={cn(
+        "rounded-md border px-3 py-2 text-sm",
+        tone === "error"
+          ? "border-destructive/40 bg-destructive/10 text-destructive"
+          : "border-border/60 bg-muted/30 text-muted-foreground"
+      )}
+    >
+      {children}
+    </p>
+  )
+}
+
+// FormSettingRow is SettingRow for a react-hook-form field: label left,
+// control right, description under it, and the field's error (a server
+// refusal mapped onto the field) under that. children renders the control
+// from the field. stacked puts a wide control under its label.
+export function FormSettingRow({ control, name, label, badge, description, stacked = false, children, className }) {
+  return (
+    <FormField
+      control={control}
+      name={name}
+      render={({ field }) => (
+        <FormItem className={cn("space-y-0 px-6 py-4", className)}>
+          <div className={cn("flex flex-col gap-2", !stacked && "sm:flex-row sm:items-center sm:justify-between sm:gap-6")}>
+            <FormLabel className="flex min-w-0 items-center gap-1.5 text-sm font-medium sm:flex-1">
+              {label}
+              {badge}
+            </FormLabel>
+            <FormControl>{children(field)}</FormControl>
+          </div>
+          {description && <FormDescription className="mt-1.5 max-w-prose text-xs">{description}</FormDescription>}
+          <FormMessage className="mt-1.5 text-xs" />
+        </FormItem>
+      )}
+    />
   )
 }
 

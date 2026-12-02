@@ -3,6 +3,7 @@ import {
   Search, Pin, PinOff, Trash2, Loader2, ChevronLeft, ChevronRight,
   Film, Tv, RefreshCw, CheckCircle2, Clock, XCircle, Play, Eraser
 } from "lucide-react"
+import { Select } from "@/components/ui/select"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
@@ -315,28 +316,28 @@ export function LibraryPage({ onPlay } = {}) {
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-medium text-muted-foreground">Type:</span>
-                <select
+                <Select
                   value={contentType}
                   onChange={(e) => { setContentType(e.target.value); setPage(1); }}
-                  className="h-9 rounded-md border border-input bg-background px-3 py-1 text-xs font-medium shadow-xs transition-colors focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+                  className="w-auto"
                 >
                   <option value="all">All Types</option>
                   <option value="movie">Movies</option>
                   <option value="series">TV Shows</option>
-                </select>
+                </Select>
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-xs font-medium text-muted-foreground">Status:</span>
-                <select
+                <Select
                   value={statusFilter}
                   onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
-                  className="h-9 rounded-md border border-input bg-background px-3 py-1 text-xs font-medium shadow-xs transition-colors focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+                  className="w-auto"
                 >
                   <option value="all">All Statuses</option>
                   <option value="good">Good</option>
                   <option value="pending">Pending</option>
                   <option value="bad">Bad</option>
-                </select>
+                </Select>
               </div>
               <div className="flex items-center gap-2">
                 <Switch

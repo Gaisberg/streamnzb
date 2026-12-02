@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { Select } from "@/components/ui/select"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -459,8 +460,8 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
                 <Label className="text-sm font-medium">Articles per request</Label>
               </div>
               <div className={controlNarrowClass}>
-                <select
-                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2"
+                <Select
+                  
                   value={draft.pipeline_depth ?? ''}
                   onChange={(event) => update('pipeline_depth', event.target.value === '' ? undefined : Number(event.target.value))}
                 >
@@ -469,7 +470,7 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
                   {[2, 3, 4, 5, 6, 7, 8].map((depth) => (
                     <option key={depth} value={depth}>{depth}</option>
                   ))}
-                </select>
+                </Select>
               </div>
             </div>
             <p className="mt-3 text-[10px] text-muted-foreground">

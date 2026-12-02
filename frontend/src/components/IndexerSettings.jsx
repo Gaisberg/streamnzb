@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { Select } from "@/components/ui/select"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -364,15 +365,15 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                   <p className="mt-1 text-xs text-muted-foreground">Which searches this indexer participates in. Anime detection uses Kitsu and TMDB metadata.</p>
                 </div>
                 <div className={controlWideClass}>
-                  <select
-                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2"
+                  <Select
+                    
                     value={draft.content_scope || 'all'}
                     onChange={(event) => update('content_scope', event.target.value === 'all' ? '' : event.target.value)}
                   >
                     <option value="all">All content</option>
                     <option value="anime">Anime only</option>
                     <option value="non_anime">Everything except anime</option>
-                  </select>
+                  </Select>
                 </div>
               </div>
             </div>

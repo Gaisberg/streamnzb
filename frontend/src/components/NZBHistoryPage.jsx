@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef, memo } from 'react'
+import { Select } from "@/components/ui/select"
 import { Card, CardContent } from '@/components/ui/card'
 import { PageToolbar } from '@/components/ui/page'
 import { Badge } from '@/components/ui/badge'
@@ -1332,7 +1333,7 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
                 <div className="p-4">
                   <div className="flex items-center justify-between gap-4">
                     <div className="text-sm font-medium">Timeframe</div>
-                    <select
+                    <Select
                       aria-label="Timeframe"
                       value={timeframe}
                       onChange={(event) => setTimeframe(event.target.value)}
@@ -1342,14 +1343,14 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
                       <option value="7d">7 days</option>
                       <option value="30d">30 days</option>
                       <option value="all">All</option>
-                    </select>
+                    </Select>
                   </div>
                 </div>
                 <div className="relative p-4">
                   <div className="absolute left-4 right-4 top-0 border-t border-border/60" />
                   <div className="flex items-center justify-between gap-4">
                     <div className="text-sm font-medium">Stream</div>
-                    <select
+                    <Select
                       aria-label="Stream"
                       value={streamFilter}
                       onChange={(event) => setStreamFilter(event.target.value)}
@@ -1359,14 +1360,14 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
                       {streamOptions.map((streamName) => (
                         <option key={streamName} value={streamName}>{streamName}</option>
                       ))}
-                    </select>
+                    </Select>
                   </div>
                 </div>
                 <div className="relative p-4">
                   <div className="absolute left-4 right-4 top-0 border-t border-border/60" />
                   <div className="flex items-center justify-between gap-4">
                     <div className="text-sm font-medium">Status</div>
-                    <select
+                    <Select
                       aria-label="Status"
                       value={resultFilter}
                       onChange={(event) => setResultFilter(event.target.value)}
@@ -1377,7 +1378,7 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
                       <option value="failed">Failed</option>
                       <option value="short_play">Short play</option>
                       <option value="preload">Pending</option>
-                    </select>
+                    </Select>
                   </div>
                 </div>
               </div>

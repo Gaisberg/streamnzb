@@ -1,5 +1,6 @@
 import { useState } from "react"
 import { ChevronRight, Search } from "lucide-react"
+import { Select } from "@/components/ui/select"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { StatusDot } from "@/components/ui/status-dot"
@@ -123,16 +124,16 @@ export function EntityList({
           </div>
         )}
         {showTools && (
-          <select
+          <Select
             aria-label={`${label} display order`}
-            className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+            className="w-auto"
             value={order}
             onChange={(event) => changeOrder(event.target.value)}
           >
             <option value="configured">{configuredOrderLabel}</option>
             <option value="asc">Name A–Z</option>
             <option value="desc">Name Z–A</option>
-          </select>
+          </Select>
         )}
         <div className="ml-auto flex flex-wrap gap-2">{actions}</div>
       </div>

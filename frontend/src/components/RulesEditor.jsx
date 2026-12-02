@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react"
+import { Select } from "@/components/ui/select"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -10,7 +11,7 @@ import {
   DEFAULT_LIMIT_COUNT, RULE_ACTIONS, RULE_ATTRIBUTES, RULE_GROUP_BY_PRESETS, RULE_PRESETS, RULE_SCOPES,
   formatScore, inlineRuleRefs, renameRuleRefs, ruleAction, ruleGroupBy, ruleKey, rulesFromText, rulesToText,
 } from "@/lib/profiles"
-import { cn, selectClass } from "@/lib/utils"
+import { cn } from "@/lib/utils"
 
 // tierOf reports which optional attribute tier a condition depends on. It
 // mirrors the AST walk the server does, minus string literals, so the editor
@@ -331,16 +332,18 @@ function RuleCard({ rule, rules, stat, sampleCount, onChange, onRemove, onDuplic
         />
         <ConfidenceChip tier={CHIP_TIER[tier] || tier} />
         <div className="flex-1" />
-        <select
-          className={cn(selectClass, "h-8 w-auto py-1 text-xs")}
+        <Select
+          size="sm"
+          className="w-auto"
           value={rule.scope || "all"}
           onChange={(e) => patch({ scope: e.target.value === "all" ? undefined : e.target.value })}
           aria-label="Applies to"
         >
           {RULE_SCOPES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
-        </select>
-        <select
-          className={cn(selectClass, "h-8 w-auto py-1 text-xs")}
+        </Select>
+        <Select
+          size="sm"
+          className="w-auto"
           value={action}
           onChange={(e) => {
             const next = e.target.value
@@ -355,7 +358,7 @@ function RuleCard({ rule, rules, stat, sampleCount, onChange, onRemove, onDuplic
           aria-label="Action"
         >
           {RULE_ACTIONS.map((a) => <option key={a.key} value={a.key}>{a.label}</option>)}
-        </select>
+        </Select>
         {action === "score" && (
           <ScoreInput
             value={rule.points ?? 0}
@@ -391,8 +394,9 @@ function RuleCard({ rule, rules, stat, sampleCount, onChange, onRemove, onDuplic
               aria-label="How many to keep"
             />
             per
-            <select
-              className={cn(selectClass, "h-8 w-auto py-1 text-xs")}
+            <Select
+              size="sm"
+          className="w-auto"
               value={customGroup ? CUSTOM_GROUP_BY : groupBy}
               onChange={(e) => {
                 const next = e.target.value
@@ -410,7 +414,7 @@ function RuleCard({ rule, rules, stat, sampleCount, onChange, onRemove, onDuplic
             >
               {RULE_GROUP_BY_PRESETS.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
               <option value={CUSTOM_GROUP_BY}>Custom expression…</option>
-            </select>
+            </Select>
           </span>
         )}
         <button

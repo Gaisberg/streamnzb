@@ -1,4 +1,5 @@
 import React, { useState } from "react"
+import { Select } from "@/components/ui/select"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -7,7 +8,7 @@ import { SettingBlock, SettingGroup, SettingRow } from "@/components/ui/setting"
 import { SampleRelease } from "@/components/SampleRelease"
 import { ChevronDown, FlaskConical, Loader2, SkipForward } from "lucide-react"
 import { ATTRIBUTE_LABELS, RULE_SCOPES, formatScore } from "@/lib/profiles"
-import { cn, selectClass } from "@/lib/utils"
+import { cn } from "@/lib/utils"
 
 // clauseLabel turns a scoring clause into something readable:
 // "attribute:remux" -> "Remux", "rule:IMAX" -> "Rule IMAX".
@@ -238,14 +239,14 @@ export function ProfilePreview({
             htmlFor="preview-kind"
             description="Picks which scoped rules and per-kind NZB limits apply."
           >
-            <select
+            <Select
               id="preview-kind"
-              className={cn(selectClass, "w-44")}
+              className="w-44"
               value={kind}
               onChange={(e) => onKindChange(e.target.value)}
             >
               {RULE_SCOPES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
-            </select>
+            </Select>
           </SettingRow>
 
           <SettingRow
