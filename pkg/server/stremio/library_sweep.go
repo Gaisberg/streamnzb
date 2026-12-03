@@ -5,8 +5,14 @@ import (
 	"time"
 
 	"streamnzb/pkg/core/logger"
-	"streamnzb/pkg/core/persistence"
+	"streamnzb/pkg/session"
 )
+
+// libraryVerifier is the one thing the sweep needs from the session manager:
+// whether a cached NZB's articles still exist. Tests substitute a fake.
+type libraryVerifier interface {
+	VerifyLibraryNZB(ctx context.Context, nzb []byte, meta *session.AvailReportMeta) (bool, error)
+}
 
 const (
 	librarySweepStartupDelay = 10 * time.Minute
@@ -29,6 +35,10 @@ func (s *Server) startLibraryFreshnessSweeper() {
 		logger.Debug("Library freshness sweep disabled")
 		return
 	}
+	var verifier libraryVerifier // stays nil, not a typed-nil, without a session manager
+	if s.sessionManager != nil {
+		verifier = s.sessionManager
+	}
 	go func() {
 		timer := time.NewTimer(librarySweepStartupDelay)
 		defer timer.Stop()
@@ -41,14 +51,24 @@ func (s *Server) startLibraryFreshnessSweeper() {
 				return
 			case <-timer.C:
 			}
-			s.sweepStaleLibraryItems(ttl)
+			s.sweepStaleLibraryItems(ttl, verifier)
 			timer.Reset(librarySweepInterval)
 		}
 	}()
 }
 
-func (s *Server) sweepStaleLibraryItems(ttl time.Duration) {
-	if s.attemptRecorder == nil || s.sessionManager == nil {
+// stopped reports whether Shutdown has begun.
+func (s *Server) stopped() bool {
+	select {
+	case <-s.stopCh:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) sweepStaleLibraryItems(ttl time.Duration, verifier libraryVerifier) {
+	if s.attemptRecorder == nil || verifier == nil {
 		return
 	}
 	libStore := s.attemptRecorder.LibraryStore()
@@ -69,13 +89,18 @@ func (s *Server) sweepStaleLibraryItems(ttl time.Duration) {
 
 	verified, expired := 0, 0
 	for _, item := range items {
+		// Each item can cost a provider round trip, so stop between them rather
+		// than draining the batch while the database is being closed.
+		if s.stopped() {
+			break // not return: rows already marked bad still need libraryRowsWentBad below
+		}
 		if len(item.NZBData) == 0 {
 			// Nothing to STAT against; bump the timestamp so it isn't rechecked forever.
-			libStore.MarkVerified(item.ID, time.Now())
+			s.applySweepVerdict(libStore.MarkVerifiedIfSnapshot(item, time.Now()))
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), librarySweepVerifyTimout)
-		exists, verr := s.sessionManager.VerifyLibraryNZB(ctx, item.NZBData, libraryItemReportMeta(item))
+		exists, verr := verifier.VerifyLibraryNZB(ctx, item.NZBData, libraryItemReportMeta(item))
 		cancel()
 		if verr != nil {
 			// Transient (timeout / no providers) — leave it for the next sweep.
@@ -83,13 +108,16 @@ func (s *Server) sweepStaleLibraryItems(ttl time.Duration) {
 			continue
 		}
 		if exists {
-			libStore.MarkVerified(item.ID, time.Now())
-			verified++
+			if s.applySweepVerdict(libStore.MarkVerifiedIfSnapshot(item, time.Now())) {
+				verified++
+			}
 			continue
 		}
 		// Keep the row but mark it bad: visible/filterable in the Library UI and
 		// excluded from playback candidates.
-		libStore.MarkStatus(item.ID, persistence.LibraryStatusBad, "articles no longer available (freshness sweep)")
+		if !s.applySweepVerdict(libStore.MarkBadIfSnapshot(item, "articles no longer available (freshness sweep)")) {
+			continue
+		}
 		expired++
 		logger.Info("Library freshness sweep marked release bad (articles expired)", "id", item.ID, "title", item.ReleaseTitle)
 	}
@@ -99,4 +127,19 @@ func (s *Server) sweepStaleLibraryItems(ttl time.Duration) {
 	if expired > 0 {
 		s.libraryRowsWentBad("articles no longer available")
 	}
+}
+
+// applySweepVerdict reports whether a conditional writeback landed. A stale
+// result (row replaced or no longer eligible) is dropped quietly; the row is
+// re-examined on a later sweep if it is still stale. An error after shutdown
+// began is expected (the database is being closed) and stays at Debug.
+func (s *Server) applySweepVerdict(applied bool, err error) bool {
+	if err != nil {
+		if s.stopped() {
+			logger.Debug("Library freshness sweep writeback failed during shutdown", "err", err)
+		} else {
+			logger.Warn("Library freshness sweep writeback failed", "err", err)
+		}
+	}
+	return applied
 }
