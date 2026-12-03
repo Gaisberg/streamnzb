@@ -1,8 +1,10 @@
 package persistence
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -121,7 +123,7 @@ func TestLibraryEnforceQuotaSizeEvictsOldestNonPinned(t *testing.T) {
 	}
 }
 
-func TestLibraryStaleItemsAndMarkVerified(t *testing.T) {
+func TestLibraryStaleItemsAndVerifiedWriteback(t *testing.T) {
 	ls := newTestLibraryStore(t)
 
 	if err := ls.StoreItem(&LibraryItem{ContentType: "movie", ContentID: "tt1", ReleaseTitle: "one", NZBData: []byte("x")}); err != nil {
@@ -138,8 +140,10 @@ func TestLibraryStaleItemsAndMarkVerified(t *testing.T) {
 	if err != nil || len(items) != 1 {
 		t.Fatalf("expected 1 stale item, err=%v n=%d", err, len(items))
 	}
-	// MarkVerified with a future time removes it from a now-based stale query.
-	ls.MarkVerified(items[0].ID, future)
+	// A verified writeback with a future time removes it from a now-based stale query.
+	if ok, err := ls.MarkVerifiedIfSnapshot(items[0], future); !ok || err != nil {
+		t.Fatalf("verified writeback: applied=%v err=%v", ok, err)
+	}
 	if again, _ := ls.StaleItems(time.Now(), 10); len(again) != 0 {
 		t.Fatalf("verified item must not be stale, got %d", len(again))
 	}
@@ -726,5 +730,457 @@ func TestLibraryRekeyItemMovesExportAliases(t *testing.T) {
 	m.db.QueryRow(`SELECT COUNT(*) FROM export_nodes WHERE item_id = ?`, "movie:tt0:y").Scan(&aliases)
 	if aliases != 1 {
 		t.Fatalf("the alias did not follow the row: %d aliases on the new id", aliases)
+	}
+}
+
+// ageItem sets a row's raw last_verified_at, so a test can make it stale, or
+// give it a legacy or odd stamp, without a production writer for that.
+func ageItem(t *testing.T, ls *LibraryStore, id string, unix int64) {
+	t.Helper()
+	if _, err := ls.wdb.Exec(`UPDATE library_nzbs SET last_verified_at = ? WHERE id = ?`, unix, id); err != nil {
+		t.Fatalf("age %s: %v", id, err)
+	}
+}
+
+// rowToken reads the stored row_token ("" when the row is missing).
+func rowToken(t *testing.T, ls *LibraryStore, id string) string {
+	t.Helper()
+	var tok string
+	if err := ls.db.QueryRow(`SELECT row_token FROM library_nzbs WHERE id = ?`, id).Scan(&tok); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("row_token %s: %v", id, err)
+	}
+	return tok
+}
+
+const (
+	snapID         = "movie:tt9:snap"
+	snapDetailsURL = "https://idx.example/details/snap"
+)
+
+func storeSnap(t *testing.T, ls *LibraryStore, nzb, status string) {
+	t.Helper()
+	if err := ls.StoreItem(&LibraryItem{ContentType: "movie", ContentID: "tt9", ReleaseTitle: "snap", DetailsURL: snapDetailsURL, NZBData: []byte(nzb), Status: status}); err != nil {
+		t.Fatalf("store %s: %v", nzb, err)
+	}
+}
+
+// staleSnapshot ages the row past a 1h TTL and returns the snapshot StaleItems
+// hands the sweeper.
+func staleSnapshot(t *testing.T, ls *LibraryStore, stamp int64) *LibraryItem {
+	t.Helper()
+	ageItem(t, ls, snapID, stamp)
+	items, err := ls.StaleItems(time.Now().Add(-time.Hour), 10)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("snapshot: err=%v n=%d", err, len(items))
+	}
+	return items[0]
+}
+
+// snapshotFixture stores one item, ages it, and returns its snapshot.
+func snapshotFixture(t *testing.T, ls *LibraryStore, nzb string) *LibraryItem {
+	t.Helper()
+	storeSnap(t, ls, nzb, LibraryStatusGood)
+	return staleSnapshot(t, ls, time.Now().Add(-48*time.Hour).Unix())
+}
+
+// bothWritebacks runs each verdict kind against the snapshot, in turn.
+func bothWritebacks(ls *LibraryStore, snap *LibraryItem) []func() (bool, error) {
+	return []func() (bool, error){
+		func() (bool, error) { return ls.MarkBadIfSnapshot(snap, "stale") },
+		func() (bool, error) { return ls.MarkVerifiedIfSnapshot(snap, time.Now()) },
+	}
+}
+
+func TestLibrarySnapshotWritebackAppliesWhenUnchanged(t *testing.T) {
+	ls := newTestLibraryStore(t)
+	snap := snapshotFixture(t, ls, "old")
+
+	if ok, err := ls.MarkVerifiedIfSnapshot(snap, time.Now()); !ok || err != nil {
+		t.Fatalf("verified refresh: applied=%v err=%v", ok, err)
+	}
+	if got, _ := ls.GetItem(snap.ID); time.Since(got.LastVerifiedAt) > time.Minute {
+		t.Fatalf("stamp not refreshed: %v", got.LastVerifiedAt)
+	}
+
+	snap = staleSnapshot(t, ls, time.Now().Add(-48*time.Hour).Unix())
+	if ok, err := ls.MarkBadIfSnapshot(snap, "gone"); !ok || err != nil {
+		t.Fatalf("bad: applied=%v err=%v", ok, err)
+	}
+	if got, _ := ls.GetItem(snap.ID); got.Status != LibraryStatusBad || got.StatusReason != "gone" {
+		t.Fatalf("got %q/%q", got.Status, got.StatusReason)
+	}
+}
+
+func TestLibrarySnapshotWritebackRejectsReplacementAndEligibilityChange(t *testing.T) {
+	change := map[string]func(ls *LibraryStore, snap *LibraryItem){
+		"replaced":               func(ls *LibraryStore, _ *LibraryItem) { storeSnap(t, ls, "new", LibraryStatusGood) },
+		"re-saved with same nzb": func(ls *LibraryStore, _ *LibraryItem) { storeSnap(t, ls, "old", "") },
+		"deleted and recreated": func(ls *LibraryStore, snap *LibraryItem) {
+			_ = ls.DeleteItem(snap.ID)
+			storeSnap(t, ls, "new", "")
+		},
+		"pinned":     func(ls *LibraryStore, snap *LibraryItem) { _ = ls.SetPinned(snap.ID, true) },
+		"marked bad": func(ls *LibraryStore, snap *LibraryItem) { ls.MarkStatus(snap.ID, LibraryStatusBad, "other") },
+		"deleted":    func(ls *LibraryStore, snap *LibraryItem) { _ = ls.DeleteItem(snap.ID) },
+	}
+	for name, fn := range change {
+		t.Run(name, func(t *testing.T) {
+			ls := newTestLibraryStore(t)
+			snap := snapshotFixture(t, ls, "old")
+			fn(ls, snap)
+			before, _ := ls.GetItem(snap.ID)
+
+			for _, apply := range bothWritebacks(ls, snap) {
+				if ok, err := apply(); ok || err != nil {
+					t.Fatalf("stale writeback: applied=%v err=%v", ok, err)
+				}
+			}
+			after, _ := ls.GetItem(snap.ID)
+			if (before == nil) != (after == nil) || before != nil && (before.Status != after.Status || before.StatusReason != after.StatusReason || !before.LastVerifiedAt.Equal(after.LastVerifiedAt) || string(before.NZBData) != string(after.NZBData)) {
+				t.Fatalf("row changed by a stale writeback: %+v -> %+v", before, after)
+			}
+		})
+	}
+}
+
+// The identity is the token, not the timestamp: a replacement stamped with the
+// very same second as the snapshot, or an earlier one (clock stepped back), is
+// still a different row.
+func TestLibrarySnapshotWritebackIgnoresTimestampCollisions(t *testing.T) {
+	stamp := time.Now().Add(-48 * time.Hour).Unix()
+	for name, replacementStamp := range map[string]int64{"same second": stamp, "earlier clock": stamp - 3600, "legacy zero": 0} {
+		t.Run(name, func(t *testing.T) {
+			ls := newTestLibraryStore(t)
+			storeSnap(t, ls, "old", LibraryStatusGood)
+			snap := staleSnapshot(t, ls, stamp)
+
+			storeSnap(t, ls, "new", LibraryStatusGood)
+			ageItem(t, ls, snap.ID, replacementStamp)
+			for _, apply := range bothWritebacks(ls, snap) {
+				if ok, err := apply(); ok || err != nil {
+					t.Fatalf("replacement stamped %d: applied=%v err=%v", replacementStamp, ok, err)
+				}
+			}
+			if got, _ := ls.GetItem(snap.ID); got.Status == LibraryStatusBad || (replacementStamp > 0 && got.LastVerifiedAt.Unix() != replacementStamp) || (replacementStamp <= 0 && !got.LastVerifiedAt.IsZero()) {
+				t.Fatalf("replacement modified: %+v", got)
+			}
+		})
+	}
+}
+
+// Every StoreItem write draws a new token; a verdict does not, so the sweep's own
+// writeback leaves the row's identity alone.
+func TestLibraryRowTokenLifecycle(t *testing.T) {
+	ls := newTestLibraryStore(t)
+	storeSnap(t, ls, "old", LibraryStatusGood)
+	first := rowToken(t, ls, snapID)
+	if first == "" {
+		t.Fatal("a stored row has no token")
+	}
+	storeSnap(t, ls, "old", LibraryStatusGood)
+	second := rowToken(t, ls, snapID)
+	if second == "" || second == first {
+		t.Fatalf("re-save kept the token: %q -> %q", first, second)
+	}
+
+	snap := staleSnapshot(t, ls, 1)
+	if ok, err := ls.MarkVerifiedIfSnapshot(snap, time.Now()); !ok || err != nil {
+		t.Fatalf("verdict: applied=%v err=%v", ok, err)
+	}
+	ls.TouchItem(snapID)
+	if got := rowToken(t, ls, snapID); got != second {
+		t.Fatalf("verdict or touch changed the token: %q -> %q", second, got)
+	}
+}
+
+// Rows written before row_token existed carry ” until their next save. They
+// must still be sweepable, and the first save must separate them from a snapshot.
+func TestLibrarySnapshotWritebackLegacyRowWithoutToken(t *testing.T) {
+	legacy := func(t *testing.T) (*LibraryStore, *LibraryItem) {
+		ls := newTestLibraryStore(t)
+		storeSnap(t, ls, "old", LibraryStatusGood)
+		if _, err := ls.wdb.Exec(`UPDATE library_nzbs SET row_token = '' WHERE id = ?`, snapID); err != nil {
+			t.Fatal(err)
+		}
+		snap := staleSnapshot(t, ls, 0)
+		if snap.snapshotToken != "" {
+			t.Fatalf("legacy snapshot token = %q", snap.snapshotToken)
+		}
+		return ls, snap
+	}
+	t.Run("unchanged row is written back", func(t *testing.T) {
+		for _, verdict := range []string{"success", "negative"} {
+			ls, snap := legacy(t)
+			var ok bool
+			var err error
+			if verdict == "success" {
+				ok, err = ls.MarkVerifiedIfSnapshot(snap, time.Now())
+			} else {
+				ok, err = ls.MarkBadIfSnapshot(snap, "gone")
+			}
+			if !ok || err != nil {
+				t.Fatalf("%s: applied=%v err=%v", verdict, ok, err)
+			}
+		}
+	})
+	for name, change := range map[string]func(ls *LibraryStore){
+		"saved again":           func(ls *LibraryStore) { storeSnap(t, ls, "old", "") },
+		"deleted and recreated": func(ls *LibraryStore) { _ = ls.DeleteItem(snapID); storeSnap(t, ls, "new", "") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ls, snap := legacy(t)
+			change(ls)
+			for _, apply := range bothWritebacks(ls, snap) {
+				if ok, err := apply(); ok || err != nil {
+					t.Fatalf("legacy snapshot after the row was %s: applied=%v err=%v", name, ok, err)
+				}
+			}
+		})
+	}
+}
+
+// A database written before row_token existed gains the column on open, on
+// whichever backend the suite targets: existing rows get an empty token and stay
+// sweepable, the column is NOT NULL with an empty default, and opening again changes nothing.
+func TestLibraryRowTokenColumnMigratesExistingDatabase(t *testing.T) {
+	db := suiteDB(t)
+	d, err := dialectFor(db.settings.Backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw *sql.DB
+	if db.settings.Backend == BackendPostgres {
+		raw, err = sql.Open("pgx", db.settings.DSN)
+	} else {
+		raw, err = sql.Open("sqlite", sqliteDSN(filepath.Join(db.dataDir, dbFilename)))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The original library_nzbs: none of the later columns, row_token included.
+	if _, err := raw.Exec(d.ExpandDDL(libraryNZBsSchema)); err != nil {
+		t.Fatalf("seed pre-token schema: %v", err)
+	}
+	for _, title := range []string{"one", "two"} {
+		if _, err := raw.Exec(d.Rebind(`INSERT INTO library_nzbs (id, content_type, content_id, release_title, details_url, indexer_name, nzb_data, created_at, last_accessed_at)
+			VALUES (?, 'movie', 'tt9', ?, '', '', ?, 1, 1)`), "movie:tt9:"+title, title, []byte{}); err != nil {
+			t.Fatalf("seed pre-token row: %v", err)
+		}
+	}
+	raw.Close()
+
+	for pass := 1; pass <= 2; pass++ { // the second open re-runs the migration
+		mgr := db.open(t)
+		ls := mgr.LibraryStore()
+		var n int
+		if err := ls.db.QueryRow(`SELECT COUNT(*) FROM library_nzbs WHERE row_token = '' AND last_verified_at = 0`).Scan(&n); err != nil || n != 2 {
+			t.Fatalf("pass %d: legacy rows with an empty token: n=%d err=%v", pass, n, err)
+		}
+		if pass == 1 {
+			// NOT NULL DEFAULT '': a writer that does not know the column gets ''.
+			if _, err := ls.wdb.Exec(`INSERT INTO library_nzbs (id, content_type, content_id, release_title, nzb_data, created_at, last_accessed_at) VALUES ('movie:tt9:three', 'movie', 'tt9', 'three', ?, 1, 1)`, []byte{}); err != nil {
+				t.Fatalf("insert without row_token: %v", err)
+			}
+			if got := rowToken(t, ls, "movie:tt9:three"); got != "" {
+				t.Fatalf("default row_token = %q, want ''", got)
+			}
+			if _, err := ls.wdb.Exec(`UPDATE library_nzbs SET row_token = NULL WHERE id = 'movie:tt9:three'`); err == nil {
+				t.Fatal("row_token accepts NULL")
+			}
+			if _, err := ls.wdb.Exec(`DELETE FROM library_nzbs WHERE id = 'movie:tt9:three'`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		items, err := ls.StaleItems(time.Now().Add(-time.Hour), 10)
+		if err != nil || len(items) != 2 || items[0].snapshotToken != "" || items[1].snapshotToken != "" {
+			t.Fatalf("pass %d: legacy rows: err=%v items=%+v", pass, err, items)
+		}
+		if pass == 2 {
+			// Writing them back works, and a save gives the row a real token.
+			if ok, err := ls.MarkVerifiedIfSnapshot(items[0], time.Now()); !ok || err != nil {
+				t.Fatalf("legacy row not written back: applied=%v err=%v", ok, err)
+			}
+			if err := ls.StoreItem(&LibraryItem{ContentType: "movie", ContentID: "tt9", ReleaseTitle: "two", NZBData: []byte("x")}); err != nil {
+				t.Fatal(err)
+			}
+			if got := rowToken(t, ls, "movie:tt9:two"); len(got) != 32 {
+				t.Fatalf("token after the first save = %q, want 32 hex digits", got)
+			}
+		}
+		if err := mgr.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A manager that was closed (shutdown) drops a late writeback quietly; a
+// database that fails while the manager is live still surfaces its error.
+func TestLibrarySnapshotWritebackAfterCloseIsQuiet(t *testing.T) {
+	m := openTestManager(t)
+	ls := m.LibraryStore()
+	snap := snapshotFixture(t, ls, "old")
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := ls.MarkBadIfSnapshot(snap, "x"); ok || err != nil {
+		t.Fatalf("closed manager: applied=%v err=%v, want a quiet drop", ok, err)
+	}
+}
+
+func TestLibrarySnapshotWritebackSurfacesLiveDatabaseErrors(t *testing.T) {
+	m := openTestManager(t)
+	ls := m.LibraryStore()
+	snap := snapshotFixture(t, ls, "old")
+	if err := m.wdb.pool().Close(); err != nil { // the manager still thinks it is live
+		t.Fatal(err)
+	}
+	if ok, err := ls.MarkBadIfSnapshot(snap, "x"); ok || err == nil {
+		t.Fatalf("failing live database: applied=%v err=%v, want an error", ok, err)
+	}
+}
+
+// rawVerified reads the stored last_verified_at exactly, unlike LastVerifiedAt,
+// which maps every value <= 0 to the zero time.
+func rawVerified(t *testing.T, ls *LibraryStore, id string) int64 {
+	t.Helper()
+	var v int64
+	if err := ls.db.QueryRow(`SELECT last_verified_at FROM library_nzbs WHERE id = ?`, id).Scan(&v); err != nil {
+		t.Fatalf("last_verified_at %s: %v", id, err)
+	}
+	return v
+}
+
+// laterVerdicts are the two sweep writebacks with a success time that differs
+// from anything playback writes, so a stale success that lands is visible.
+func laterVerdicts(ls *LibraryStore, snap *LibraryItem) map[string]func() (bool, error) {
+	late := time.Now().Add(2 * time.Hour)
+	return map[string]func() (bool, error){
+		"negative": func() (bool, error) { return ls.MarkBadIfSnapshot(snap, "stale sweep verdict") },
+		"success":  func() (bool, error) { return ls.MarkVerifiedIfSnapshot(snap, late) },
+	}
+}
+
+// Playback's good-mark refreshes last_verified_at without touching row_token, so
+// the token alone cannot tell the sweep that someone verified the row since it
+// looked. These drive the persistence methods playback's commit path calls
+// (commitGoodAttemptIfQualified: MarkStatusByTitle / MarkStatusByDetailsURL);
+// the stremio package's sweep test drives that commit itself.
+func TestLibrarySnapshotWritebackRejectedAfterIntermediateVerification(t *testing.T) {
+	marks := map[string]func(ls *LibraryStore){
+		"MarkStatusByTitle":      func(ls *LibraryStore) { ls.MarkStatusByTitle("snap", LibraryStatusGood, "playback") },
+		"MarkStatusByDetailsURL": func(ls *LibraryStore) { ls.MarkStatusByDetailsURL(snapDetailsURL, LibraryStatusGood, "playback") },
+		"MarkStatus":             func(ls *LibraryStore) { ls.MarkStatus(snapID, LibraryStatusGood, "playback") },
+	}
+	for markName, mark := range marks {
+		for _, start := range []string{LibraryStatusGood, LibraryStatusPending} {
+			for _, verdict := range []string{"negative", "success"} {
+				t.Run(markName+"/"+start+"/"+verdict, func(t *testing.T) {
+					ls := newTestLibraryStore(t)
+					storeSnap(t, ls, "old", start)
+					snap := staleSnapshot(t, ls, time.Now().Add(-48*time.Hour).Unix())
+					token := rowToken(t, ls, snapID)
+
+					mark(ls)
+					if got := rowToken(t, ls, snapID); got != token {
+						t.Fatalf("playback's mark changed the token: %q -> %q", token, got)
+					}
+					marked, _ := ls.GetItem(snapID)
+					if marked.Status != LibraryStatusGood || !marked.LastVerifiedAt.After(snap.LastVerifiedAt.Add(time.Hour)) {
+						t.Fatalf("precondition: mark must leave a good, freshly verified row: %+v", marked)
+					}
+					stamp := rawVerified(t, ls, snapID)
+
+					if ok, err := laterVerdicts(ls, snap)[verdict](); ok || err != nil {
+						t.Fatalf("sweep verdict older than the verification: applied=%v err=%v, want a quiet rejection", ok, err)
+					}
+					after, _ := ls.GetItem(snapID)
+					if after.Status != LibraryStatusGood || after.StatusReason != "playback" || rawVerified(t, ls, snapID) != stamp || rowToken(t, ls, snapID) != token {
+						t.Fatalf("rejected verdict changed the row: %+v", after)
+					}
+				})
+			}
+		}
+	}
+}
+
+// The comparison is on the raw stored integer. Negative and zero stamps both
+// read as the zero time in LastVerifiedAt, so a normalizing comparison would
+// treat them as equal and let a verdict through after the stamp changed. The
+// raw UPDATEs stand in for a refresh that produces those exact values.
+func TestLibrarySnapshotFreshnessGuardComparesRawStamps(t *testing.T) {
+	now := time.Now().Unix()
+	for _, c := range []struct {
+		name           string
+		snapshot, then int64
+	}{
+		{"negative to zero", -1, 0},
+		{"zero to negative", 0, -1},
+		{"negative to other negative", -1, -2},
+		{"negative to now", -1, now},
+		{"zero to now", 0, now},
+		{"positive to the next second", now - 48*3600, now - 48*3600 + 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ls := newTestLibraryStore(t)
+			storeSnap(t, ls, "old", LibraryStatusGood)
+			snap := staleSnapshot(t, ls, c.snapshot)
+			if snap.snapshotVerified != c.snapshot {
+				t.Fatalf("snapshot captured %d, want the raw %d", snap.snapshotVerified, c.snapshot)
+			}
+			ageItem(t, ls, snapID, c.then)
+			for name, apply := range laterVerdicts(ls, snap) {
+				if ok, err := apply(); ok || err != nil {
+					t.Fatalf("%s with stamp %d -> %d: applied=%v err=%v", name, c.snapshot, c.then, ok, err)
+				}
+			}
+			if got, _ := ls.GetItem(snapID); got.Status != LibraryStatusGood || rawVerified(t, ls, snapID) != c.then {
+				t.Fatalf("row changed: %+v stamp=%d", got, rawVerified(t, ls, snapID))
+			}
+		})
+	}
+
+	// Playback's own good-mark on rows holding those legacy stamps.
+	for _, stamp := range []int64{-1, 0} {
+		for name, apply := range map[string]func(ls *LibraryStore, snap *LibraryItem) (bool, error){
+			"negative": func(ls *LibraryStore, snap *LibraryItem) (bool, error) { return ls.MarkBadIfSnapshot(snap, "stale") },
+			"success": func(ls *LibraryStore, snap *LibraryItem) (bool, error) {
+				return ls.MarkVerifiedIfSnapshot(snap, time.Now().Add(2*time.Hour))
+			},
+		} {
+			ls := newTestLibraryStore(t)
+			storeSnap(t, ls, "old", LibraryStatusGood)
+			snap := staleSnapshot(t, ls, stamp)
+			ls.MarkStatusByTitle("snap", LibraryStatusGood, "playback")
+			if ok, err := apply(ls, snap); ok || err != nil {
+				t.Fatalf("%s after playback verified a row stored at %d: applied=%v err=%v", name, stamp, ok, err)
+			}
+		}
+	}
+}
+
+// The sweep's empty / undecodable NZB branch only bumps the freshness stamp, and
+// must not overwrite a verification that landed after it selected the row.
+func TestLibrarySnapshotEmptyPayloadBumpRejectedAfterIntermediateVerification(t *testing.T) {
+	for name, blob := range map[string][]byte{"empty": {}, "invalid gzip": []byte("not gzip")} {
+		t.Run(name, func(t *testing.T) {
+			ls := newTestLibraryStore(t)
+			storeSnap(t, ls, "old", LibraryStatusGood)
+			if _, err := ls.wdb.Exec(`UPDATE library_nzbs SET nzb_data = ? WHERE id = ?`, blob, snapID); err != nil {
+				t.Fatal(err)
+			}
+			snap := staleSnapshot(t, ls, time.Now().Add(-48*time.Hour).Unix())
+			if len(snap.NZBData) != 0 {
+				t.Fatalf("want an empty-NZB snapshot, got %d bytes", len(snap.NZBData))
+			}
+			ls.MarkStatusByTitle("snap", LibraryStatusGood, "playback")
+			stamp := rawVerified(t, ls, snapID)
+
+			if ok, err := ls.MarkVerifiedIfSnapshot(snap, time.Now().Add(2*time.Hour)); ok || err != nil {
+				t.Fatalf("bump after another verification: applied=%v err=%v", ok, err)
+			}
+			if got := rawVerified(t, ls, snapID); got != stamp {
+				t.Fatalf("stamp overwritten: %d -> %d", stamp, got)
+			}
+		})
 	}
 }

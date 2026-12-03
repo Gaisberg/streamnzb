@@ -85,6 +85,7 @@ var importTables = []importTable{
 			txt("indexer_name"), num("size_bytes"), blob("nzb_data"),
 			num("created_at"), num("last_accessed_at"), num("last_verified_at"),
 			num("pinned"), importColumn{"status", "'good'"}, txt("status_reason"),
+			txt("row_token"),
 		),
 	},
 	{
