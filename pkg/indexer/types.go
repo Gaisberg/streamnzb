@@ -55,7 +55,7 @@ type SearchRequest struct {
 	// AirDate is the requested episode's air date (YYYY-MM-DD, "" when
 	// unknown). Validation also accepts releases named only by that date, the
 	// way daily shows are released. Only an air-date scope sends it to an
-	// indexer, as the season and episode (see config.AirDateSearchTarget).
+	// indexer, as the season and episode (see config.ParseAirDateTerms).
 	AirDate string
 	// OVASeries marks a request for an entry Kitsu types as an OVA, whose
 	// episodes are OVAs: validation then lets an OVA-numbered release be the

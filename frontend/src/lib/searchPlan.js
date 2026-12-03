@@ -13,8 +13,35 @@ export const TARGET_SEASON = 'season'
 export const TARGET_SERIES = 'series'
 export const TARGET_ABSOLUTE = 'absolute'
 // The episode's air date, the way indexers file daily shows (season=2026,
-// ep=01/02); it runs only when TMDB has dated the episode.
+// ep=01/02); it runs only when TMDB has dated the episode, and only for series
+// of the attempt's TMDB genres.
 export const TARGET_AIR_DATE = 'air_date'
+
+// TMDB's TV genres by id, which an air-date attempt is limited to. Ids, not
+// names: TMDB translates the names, the ids are what the series carries.
+export const TV_GENRE_OPTIONS = [
+  { value: 10759, label: 'Action & Adventure' },
+  { value: 16, label: 'Animation' },
+  { value: 35, label: 'Comedy' },
+  { value: 80, label: 'Crime' },
+  { value: 99, label: 'Documentary' },
+  { value: 18, label: 'Drama' },
+  { value: 10751, label: 'Family' },
+  { value: 10762, label: 'Kids' },
+  { value: 9648, label: 'Mystery' },
+  { value: 10763, label: 'News' },
+  { value: 10764, label: 'Reality' },
+  { value: 10765, label: 'Sci-Fi & Fantasy' },
+  { value: 10766, label: 'Soap' },
+  { value: 10767, label: 'Talk' },
+  { value: 10768, label: 'War & Politics' },
+  { value: 37, label: 'Western' },
+]
+
+// The genres an air-date attempt that names none runs for, mirroring
+// config.DefaultAirDateGenres: talk, news and reality — wrestling among it —
+// are the shows released under their air date.
+export const DEFAULT_AIR_DATE_GENRES = [10767, 10763, 10764]
 
 export const STOP_FIRST_HIT = 'first_hit'
 export const STOP_ENOUGH_HITS = 'enough_hits'
@@ -108,6 +135,10 @@ export function normalizeAttempt(attempt, kind) {
   const next = { address }
   if (isSeriesKind(kind)) {
     next.target = normalizeTarget(attempt?.target)
+    // Absent is the default genres, an empty list every series.
+    if (next.target === TARGET_AIR_DATE && Array.isArray(attempt?.genres)) {
+      next.genres = normalizeGenres(attempt.genres)
+    }
   }
   if (address === ADDRESS_TITLE) {
     next.title = String(attempt?.title ?? '')
@@ -127,9 +158,34 @@ export function settleAttempts(attempts, kind) {
 
 // attemptSignature is the question an attempt asks. Two rows sharing one are
 // one wasted indexer round trip, never a fallback — the same identity
-// config.NormalizeSearchAttempts dedupes on.
+// config.NormalizeSearchAttempts dedupes on. The genres say which series ask
+// it, not what is asked, so they are not part of it.
 export function attemptSignature(attempt, kind) {
-  return JSON.stringify(normalizeAttempt(attempt, kind))
+  const question = normalizeAttempt(attempt, kind)
+  delete question.genres
+  return JSON.stringify(question)
+}
+
+// normalizeGenres keeps the positive whole ids, each once, in order.
+export function normalizeGenres(genres) {
+  const out = []
+  for (const value of Array.isArray(genres) ? genres : []) {
+    const id = Number(value)
+    if (Number.isInteger(id) && id > 0 && !out.includes(id)) out.push(id)
+  }
+  return out
+}
+
+// airDateGenres is the genres an air-date attempt runs for; empty is every
+// series.
+export function airDateGenres(attempt) {
+  return Array.isArray(attempt?.genres) ? normalizeGenres(attempt.genres) : DEFAULT_AIR_DATE_GENRES
+}
+
+const GENRE_LABELS = new Map(TV_GENRE_OPTIONS.map((option) => [option.value, option.label]))
+
+export function genreLabel(id) {
+  return GENRE_LABELS.get(id) ?? `Genre ${id}`
 }
 
 export function normalizeAttempts(attempts, kind) {

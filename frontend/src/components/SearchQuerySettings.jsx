@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { EntityDialog } from "@/components/EntityDialog"
@@ -25,10 +25,13 @@ import {
   TARGET_AIR_DATE,
   TARGET_EPISODE,
   TARGET_OPTIONS,
+  TV_GENRE_OPTIONS,
+  airDateGenres,
   attemptKey,
   attemptLabel,
   attemptsInRunOrder,
   duplicateAttemptSources,
+  genreLabel,
   isSeriesKind,
   nextAttempt,
   normalizeAddress,
@@ -488,6 +491,50 @@ function ToggleRow({ label, items, value, onChange, onLabel = 'On', offLabel = '
   )
 }
 
+// AirDateGenresPicker limits an air-date attempt to series of some TMDB
+// genres: daily shows are talk, news and reality, and asking a numbered drama
+// or an anime by date only spends a request. No genre ticked runs it for every
+// series.
+function AirDateGenresPicker({ index, attempt, onChange }) {
+  const selected = airDateGenres(attempt)
+  const summary = selected.length === 0
+    ? 'any genre'
+    : selected.length <= 3 ? selected.map(genreLabel).join(', ') : `${selected.length} genres`
+  const toggle = (id) => onChange(selected.includes(id) ? selected.filter((value) => value !== id) : [...selected, id])
+
+  return (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" variant="outline" className="h-8 px-2 text-xs font-normal" aria-label={`Attempt ${index + 1} genres`}>
+              {summary}
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent>Runs only for dated episodes of series with one of these TMDB genres</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="start" className="max-h-80 w-60 overflow-y-auto">
+        <DropdownMenuLabel>TMDB genres</DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        {TV_GENRE_OPTIONS.map((option) => (
+          <DropdownMenuCheckboxItem
+            key={option.value}
+            checked={selected.includes(option.value)}
+            onCheckedChange={() => toggle(option.value)}
+            onSelect={(event) => event.preventDefault()}
+          >
+            {option.label}
+          </DropdownMenuCheckboxItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => onChange(undefined)}>Reset to Talk, News, Reality</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => onChange([])}>Any genre</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 const attemptSelectClass = "h-8 rounded-md border border-input bg-background px-2 text-xs ring-offset-background focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-1"
 
 // AttemptRow is one question in the plan. Everything it needs is on the row —
@@ -564,7 +611,7 @@ function AttemptRow({ kind, index, attempt, onChange, onRemove, canRemove, dupli
         <Badge variant="outline" className="rounded-full px-2 py-0 text-[11px] font-normal text-muted-foreground">anime only</Badge>
       ) : null}
       {isSeries && target === TARGET_AIR_DATE ? (
-        <Badge variant="outline" className="rounded-full px-2 py-0 text-[11px] font-normal text-muted-foreground">dated episodes only</Badge>
+        <AirDateGenresPicker index={index} attempt={attempt} onChange={(genres) => update({ genres })} />
       ) : null}
       {duplicateOf >= 0 ? (
         <Tooltip>

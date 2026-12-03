@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"streamnzb/pkg/core/config"
 	"streamnzb/pkg/core/logger"
 	"streamnzb/pkg/release"
 	"streamnzb/pkg/search/diag"
@@ -45,10 +46,15 @@ func BuildQueryCacheKey(indexerName string, req SearchRequest) string {
 		"abs=" + strings.TrimSpace(req.AbsoluteEpisode),
 		"limit=" + fmt.Sprintf("%d", req.Limit),
 		"scope=" + strings.TrimSpace(req.SeriesSearchScope),
-		"air=" + strings.TrimSpace(req.AirDate),
 		"no_filter=" + fmt.Sprintf("%t", req.DisableResultFiltering),
 		"year_val=" + fmt.Sprintf("%t", req.EnableYearValidation),
 		"pass=" + req.Passthrough.CacheKey(),
+	}
+	// The air date goes out only on an air-date request; anywhere else it is
+	// acceptance, and keying on it would split identical requests whenever
+	// the date was settled for one and not the other.
+	if config.NormalizeSeriesSearchScope(req.SeriesSearchScope) == config.SeriesSearchScopeAirDate {
+		parts = append(parts, "air="+strings.TrimSpace(req.AirDate))
 	}
 	// Every override that changes the outgoing indexer request must be part of
 	// the key, or requests with different effective parameters share a cache

@@ -32,7 +32,11 @@ type searchFacts struct {
 	HasEpisode bool
 	Absolute   int
 	AirDate    string
-	Class      string
+	// Genres are the series' TMDB genre ids, which decide whether an air-date
+	// attempt runs; GenresKnown is whether TMDB described the series at all.
+	Genres      []int
+	GenresKnown bool
+	Class       string
 }
 
 // PlanContext hands the facts to the plan compiler, with the one fact the
@@ -45,11 +49,35 @@ func (f searchFacts) PlanContext(seasonCompleted func() bool) config.SearchPlanC
 		IsAnime:     f.IsAnime,
 		HasAbsolute: f.Absolute > 0,
 		HasAirDate:  f.AirDate != "",
+		Genres:      f.Genres,
+		GenresKnown: f.GenresKnown,
 	}
 	if seasonCompleted != nil {
 		ctx.SeasonCompleted = seasonCompleted()
 	}
 	return ctx
+}
+
+// logAirDateGenreSkips says which air-date attempts the series' genres kept
+// from running, since a dated episode not asked by its date otherwise leaves
+// no trace.
+func logAirDateGenreSkips(streamLabel string, plan *config.SearchQueryConfig, ctx config.SearchPlanContext) {
+	if plan == nil || !ctx.IsSeries || !ctx.HasAirDate || !logger.DebugEnabled() {
+		return
+	}
+	for _, attempt := range config.NormalizeSearchAttempts(plan.Attempts, true) {
+		if attempt.Target != config.SearchTargetAirDate || attempt.RunsForGenres(ctx.Genres, ctx.GenresKnown) {
+			continue
+		}
+		logger.Debug("Air-date attempt skipped for the series' genres",
+			"stream", streamLabel,
+			"request", plan.Name,
+			"attempt", attempt.Label(),
+			"series_genres", ctx.Genres,
+			"genres_known", ctx.GenresKnown,
+			"allowed_genres", attempt.AirDateGenres(),
+		)
+	}
 }
 
 // searchFacts resolves them. The absolute episode number is the only one that
@@ -78,6 +106,12 @@ func (s *Server) searchFacts(contentType, streamLabel string, params *query.Sear
 	// The absolute number is the playback target's own, so search accepts by
 	// the number playback will match files against (see confirmAbsoluteEpisode).
 	var absolute int
+	if params.Metadata != nil && params.Metadata.TVDetails != nil {
+		facts.GenresKnown = true
+		for _, genre := range params.Metadata.TVDetails.Genres {
+			facts.Genres = append(facts.Genres, genre.ID)
+		}
+	}
 	if params.ContentIDs != nil {
 		facts.AirDate = params.ContentIDs.AirDate
 		absolute = params.ContentIDs.AbsoluteEpisode
@@ -100,26 +134,29 @@ func (s *Server) searchFacts(contentType, streamLabel string, params *query.Sear
 // title language ("One Piece 63" for S02E02) — the naming anime indexers and
 // fansub groups use.
 func absoluteEpisodeQueries(params *query.SearchParams, language string, absolute int) []string {
-	if params == nil || absolute <= 0 {
+	if absolute <= 0 {
 		return nil
 	}
-	var queries []string
-	for _, title := range query.BuildSeriesQueriesFromMetadata(params.Metadata, language, false, "", "", config.SeriesSearchScopeNone) {
-		if strings.TrimSpace(title) == "" {
-			continue
-		}
-		queries = query.AppendUniqueSearchQuery(queries, fmt.Sprintf("%s %02d", title, absolute))
-	}
-	return queries
+	return suffixedTitleQueries(params, language, false, fmt.Sprintf("%02d", absolute))
 }
 
 // airDateQueries builds the air-date text queries for one title language
 // ("WWE SmackDown 2026 01 02" for 2026-01-02) — the date daily-show releases
-// are named by, spaced as normalized query text is. includeYear puts the
-// series' year after the title, as the attempt's "+ year" option asks.
+// are named by. includeYear puts the series' year after the title, as the
+// attempt's "+ year" option asks.
 func airDateQueries(params *query.SearchParams, language string, includeYear bool, airDate string) []string {
-	token := airDateToken(airDate)
-	if params == nil || token == "" {
+	terms, ok := config.ParseAirDateTerms(airDate)
+	if !ok {
+		return nil
+	}
+	return suffixedTitleQueries(params, language, includeYear, terms.Text)
+}
+
+// suffixedTitleQueries is each of the series' titles in one language, with
+// the series' year when includeYear, followed by suffix: what an attempt that
+// names the episode by something other than SxxEyy sends.
+func suffixedTitleQueries(params *query.SearchParams, language string, includeYear bool, suffix string) []string {
+	if params == nil || suffix == "" {
 		return nil
 	}
 	var queries []string
@@ -127,19 +164,9 @@ func airDateQueries(params *query.SearchParams, language string, includeYear boo
 		if strings.TrimSpace(title) == "" {
 			continue
 		}
-		queries = query.AppendUniqueSearchQuery(queries, title+" "+token)
+		queries = query.AppendUniqueSearchQuery(queries, title+" "+suffix)
 	}
 	return queries
-}
-
-// airDateToken is the "2026 01 02" form of an air date, and "" for anything
-// that is not a YYYY-MM-DD date.
-func airDateToken(airDate string) string {
-	d, err := time.Parse(airDateLayout, strings.TrimSpace(airDate))
-	if err != nil {
-		return ""
-	}
-	return d.Format("2006 01 02")
 }
 
 func logMetadataLookup(streamLabel, contentType, id string) {
@@ -386,7 +413,9 @@ func (s *Server) runConfiguredSearchRequests(ctx context.Context, contentType, i
 	// one came back short.
 	runOne := func(plan *config.SearchQueryConfig) ([]*release.Release, int, error) {
 		executed := 0
-		attempts := plan.SearchPlanAttempts(planFacts.PlanContext(seasonCompleted))
+		planCtx := planFacts.PlanContext(seasonCompleted)
+		logAirDateGenreSkips(streamLabel, plan, planCtx)
+		attempts := plan.SearchPlanAttempts(planCtx)
 		if len(attempts) == 0 {
 			logger.Debug("Search request has no runnable attempts",
 				"stream", streamLabel,
@@ -1542,26 +1571,22 @@ func (s *Server) buildSearchParamsForAttempt(base *query.SearchParams, plan *con
 			case config.SearchTargetSeason:
 				req.Query = query.AppendSeasonQuery("", req.Season)
 			case config.SearchTargetAirDate:
-				req.Query = airDateToken(facts.AirDate)
+				terms, _ := config.ParseAirDateTerms(facts.AirDate)
+				req.Query = terms.Text
 			}
 		}
 		return params, nil
 	}
 
+	var queries []string
 	switch target {
 	case config.SearchTargetAbsolute:
-		params.PreparedQueries = absoluteEpisodeQueries(params, language, facts.Absolute)
+		queries = absoluteEpisodeQueries(params, language, facts.Absolute)
 	case config.SearchTargetAirDate:
-		params.PreparedQueries = airDateQueries(params, language, yearInQuery, facts.AirDate)
+		queries = airDateQueries(params, language, yearInQuery, facts.AirDate)
+	default:
+		queries = s.titleQueriesFor(params, contentType, language, yearInQuery, req.SeriesSearchScope)
 	}
-	if target == config.SearchTargetAbsolute || target == config.SearchTargetAirDate {
-		if len(params.PreparedQueries) > 0 {
-			req.Query = params.PreparedQueries[0]
-		}
-		return params, nil
-	}
-
-	queries := s.titleQueriesFor(params, contentType, language, yearInQuery, req.SeriesSearchScope)
 	if len(queries) > 0 {
 		params.PreparedQueries = append([]string(nil), queries...)
 		req.Query = queries[0]
@@ -1641,8 +1666,8 @@ func logAttemptConfig(streamLabel, contentType, id string, plan *config.SearchQu
 		if config.NormalizeSearchTarget(attempt.Target) == config.SearchTargetAirDate {
 			attrs = append(attrs, "air_date", params.Req.AirDate)
 			if config.NormalizeSearchAddress(attempt.Address) == config.SearchAddressID {
-				season, episode := config.AirDateSearchTarget(params.Req.AirDate)
-				attrs = append(attrs, "search_season", season, "search_episode", episode)
+				terms, _ := config.ParseAirDateTerms(params.Req.AirDate)
+				attrs = append(attrs, "search_season", terms.Season, "search_episode", terms.Episode)
 			}
 		}
 	}

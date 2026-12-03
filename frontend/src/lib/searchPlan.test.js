@@ -12,6 +12,8 @@ import {
   TARGET_AIR_DATE,
   TARGET_EPISODE,
   TARGET_SEASON,
+  DEFAULT_AIR_DATE_GENRES,
+  airDateGenres,
   attemptLabel,
   attemptsInRunOrder,
   duplicateAttemptSources,
@@ -51,6 +53,15 @@ describe('normalizeAttempt', () => {
       .toBe('Title · Air date')
   })
 
+  it('keeps the genres of an air-date attempt only, and none named apart from an empty list', () => {
+    expect(normalizeAttempt({ address: 'id', target: 'air_date', genres: [10767, '10763', 0, 10767, -1] }, 'series'))
+      .toEqual({ address: ADDRESS_ID, target: TARGET_AIR_DATE, genres: [10767, 10763] })
+    expect(normalizeAttempt({ address: 'id', target: 'episode', genres: [10767] }, 'series'))
+      .toEqual({ address: ADDRESS_ID, target: TARGET_EPISODE })
+    expect(airDateGenres(normalizeAttempt({ address: 'id', target: 'air_date' }, 'series'))).toEqual(DEFAULT_AIR_DATE_GENRES)
+    expect(airDateGenres(normalizeAttempt({ address: 'id', target: 'air_date', genres: [] }, 'series'))).toEqual([])
+  })
+
   it('falls back to a title attempt for anything unrecognized', () => {
     expect(normalizeAttempt({ address: 'carrier-pigeon' }, 'movie').address).toBe(ADDRESS_TITLE)
     expect(normalizeAttempt({ address: 'id', target: 'nonsense' }, 'series').target).toBe(TARGET_EPISODE)
@@ -58,6 +69,15 @@ describe('normalizeAttempt', () => {
 })
 
 describe('normalizeAttempts', () => {
+  it('treats two air-date rows that differ only in genres as one question', () => {
+    const rows = [
+      { address: 'id', target: 'air_date' },
+      { address: 'id', target: 'air_date', genres: [18] },
+    ]
+    expect(normalizeAttempts(rows, 'series')).toHaveLength(1)
+    expect(duplicateAttemptSources(rows, 'series').get(1)).toBe(0)
+  })
+
   it('drops twins, which would be a wasted round trip rather than a fallback', () => {
     const attempts = normalizeAttempts([
       { address: 'id', target: 'episode' },

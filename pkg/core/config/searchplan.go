@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
@@ -67,6 +68,64 @@ type SearchAttempt struct {
 	// id attempt names an id, and carries no year. Whether a release's year
 	// has to match is Acceptance.Year, a separate question.
 	Year *bool `json:"year,omitempty"`
+	// Genres are the TMDB TV genre ids an air-date attempt runs for, on
+	// air-date attempts only: a series with none of them is not asked by date.
+	// Nil is DefaultAirDateGenres; an empty list runs it for every series.
+	Genres *[]int `json:"genres,omitempty"`
+}
+
+// TMDB's TV genre ids the stock air-date attempt runs for. Date-named releases
+// are what talk, news and reality shows — wrestling among them — are filed
+// under; a scripted drama or an anime is numbered, and asking it by date only
+// spends a request.
+const (
+	TMDBGenreNews    = 10763
+	TMDBGenreReality = 10764
+	TMDBGenreTalk    = 10767
+)
+
+// DefaultAirDateGenres is the genres an air-date attempt that names none runs
+// for.
+func DefaultAirDateGenres() []int {
+	return []int{TMDBGenreTalk, TMDBGenreNews, TMDBGenreReality}
+}
+
+// AirDateGenres is the genres the attempt runs for: its own, or the default
+// when it names none. Empty means every series.
+func (a SearchAttempt) AirDateGenres() []int {
+	if a.Genres == nil {
+		return DefaultAirDateGenres()
+	}
+	return *a.Genres
+}
+
+// RunsForGenres reports whether an air-date attempt runs for a series with
+// these TMDB genres. known is false when TMDB told us nothing about the
+// series; only an attempt open to every series runs then.
+func (a SearchAttempt) RunsForGenres(genres []int, known bool) bool {
+	allowed := a.AirDateGenres()
+	if len(allowed) == 0 {
+		return true
+	}
+	if !known {
+		return false
+	}
+	return slices.ContainsFunc(genres, func(genre int) bool { return slices.Contains(allowed, genre) })
+}
+
+// normalizeGenres keeps the positive ids, each once, in the order given. The
+// list itself is kept even when empty: empty and absent mean different things.
+func normalizeGenres(genres *[]int) *[]int {
+	if genres == nil {
+		return nil
+	}
+	out := make([]int, 0, len(*genres))
+	for _, genre := range *genres {
+		if genre > 0 && !slices.Contains(out, genre) {
+			out = append(out, genre)
+		}
+	}
+	return &out
 }
 
 // SearchAcceptance is what counts as a match, and applies to every attempt in
@@ -174,6 +233,9 @@ func (a SearchAttempt) Normalized(isSeries bool) SearchAttempt {
 	if isSeries {
 		out.Target = NormalizeSearchTarget(a.Target)
 	}
+	if out.Target == SearchTargetAirDate {
+		out.Genres = normalizeGenres(a.Genres)
+	}
 	if out.Address == SearchAddressTitle {
 		language := a.TitleLanguage()
 		out.Title = &language
@@ -223,12 +285,17 @@ func NormalizeSearchAttempts(attempts []SearchAttempt, isSeries bool) []SearchAt
 // content is anime, whether the episode has a settled air date, and whether
 // the season has finished airing.
 type SearchPlanContext struct {
-	IsSeries        bool
-	HasSeason       bool
-	HasEpisode      bool
-	IsAnime         bool
-	HasAbsolute     bool
-	HasAirDate      bool
+	IsSeries    bool
+	HasSeason   bool
+	HasEpisode  bool
+	IsAnime     bool
+	HasAbsolute bool
+	HasAirDate  bool
+	// Genres are the series' TMDB genre ids, and GenresKnown whether TMDB
+	// answered for the series at all; an air-date attempt runs only for the
+	// genres it names.
+	Genres          []int
+	GenresKnown     bool
 	SeasonCompleted bool
 }
 
@@ -236,7 +303,8 @@ type SearchPlanContext struct {
 //
 // It drops what this request cannot use rather than dispatching a query that
 // cannot match: an absolute attempt for non-anime, an air-date attempt for an
-// episode with no settled air date, an episode attempt with no episode. It also collapses attempts that would ask the same question — with
+// episode with no settled air date or of a series outside the attempt's
+// genres, an episode attempt with no episode. It also collapses attempts that would ask the same question — with
 // no episode number an episode attempt *is* a season attempt — because a
 // duplicate round trip is not a fallback.
 func (sq *SearchQueryConfig) SearchPlanAttempts(ctx SearchPlanContext) []SearchAttempt {
@@ -262,8 +330,9 @@ func (sq *SearchQueryConfig) SearchPlanAttempts(ctx SearchPlanContext) []SearchA
 			continue
 		}
 		if attempt.Target == SearchTargetAirDate {
-			// Asking by a date nobody settled would ask for another night.
-			if !ctx.HasAirDate {
+			// Asking by a date nobody settled would ask for another night,
+			// and asking a numbered show by date only spends a request.
+			if !ctx.HasAirDate || !attempt.RunsForGenres(ctx.Genres, ctx.GenresKnown) {
 				continue
 			}
 			usable = append(usable, attempt)
