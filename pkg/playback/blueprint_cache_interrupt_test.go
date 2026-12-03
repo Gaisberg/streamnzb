@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -179,11 +180,13 @@ func totalReads(files ...*scriptedFile) (n int32) {
 }
 
 // interruptedThenRetried runs an interrupted request, then a fresh live one on the
-// same session, and requires the second to read the archive again.
+// same session, and requires the second to read the archive again. It returns the
+// first request's error.
 func interruptedThenRetried(t *testing.T, sess *session.Session, files []unpack.UnpackableFile, hints unpack.StreamSelectionHints,
-	first context.Context, probed ...*scriptedFile) {
+	first context.Context, probed ...*scriptedFile) error {
 	t.Helper()
-	if err := prepare(first, sess, files, hints); err == nil {
+	firstErr := prepare(first, sess, files, hints)
+	if firstErr == nil {
 		t.Fatal("interrupted request should fail")
 	}
 	if bp := sess.Blueprint(); bp != nil {
@@ -194,6 +197,7 @@ func interruptedThenRetried(t *testing.T, sess *session.Session, files []unpack.
 	if totalReads(probed...) == before {
 		t.Fatal("fresh request replayed instead of reading the archive again")
 	}
+	return firstErr
 }
 
 func TestInterruptedPreparationIsNotCachedOnSession(t *testing.T) {
@@ -207,12 +211,20 @@ func TestInterruptedPreparationIsNotCachedOnSession(t *testing.T) {
 		}
 	})
 
-	t.Run("disabled fallback after outer cancel", func(t *testing.T) {
+	// A child deadline, not an outer cancel: a caller that has left returns before the
+	// fallback is reached, so only a live parent gets to the refusal.
+	t.Run("disabled fallback after child deadline, parent live", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		vol := &scriptedFile{name: "release.part01.rar", fail: outerCancel(cancel)}
+		vol := &scriptedFile{name: "release.part01.rar", fail: childDeadline}
 		big := &scriptedFile{name: "abc12345", size: bigSize}
-		interruptedThenRetried(t, &session.Session{ID: "s"}, []unpack.UnpackableFile{vol, big}, noHints, ctx, vol)
+		err := interruptedThenRetried(t, &session.Session{ID: "s"}, []unpack.UnpackableFile{vol, big}, noHints, ctx, vol)
+		if !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "largest direct fallback disabled") {
+			t.Fatalf("outward error should be the fallback refusal, got %v", err)
+		}
+		if ctx.Err() != nil {
+			t.Fatal("parent context must have stayed live")
+		}
 	})
 
 	t.Run("suspicious fallback after child deadline, parent live", func(t *testing.T) {
@@ -264,6 +276,22 @@ func TestInterruptedPreparationIsNotCachedOnSession(t *testing.T) {
 			interruptedThenRetried(t, &session.Session{ID: "s"}, []unpack.UnpackableFile{a, b}, bigHints, context.Background(), a, b)
 		})
 	}
+
+	// Independent of which volume's error the aggregate keeps: one volume reads fine
+	// but holds another episode, so the scan ends in a mismatch and only the other
+	// volume's own deadline, noted by its worker, keeps that verdict from being cached.
+	t.Run("a readable volume's mismatch beside a volume cut short", func(t *testing.T) {
+		target := unpack.EpisodeTarget{Season: 1, Episode: 1}
+		episode := func(name, media string) *scriptedFile {
+			return &scriptedFile{name: name, data: singleVolumeRAR(media, bytes.Repeat([]byte{7}, 4096), 0)}
+		}
+		a, b := episode("a.rar", "Show.S02E02.mkv"), &scriptedFile{name: "b.part01.rar", fail: childDeadline}
+		uncachedVerdictFor(t, []unpack.UnpackableFile{a, b}, bigHints, target, unpack.ErrEpisodeTargetNotFound, a, b)
+
+		// Control: the same shape with the second volume readable is cached as before.
+		a, c := episode("a.rar", "Show.S02E02.mkv"), episode("b.part01.rar", "Show.S02E03.mkv")
+		cachedAndReplayedFor(t, []unpack.UnpackableFile{a, c}, bigHints, target, unpack.ErrEpisodeTargetNotFound, a, c)
+	})
 }
 
 // A request that was cut short must leave an earlier good plan alone.

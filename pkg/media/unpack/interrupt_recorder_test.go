@@ -92,8 +92,9 @@ func TestStageEvidenceMovesUpAndIsNeverCleared(t *testing.T) {
 	})
 
 	t.Run("no recorder: nothing to note, nothing to resolve", func(t *testing.T) {
-		ctx, stage := beginStage(context.Background())
-		noteInterrupt(ctx, context.DeadlineExceeded)
+		// beginStage installs a recorder of its own, so noteInterrupt gets a bare context.
+		_, stage := beginStage(context.Background())
+		noteInterrupt(context.Background(), context.DeadlineExceeded)
 		stage.end(false)
 		if bp := failedBlueprint(context.Background(), errors.New("x"), EpisodeTarget{}); bp == nil {
 			t.Fatal("a call outside any attempt must keep its failure")

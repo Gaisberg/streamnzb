@@ -182,7 +182,7 @@ func TestInterruptedPartialGenericHeaderIsNotCached(t *testing.T) {
 
 	t.Run("control: a complete header that is not a 7z caches", func(t *testing.T) {
 		other := &scriptedFile{name: "extra.001", data: bytes.Repeat([]byte{3}, 4096), fail: plainFail}
-		cachedAndReplayed(t, []unpack.UnpackableFile{genericFile{other}}, bigHints, nil, other)
+		cachedAndReplayed(t, []unpack.UnpackableFile{genericFile{other}}, bigHints, unpack.ErrArchiveFastProbe, other)
 	})
 }
 

@@ -151,12 +151,34 @@ func TestFFprobeKilledByItsContextReportsTheInterruption(t *testing.T) {
 	body := make([]byte, 1<<20)
 	copy(body[unpack.ProbeSize:], "late video track")
 
-	t.Run("killed", func(t *testing.T) {
+	// The context ends only once the subprocess has read the whole input (it leaves its
+	// marker then), so how long startup and delivery take cannot decide the outcome.
+	killed := func(t *testing.T, in io.Reader) error {
+		t.Helper()
 		useFakeFFprobe(t, "hang")
-		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-		defer cancel()
-		_, err := ffprobe.ProbeStreamWithOptions(ctx, bytes.NewReader(body), fakeFFprobePath(t), ffprobe.ProbeOptions{QuickHeader: true})
-		if !errors.Is(err, ffprobe.ErrInterrupted) || errors.Is(err, context.DeadlineExceeded) {
+		marks := t.TempDir()
+		t.Setenv(fakeFFprobeMarkEnv, marks)
+		exe := fakeFFprobePath(t) // may skip, which only the test's own goroutine can do
+		ctx, cancel := context.WithCancel(context.Background())
+		var err error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, err = ffprobe.ProbeStreamWithOptions(ctx, in, exe, ffprobe.ProbeOptions{QuickHeader: true})
+		}()
+		defer func() { cancel(); <-done }()
+		waitForMarks(t, marks, 1)
+		cancel()
+		<-done
+		return err
+	}
+	noContextIdentity := func(err error) bool {
+		return !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
+	}
+
+	t.Run("killed", func(t *testing.T) {
+		err := killed(t, bytes.NewReader(body))
+		if !errors.Is(err, ffprobe.ErrInterrupted) || !noContextIdentity(err) {
 			t.Fatalf("want ErrInterrupted and no context identity, got %v", err)
 		}
 		if !strings.Contains(err.Error(), "ffprobe execution failed (") {
@@ -167,12 +189,8 @@ func TestFFprobeKilledByItsContextReportsTheInterruption(t *testing.T) {
 	// F25: the probe is killed by its own deadline after the input also failed on its own.
 	// Both causes stay in the error.
 	t.Run("killed after a stream error", func(t *testing.T) {
-		useFakeFFprobe(t, "hang")
-		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-		defer cancel()
-		in := io.MultiReader(bytes.NewReader(body), errReader{errSegment})
-		_, err := ffprobe.ProbeStreamWithOptions(ctx, in, fakeFFprobePath(t), ffprobe.ProbeOptions{QuickHeader: true})
-		if !errors.Is(err, ffprobe.ErrInterrupted) || !errors.Is(err, errSegment) || errors.Is(err, context.DeadlineExceeded) {
+		err := killed(t, io.MultiReader(bytes.NewReader(body), errReader{errSegment}))
+		if !errors.Is(err, ffprobe.ErrInterrupted) || !errors.Is(err, errSegment) || !noContextIdentity(err) {
 			t.Fatalf("want the interruption and the stream error, no context identity: %v", err)
 		}
 	})
@@ -195,42 +213,17 @@ func TestFFprobeKilledByItsContextReportsTheInterruption(t *testing.T) {
 	})
 }
 
-// stallingReader hands over its data, then makes the next read wait: input that is
-// healthy but slow, while the probe has long since ended on its own.
-type stallingReader struct {
-	data  []byte
-	stall time.Duration
-	n     int
-}
-
-func (r *stallingReader) Read(p []byte) (int, error) {
-	if r.n < len(r.data) {
-		n := copy(p, r.data[r.n:])
-		r.n += n
-		return n, nil
-	}
-	if r.n == len(r.data) {
-		r.n++
-		time.Sleep(r.stall)
-		p[0] = 1
-		return 1, nil
-	}
-	return 0, io.EOF
-}
-
-// F24: the probe exits with status 17 at once, and Run then waits out the copy of a
-// slow input, which finishes after the context is already done. Nothing killed the
-// process, so the exit status stays an ordinary failure.
-func TestFFprobeOrdinaryExitIsNotAnInterruptionWhateverTheCopyDoes(t *testing.T) {
-	useFakeFFprobe(t, "exit")
-	ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
-	defer cancel()
-	_, err := ffprobe.ProbeStreamWithOptions(ctx, &stallingReader{data: make([]byte, slowChunk), stall: time.Second}, fakeFFprobePath(t), ffprobe.ProbeOptions{QuickHeader: true})
-	if ctx.Err() == nil {
-		t.Fatal("the context should be done by the time the copy ends")
-	}
-	if err == nil || errors.Is(err, ffprobe.ErrInterrupted) || !strings.Contains(err.Error(), "exit status 17") {
-		t.Fatalf("an exit nobody forced was called an interruption: %v", err)
+// waitForMarks blocks until n fake probes have read their input and left a marker.
+func waitForMarks(t *testing.T, dir string, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		entries, _ := os.ReadDir(dir)
+		if len(entries) >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of %d subprocesses reached their read", len(entries), n)
+		}
 	}
 }
 

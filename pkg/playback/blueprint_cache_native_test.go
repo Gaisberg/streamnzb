@@ -272,6 +272,8 @@ func TestFFprobePrivateDeadlineIsNotAVerdict(t *testing.T) {
 	fetchM.slow.Store(true)
 
 	var wg sync.WaitGroup
+	// A failed wait for the markers must not leave workers running into cleanup.
+	defer func() { cancel(); wg.Wait() }()
 	var errA, errB, errE, errM error
 	var bpE unpack.Blueprint
 	started := time.Now()
@@ -304,13 +306,7 @@ func TestFFprobePrivateDeadlineIsNotAVerdict(t *testing.T) {
 
 	// All four subprocesses have read their input and hang. B's other request
 	// finishes now, before B's own attempt does.
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if entries, _ := os.ReadDir(marks); len(entries) == 4 {
-			break
-		} else if time.Now().After(deadline) {
-			t.Fatalf("only %d of 4 subprocesses reached their read", len(entries))
-		}
-	}
+	waitForMarks(t, marks, 4)
 	t.Logf("all four probes had read their input after %v", time.Since(started))
 	sessB.SetBlueprint(seededPlan)
 	wg.Wait()

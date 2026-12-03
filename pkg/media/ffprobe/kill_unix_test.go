@@ -15,14 +15,10 @@ import (
 )
 
 // waitUntilExited returns once the child has exited and not been reaped: its pid is
-// still there, and a signal can still be sent to it. Linux shows that state (Z) in
-// /proc; elsewhere there is nothing to poll without reaping, so it is given time.
+// still there, and a signal can still be sent to it. Only Linux shows that state (Z)
+// in /proc; elsewhere nothing can be polled without reaping, so callers skip there.
 func waitUntilExited(t *testing.T, pid int) {
 	t.Helper()
-	if runtime.GOOS != "linux" {
-		time.Sleep(200 * time.Millisecond)
-		return
-	}
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 		if err != nil {
@@ -41,13 +37,16 @@ func waitUntilExited(t *testing.T, pid int) {
 // ended; the wait status does.
 func TestDiedOfKillFollowsTheWaitStatusNotTheKill(t *testing.T) {
 	t.Run("an ordinary exit that a late kill reached", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("the exited-but-unreaped state can only be observed through /proc")
+		}
 		cmd := exec.Command("/bin/sh", "-c", "exit 17")
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
 		waitUntilExited(t, cmd.Process.Pid)
 		killErr := cmd.Process.Kill()
-		if runtime.GOOS == "linux" && killErr != nil {
+		if killErr != nil {
 			t.Fatalf("Linux accepts a kill for a child that has exited but is not reaped, which is the whole premise: %v", killErr)
 		}
 		var exit *exec.ExitError

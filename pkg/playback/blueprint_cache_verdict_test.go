@@ -156,7 +156,7 @@ func cachedAndReplayedFor(t *testing.T, files []unpack.UnpackableFile, hints unp
 		t.Fatal("parent context must have stayed live")
 	}
 	before := totalReads(probed...)
-	if err := prepareFor(context.Background(), sess, files, hints, target); want != nil && !errors.Is(err, want) {
+	if err := prepareFor(context.Background(), sess, files, hints, target); err == nil || (want != nil && !errors.Is(err, want)) {
 		t.Fatalf("replayed error: got %v, want %v", err, want)
 	}
 	if totalReads(probed...) != before {
