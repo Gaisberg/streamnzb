@@ -1263,6 +1263,31 @@ func TestNormalizeSearchAttemptsDropsTwins(t *testing.T) {
 	}
 }
 
+// Air-date rows asking for different genres each run for series the other
+// skips, so neither is a twin; the same genres in another order, or the
+// default spelled out, are.
+func TestNormalizeSearchAttemptsKeepsAirDateRowsForOtherGenres(t *testing.T) {
+	genres := func(ids ...int) *[]int { return &ids }
+	attempts := NormalizeSearchAttempts([]SearchAttempt{
+		{Address: "id", Target: "air_date", Genres: genres(TMDBGenreTalk)},
+		{Address: "title", Target: "episode"},
+		{Address: "id", Target: "air_date", Genres: genres(TMDBGenreReality)},
+		{Address: "id", Target: "air_date"},
+		{Address: "id", Target: "air_date", Genres: genres(TMDBGenreReality, TMDBGenreNews, TMDBGenreTalk)},
+		{Address: "id", Target: "air_date", Genres: genres()},
+	}, true)
+	var got [][]int
+	for _, attempt := range attempts {
+		if attempt.Target == SearchTargetAirDate {
+			got = append(got, attempt.AirDateGenres())
+		}
+	}
+	want := [][]int{{TMDBGenreTalk}, {TMDBGenreReality}, DefaultAirDateGenres(), {}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("air-date rows kept = %v, want %v", got, want)
+	}
+}
+
 // A movie plan has no target, and an id attempt has no query language or year:
 // an attempt that reaches the executor never needs interpreting.
 func TestSearchAttemptNormalizedSettlesEveryField(t *testing.T) {

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -111,6 +112,12 @@ func (a SearchAttempt) RunsForGenres(genres []int, known bool) bool {
 		return false
 	}
 	return slices.ContainsFunc(genres, func(genre int) bool { return slices.Contains(allowed, genre) })
+}
+
+// airDateGenreSet is the attempt's effective genres sorted, so two rows naming
+// the same genres in another order are one question.
+func airDateGenreSet(a SearchAttempt) []int {
+	return slices.Sorted(slices.Values(a.AirDateGenres()))
 }
 
 // normalizeGenres keeps the positive ids, each once, in the order given. The
@@ -258,7 +265,8 @@ func (a SearchAttempt) Label() string {
 
 // NormalizeSearchAttempts settles every attempt and drops exact duplicates —
 // two identical attempts would be one wasted indexer round trip, never a
-// fallback.
+// fallback. Air-date rows asking for different genres are not duplicates:
+// each runs for series the other skips.
 func NormalizeSearchAttempts(attempts []SearchAttempt, isSeries bool) []SearchAttempt {
 	if len(attempts) == 0 {
 		return nil
@@ -270,6 +278,9 @@ func NormalizeSearchAttempts(attempts []SearchAttempt, isSeries bool) []SearchAt
 		key := normalized.Label() + "|" + normalized.TitleLanguage()
 		if normalized.YearInQuery() {
 			key += "|year"
+		}
+		if normalized.Target == SearchTargetAirDate {
+			key += "|genres=" + fmt.Sprint(airDateGenreSet(normalized))
 		}
 		if seen[key] {
 			continue

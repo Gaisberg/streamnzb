@@ -158,11 +158,14 @@ export function settleAttempts(attempts, kind) {
 
 // attemptSignature is the question an attempt asks. Two rows sharing one are
 // one wasted indexer round trip, never a fallback — the same identity
-// config.NormalizeSearchAttempts dedupes on. The genres say which series ask
-// it, not what is asked, so they are not part of it.
+// config.NormalizeSearchAttempts dedupes on. An air-date row's effective
+// genres are part of it, sorted: rows for different genres run for different
+// series, so neither repeats the other.
 export function attemptSignature(attempt, kind) {
   const question = normalizeAttempt(attempt, kind)
-  delete question.genres
+  if (question.target === TARGET_AIR_DATE) {
+    question.genres = [...airDateGenres(question)].sort((a, b) => a - b)
+  }
   return JSON.stringify(question)
 }
 

@@ -69,13 +69,18 @@ describe('normalizeAttempt', () => {
 })
 
 describe('normalizeAttempts', () => {
-  it('treats two air-date rows that differ only in genres as one question', () => {
+  it('keeps air-date rows for other genres, and drops the same genres in another order', () => {
     const rows = [
+      { address: 'id', target: 'air_date', genres: [10767] },
+      { address: 'title', target: 'episode' },
+      { address: 'id', target: 'air_date', genres: [10764] },
       { address: 'id', target: 'air_date' },
-      { address: 'id', target: 'air_date', genres: [18] },
+      { address: 'id', target: 'air_date', genres: [10764, 10763, 10767] },
+      { address: 'id', target: 'air_date', genres: [] },
     ]
-    expect(normalizeAttempts(rows, 'series')).toHaveLength(1)
-    expect(duplicateAttemptSources(rows, 'series').get(1)).toBe(0)
+    expect(normalizeAttempts(rows, 'series').map((row) => row.genres)).toEqual([[10767], undefined, [10764], undefined, []])
+    const duplicates = duplicateAttemptSources(rows, 'series')
+    expect([...duplicates]).toEqual([[4, 3]])
   })
 
   it('drops twins, which would be a wasted round trip rather than a fallback', () => {
