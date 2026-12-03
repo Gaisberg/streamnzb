@@ -283,3 +283,22 @@ func TestBuildQueryCacheKeyIncludesRequestShapingFields(t *testing.T) {
 		t.Fatal("AbsoluteEpisode must change the cache key")
 	}
 }
+
+// The air date goes out only on an air-date request: there it names another
+// night, anywhere else it is acceptance and leaves the outgoing request alone.
+func TestBuildQueryCacheKeyAirDateOnlyForAirDateRequests(t *testing.T) {
+	episode := SearchRequest{SearchMode: "id", TVDBID: "75640", Season: "28", Episode: "3", SeriesSearchScope: config.SeriesSearchScopeSeasonEpisode}
+	dated := episode
+	dated.AirDate = "2026-01-16"
+	if BuildQueryCacheKey("idx", episode) != BuildQueryCacheKey("idx", dated) {
+		t.Fatal("an episode request must share its cache entry whether or not the air date was settled")
+	}
+
+	night := dated
+	night.SeriesSearchScope = config.SeriesSearchScopeAirDate
+	otherNight := night
+	otherNight.AirDate = "2026-01-23"
+	if BuildQueryCacheKey("idx", night) == BuildQueryCacheKey("idx", otherNight) {
+		t.Fatal("air-date requests for different nights must not share a cache entry")
+	}
+}
