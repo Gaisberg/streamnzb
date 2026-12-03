@@ -191,6 +191,10 @@ func ValidateMediaStreamWithOptions(ctx context.Context, stream ReadSeekCloser, 
 				return res, fmt.Errorf("FFprobe found no decodable video stream (file=%s)", fileName)
 			}
 		} else {
+			// The wrapper keeps the stream's own failure in err. The heuristic below
+			// answers from whatever bytes arrive next, and its verdict does not carry
+			// the deadline, so it is noted here.
+			noteInterrupt(ctx, err)
 			if opts.StrictFFprobe {
 				return nil, fmt.Errorf("FFprobe validation failed (file=%s): %w", fileName, err)
 			}
@@ -236,7 +240,9 @@ func ProbeMediaStreamByContent(ctx context.Context, stream ReadSeekCloser, name 
 		return err
 	}
 	header := make([]byte, ProbeSize)
-	n, _ := io.ReadFull(stream, header)
+	n, readErr := io.ReadFull(stream, header)
+	// A cut-short read leaves a short header that reads as "not media": note why.
+	noteInterrupt(ctx, readErr)
 	header = header[:n]
 	_, _ = stream.Seek(0, io.SeekStart)
 

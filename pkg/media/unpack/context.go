@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"streamnzb/pkg/media/ffprobe"
 	"streamnzb/pkg/media/loader"
+	"sync/atomic"
 )
 
 type archiveScanIOTraceContextKey struct{}
@@ -131,9 +133,9 @@ func ensureSegmentMap(ctx context.Context, f UnpackableFile) error {
 		return err
 	}
 	if ensurer, ok := f.(contextAwareSegmentMapEnsurer); ok {
-		return ensurer.EnsureSegmentMapCtx(ctx)
+		return noteInterrupt(ctx, ensurer.EnsureSegmentMapCtx(ctx))
 	}
-	return f.EnsureSegmentMap()
+	return noteInterrupt(ctx, f.EnsureSegmentMap())
 }
 
 func contextErr(ctx context.Context) error {
@@ -148,4 +150,79 @@ func contextErr(ctx context.Context) error {
 
 func isContextErr(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+type interruptRecorderKey struct{}
+
+// interruptRecorder holds the cancel or deadline errors that cut short work
+// whose outcome is still unknown. Archive analysis swallows or flattens such
+// errors on the way up (a skipped PAR2 read, a failed volume folded into a
+// count), so a failure verdict cannot be judged from the error it returns.
+//
+// Recorders nest. The attempt owns the root; a stage whose own result can settle
+// what it saw (the first-volume scan, the numeric 7z signature read) records into a
+// child and decides, once it is done, whether that evidence stays: end(true) drops it,
+// end(false) hands it to the parent. Evidence only ever moves up, and nothing
+// clears a recorder, so a stage can never erase what an earlier stage left in
+// its parent.
+type interruptRecorder struct {
+	parent *interruptRecorder
+	hit    atomic.Bool
+}
+
+func recorderFrom(ctx context.Context) *interruptRecorder {
+	if ctx == nil {
+		return nil
+	}
+	r, _ := ctx.Value(interruptRecorderKey{}).(*interruptRecorder)
+	return r
+}
+
+// withInterruptRecorder opens an attempt. A context that is already recording
+// is reused, so a nested scan reports to the call that owns the verdict.
+func withInterruptRecorder(ctx context.Context) (context.Context, *interruptRecorder) {
+	if r := recorderFrom(ctx); r != nil {
+		return ctx, r
+	}
+	r := new(interruptRecorder)
+	return context.WithValue(ctx, interruptRecorderKey{}, r), r
+}
+
+// beginStage opens a child recorder under ctx's. Its owner must call end once the
+// stage's workers have joined.
+func beginStage(ctx context.Context) (context.Context, *interruptRecorder) {
+	r := &interruptRecorder{parent: recorderFrom(ctx)}
+	return context.WithValue(ctx, interruptRecorderKey{}, r), r
+}
+
+// end closes a stage. resolved says the stage's own outcome settles what it saw;
+// otherwise what it saw is still open and moves to the parent.
+func (r *interruptRecorder) end(resolved bool) {
+	if r != nil && r.parent != nil && !resolved && r.hit.Load() {
+		r.parent.hit.Store(true)
+	}
+}
+
+// noteInterrupt records err in ctx's innermost recorder when it is a cancel or
+// deadline, or an ffprobe run its own deadline killed (which reports only an exit
+// status), and returns err unchanged so it can wrap any error already being
+// swallowed or returned.
+func noteInterrupt(ctx context.Context, err error) error {
+	if err != nil && (isContextErr(err) || errors.Is(err, ffprobe.ErrInterrupted)) {
+		if r := recorderFrom(ctx); r != nil {
+			r.hit.Store(true)
+		}
+	}
+	return err
+}
+
+// unresolvedInterrupt reports whether ctx's stage, or any stage enclosing it,
+// holds evidence nobody has settled.
+func unresolvedInterrupt(ctx context.Context) bool {
+	for r := recorderFrom(ctx); r != nil; r = r.parent {
+		if r.hit.Load() {
+			return true
+		}
+	}
+	return false
 }

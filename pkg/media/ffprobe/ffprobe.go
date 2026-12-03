@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"streamnzb/pkg/core/logger"
@@ -125,6 +127,13 @@ type FFprobeResult struct {
 	AudioStreams    int
 	SubtitleStreams int
 }
+
+// ErrInterrupted marks a probe that its own context cut short: the probe's deadline,
+// or a cancel of the context it was given. The killed subprocess reports only an
+// exit status, so without it the failure reads like a verdict on the media. It is
+// deliberately not context.DeadlineExceeded: callers classify that sentinel, and
+// this one changes no classification, it only lets a caller tell "unknown" from "bad".
+var ErrInterrupted = errors.New("ffprobe interrupted before it could answer")
 
 // ProbeOptions tunes how aggressively ProbeStream inspects the input.
 type ProbeOptions struct {
@@ -283,6 +292,7 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 		defer srv.Close()
 	}
 
+	var killed atomic.Bool // the probe's context ended the process, as its wait status confirms
 	run := func(entries string) (string, string, error, error) {
 		args := []string{
 			"-v", "error",
@@ -305,6 +315,18 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 		}
 
 		cmd := exec.CommandContext(ctx, binaryPath, args...)
+		// Cancel runs only when the context ends while the process is still alive. A
+		// deadline that passes after an ordinary exit, while Run waits out the copy of a
+		// slow input, never reaches it. A kill that was sent still has to be confirmed by
+		// how the process ended, below.
+		var sent atomic.Bool
+		cmd.Cancel = func() error {
+			err := cmd.Process.Kill()
+			if err == nil {
+				sent.Store(true)
+			}
+			return err
+		}
 		var rr *recordingReader
 		if srv == nil {
 			rr = &recordingReader{r: stream}
@@ -314,7 +336,11 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 		var stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
+		err := cmd.Run()
+		if sent.Load() && diedOfKill(cmd.ProcessState) {
+			killed.Store(true)
+		}
+		if err != nil {
 			var streamErr error
 			if rr != nil {
 				streamErr = rr.lastErr
@@ -358,10 +384,20 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 		}
 	}
 	if runErr != nil {
+		// The context killed the process (the exit status then says nothing about why) or
+		// was already done and kept it from starting, in which case Run returns its error.
+		// That is so whatever the input did meanwhile.
+		interrupted := killed.Load() || errors.Is(runErr, ctx.Err())
 		// Same error recovery as the pipe path: the stream's own failure
-		// outranks ffprobe's opaque non-zero exit.
+		// outranks ffprobe's opaque non-zero exit, and an interruption stays beside it.
 		if streamErr != nil {
+			if interrupted {
+				return nil, fmt.Errorf("ffprobe execution failed (%v): %s: %w: %w", runErr, strings.TrimSpace(stderr), streamErr, ErrInterrupted)
+			}
 			return nil, fmt.Errorf("ffprobe execution failed (%v): %s: %w", runErr, strings.TrimSpace(stderr), streamErr)
+		}
+		if interrupted {
+			return nil, fmt.Errorf("ffprobe execution failed (%v): %s: %w", runErr, strings.TrimSpace(stderr), ErrInterrupted)
 		}
 		return nil, fmt.Errorf("ffprobe execution failed (%v): %s", runErr, strings.TrimSpace(stderr))
 	}
@@ -563,6 +599,20 @@ func isDolbyVision(st FFprobeStream) bool {
 		}
 	}
 	return false
+}
+
+// diedOfKill reports whether how the process ended is the kill's doing. Kill also
+// succeeds on a child that has exited but not yet been reaped (Linux), so a kill that
+// was sent proves nothing until the wait status shows the process died of the signal.
+// Windows has no signal status, and its TerminateProcess fails on a process that has
+// exited, so there a kill that was sent is proof. With no status at all, assume the kill:
+// a withheld cache entry is recovered by the next request, a stale one is not.
+func diedOfKill(ps *os.ProcessState) bool {
+	if runtime.GOOS == "windows" || ps == nil {
+		return true
+	}
+	ws, ok := ps.Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL
 }
 
 // recordingReader wraps the probe input and remembers the last non-EOF read

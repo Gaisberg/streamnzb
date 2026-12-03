@@ -149,6 +149,18 @@ func blueprintMediaName(bp Blueprint) string {
 	return ""
 }
 
+// failedBlueprint is the failure verdict worth caching on the session, or nil
+// when it is not: the caller gave up, or work the verdict leans on was cut short
+// by a cancel or deadline and nothing since has settled it. Replaying such a
+// verdict would fail the next live request for work nobody finished. It is the
+// one place that decides, so every failure return below goes through it.
+func failedBlueprint(ctx context.Context, err error, target EpisodeTarget) Blueprint {
+	if contextErr(ctx) != nil || unresolvedInterrupt(ctx) {
+		return nil
+	}
+	return &FailedBlueprint{Err: err, Target: target}
+}
+
 func GetMediaStreamForEpisode(ctx context.Context, files []UnpackableFile, cachedBP Blueprint, password string, target EpisodeTarget) (ReadSeekCloser, string, int64, Blueprint, error) {
 	return GetMediaStreamForEpisodeWithHints(ctx, files, cachedBP, password, target, StreamSelectionHints{AllowLargestDirectFallback: true})
 }
@@ -161,6 +173,7 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 		"target", target,
 		"files", len(files),
 		"cached_type", fmt.Sprintf("%T", cachedBP))
+	ctx, _ = withInterruptRecorder(ctx)
 	rarScanCtx := loader.WithSkipGapProbing(ctx, true)
 	if cachedBP != nil {
 		cachedTarget := cachedBP.TargetEpisode()
@@ -196,7 +209,7 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 		bp, err := ScanArchive(rarScanCtx, unpackables, password, target)
 		if err != nil {
 			if errors.Is(err, ErrEpisodeTargetNotFound) {
-				return nil, "", 0, &FailedBlueprint{Err: err, Target: target}, err
+				return nil, "", 0, failedBlueprint(rarScanCtx, err, target), err
 			}
 			// A scan cut short by the caller leaving found nothing out about the
 			// release. Falling through would end in a FailedBlueprint that the
@@ -206,6 +219,8 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 				return nil, "", 0, nil, ctxErr
 			}
 			rarScanFailed = true
+			// Noted before the fast-probe wrapper below flattens the cause.
+			noteInterrupt(rarScanCtx, err)
 			rarScanErr = maybeMarkArchiveFastProbe(rarScanCtx, err)
 			logger.Warn("ScanArchive failed, falling back to other methods", "err", err)
 		} else {
@@ -228,7 +243,7 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 	archiveFiles, err := Identify7zParts(files)
 	if err != nil && !errors.Is(err, ErrNo7zFiles) {
 		logger.Warn("7z archive identification failed", "target", target, "err", err)
-		return nil, "", 0, &FailedBlueprint{Err: err, Target: target}, err
+		return nil, "", 0, failedBlueprint(rarScanCtx, err, target), err
 	}
 	if len(archiveFiles) == 0 && rarScanFailed {
 		// A 7z posted as bare .001/.002 volumes has no ".7z" in any name, so it
@@ -251,11 +266,15 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 			return s, n, sz, newBp, err
 		}
 
+		// A direct 7z that was cut short is not an archive without the episode:
+		// note it before nested expansion can replace it with a mismatch.
+		noteInterrupt(rarScanCtx, err)
+
 		// Fall back to 7z nested archive expansion (7z in 7z, RAR in 7z)
 		if s, n, sz, bp, nestedErr := TrySevenZipNestedArchive(rarScanCtx, archiveFiles, password, target); nestedErr == nil {
 			return s, n, sz, bp, nil
 		} else if errors.Is(nestedErr, ErrEpisodeTargetNotFound) {
-			return nil, "", 0, &FailedBlueprint{Err: nestedErr, Target: target}, nestedErr
+			return nil, "", 0, failedBlueprint(rarScanCtx, nestedErr, target), nestedErr
 		}
 
 		err = maybeMarkArchiveFastProbe(rarScanCtx, err)
@@ -263,7 +282,7 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 	}
 
 	if directIdx, err := selectDirectFileIndex(files, target); err != nil {
-		return nil, "", 0, &FailedBlueprint{Err: err, Target: target}, err
+		return nil, "", 0, failedBlueprint(rarScanCtx, err, target), err
 	} else if directIdx >= 0 {
 		f := files[directIdx]
 		name := ExtractFilename(f.Name())
@@ -314,7 +333,7 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 					return s, name, size, bp, nil
 				}
 			} else if errors.Is(err, ErrEpisodeTargetNotFound) {
-				return nil, "", 0, &FailedBlueprint{Err: err, Target: target}, err
+				return nil, "", 0, failedBlueprint(rarScanCtx, err, target), err
 			} else {
 				logger.Warn("Heuristic RAR scan failed, falling back to direct stream", "err", err)
 			}
@@ -336,7 +355,7 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 					"index", largestIdx,
 					"size", largestFile.Size())
 			}
-			return nil, "", 0, &FailedBlueprint{Err: err, Target: target}, err
+			return nil, "", 0, failedBlueprint(rarScanCtx, err, target), err
 		}
 		if !isPlausibleLargestDirectFallbackName(extractedName) {
 			err := fmt.Errorf("%w: suspicious largest direct fallback candidate %q", io.EOF, extractedName)
@@ -345,7 +364,7 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 				"name", extractedName,
 				"index", largestIdx,
 				"size", largestFile.Size())
-			return nil, "", 0, &FailedBlueprint{Err: err, Target: target}, err
+			return nil, "", 0, failedBlueprint(rarScanCtx, err, target), err
 		}
 		stream, err := largestFile.OpenStreamCtx(rarScanCtx)
 		if err != nil {
@@ -365,7 +384,7 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 	} else {
 		finalErr = fmt.Errorf("no suitable media stream: no direct video candidates and no playable archive content")
 	}
-	return nil, "", 0, &FailedBlueprint{Err: finalErr, Target: target}, finalErr
+	return nil, "", 0, failedBlueprint(rarScanCtx, finalErr, target), finalErr
 }
 
 type directProbeCandidate struct {
@@ -409,12 +428,14 @@ func probeDirectPlayableCandidates(ctx context.Context, files []UnpackableFile) 
 		}
 		stream, err := c.file.OpenStreamCtx(ctx)
 		if err != nil {
+			noteInterrupt(ctx, err)
 			continue
 		}
 		probeErr := ProbeMediaStreamByContent(ctx, stream, c.name, c.size)
 		if probeErr == nil {
 			return stream, c.name, c.size, c.idx, true
 		}
+		noteInterrupt(ctx, probeErr)
 		_ = stream.Close()
 	}
 	return nil, "", 0, -1, false
