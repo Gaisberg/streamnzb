@@ -12,6 +12,11 @@ export function ConfirmDialog({
   confirmVariant = 'destructive',
   onConfirm,
   confirming = false,
+  // An optional second action between Cancel and the confirm button, for a
+  // choice between a narrower and a wider version of the same action.
+  secondaryLabel = '',
+  secondaryVariant = 'outline',
+  onSecondary,
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -30,15 +35,30 @@ export function ConfirmDialog({
           >
             {cancelLabel}
           </Button>
-          <Button
-            type="button"
-            variant={confirmVariant}
-            className="min-w-28"
-            onClick={onConfirm}
-            disabled={confirming}
-          >
-            {confirmLabel}
-          </Button>
+          {onSecondary ? (
+            <Button
+              type="button"
+              variant={secondaryVariant}
+              className="min-w-28"
+              onClick={onSecondary}
+              disabled={confirming}
+            >
+              {secondaryLabel}
+            </Button>
+          ) : null}
+          {/* No onConfirm makes it a notice: the dialog explains why the
+              action cannot happen and offers only the way out. */}
+          {onConfirm ? (
+            <Button
+              type="button"
+              variant={confirmVariant}
+              className="min-w-28"
+              onClick={onConfirm}
+              disabled={confirming}
+            >
+              {confirmLabel}
+            </Button>
+          ) : null}
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -40,7 +40,7 @@ func TestReopenSwitchesDatabaseUnderStores(t *testing.T) {
 	// The second database is a separate file/schema and nothing is imported
 	// between two databases of the same kind, so it starts empty. A store still
 	// pointed at the old pool would keep returning the seeded row.
-	items, err := mgr.LibraryStore().GetCandidates("movie", "tt-before", 0, 0)
+	items, err := mgr.LibraryStore().GetCandidates("movie", "tt-before", 0, 0, "")
 	if err != nil {
 		t.Fatalf("GetCandidates after reopen: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestReopenSwitchesDatabaseUnderStores(t *testing.T) {
 	// Writes must land in the new database and be readable back through the
 	// same stores.
 	storeProbeItem(t, mgr.LibraryStore(), "tt-after")
-	items, err = mgr.LibraryStore().GetCandidates("movie", "tt-after", 0, 0)
+	items, err = mgr.LibraryStore().GetCandidates("movie", "tt-after", 0, 0, "")
 	if err != nil || len(items) != 1 {
 		t.Fatalf("write after reopen not visible: n=%d err=%v", len(items), err)
 	}
@@ -119,7 +119,7 @@ func TestReopenFromSQLiteToPostgresCarriesData(t *testing.T) {
 	if got := mgr.Backend(); got != BackendPostgres {
 		t.Fatalf("Backend() = %q, want %q", got, BackendPostgres)
 	}
-	items, err := mgr.LibraryStore().GetCandidates("movie", "tt-carried", 0, 0)
+	items, err := mgr.LibraryStore().GetCandidates("movie", "tt-carried", 0, 0, "")
 	if err != nil || len(items) != 1 {
 		t.Fatalf("library did not carry across: n=%d err=%v", len(items), err)
 	}
@@ -249,7 +249,7 @@ func TestMigrationIsSourceAuthoritative(t *testing.T) {
 	t.Cleanup(closeHome)
 
 	// Change the row while away; home still holds the old version.
-	items, err := mgr.LibraryStore().GetCandidates("movie", "tt-status", 0, 0)
+	items, err := mgr.LibraryStore().GetCandidates("movie", "tt-status", 0, 0, "")
 	if err != nil || len(items) != 1 {
 		t.Fatalf("item did not travel: n=%d err=%v", len(items), err)
 	}
@@ -261,7 +261,7 @@ func TestMigrationIsSourceAuthoritative(t *testing.T) {
 	}
 	t.Cleanup(closeAway)
 
-	items, err = mgr.LibraryStore().GetCandidates("movie", "tt-status", 0, 0)
+	items, err = mgr.LibraryStore().GetCandidates("movie", "tt-status", 0, 0, "")
 	if err != nil || len(items) != 1 {
 		t.Fatalf("item missing after round trip: n=%d err=%v", len(items), err)
 	}
@@ -283,7 +283,7 @@ func TestReopenFailureKeepsCurrentDatabase(t *testing.T) {
 		t.Fatal("expected reopen onto an empty postgres DSN to fail")
 	}
 
-	items, err := mgr.LibraryStore().GetCandidates("movie", "tt-keep", 0, 0)
+	items, err := mgr.LibraryStore().GetCandidates("movie", "tt-keep", 0, 0, "")
 	if err != nil || len(items) != 1 {
 		t.Fatalf("database unusable after a failed reopen: n=%d err=%v", len(items), err)
 	}

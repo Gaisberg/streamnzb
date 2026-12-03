@@ -26,23 +26,16 @@ export default function ChangePassword({ username, onPasswordChanged, requireCur
     }
     setLoading(true)
     try {
-      if (requireCurrentPassword) {
-        const loginData = await apiFetch('/api/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password: currentPassword }),
-          skipAuthNotify: true,
-        })
-        if (!loginData.success) {
-          setError('Current password is incorrect')
-          setLoading(false)
-          return
-        }
-      }
+      // The server checks the current password (it answers 403 with the
+      // reason); the forced reset after a first login needs none.
       await apiFetch('/api/auth/change-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password: newPassword }),
+        body: JSON.stringify({
+          username,
+          password: newPassword,
+          current_password: requireCurrentPassword ? currentPassword : undefined,
+        }),
       })
       onPasswordChanged()
     } catch (err) {

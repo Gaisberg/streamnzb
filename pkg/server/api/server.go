@@ -28,8 +28,20 @@ import (
 )
 
 type Server struct {
-	mu             sync.RWMutex
-	config         *config.Config
+	mu     sync.RWMutex
+	config *config.Config
+	// sessions is the browser login session store, shared with the stream
+	// manager.
+	sessions *auth.SessionStore
+	// saveMu serialises every write of the config: settings saves, stream
+	// edits and password changes. A save copies the config, validates (which
+	// can dial for seconds) and swaps; two of them overlapping each started
+	// from the same copy and the later one silently dropped the other's
+	// change. Lock order: saveMu, then mu or the stream manager's lock.
+	saveMu sync.Mutex
+	// reloadingFor is the config the running reload was started for (under
+	// mu). A reload must not install it once a newer save has replaced it.
+	reloadingFor   *config.Config
 	proxyAuthState proxyAuthCache
 	providerPools  map[string]*nntp.ClientPool
 	streamingPools []*nntp.ClientPool
@@ -39,12 +51,16 @@ type Server struct {
 	// nfsServer is the running library export, nil when off. nfsFactory
 	// builds a fresh one when a reload changes its listener settings; the
 	// wiring (streams, library, opener) lives in main, so main supplies it.
-	nfsServer     *nfs.Server
-	nfsFactory    func(host string, port int) *nfs.Server
-	indexer       indexer.Indexer
-	indexerCaps   map[string]*indexer.Caps
-	streamManager *auth.StreamManager
-	app           *app.App
+	nfsServer  *nfs.Server
+	nfsFactory func(host string, port int) *nfs.Server
+	// downloadClientStats reports the SABnzbd-compatible API's job counts
+	// for the dashboard; nil until main wires it in, and it returns nil
+	// while the API is off.
+	downloadClientStats func() *DownloadClientStats
+	indexer             indexer.Indexer
+	indexerCaps         map[string]*indexer.Caps
+	streamManager       *auth.StreamManager
+	app                 *app.App
 
 	// loginThrottle backs off repeated failed admin logins per client address.
 	// Usable at its zero value, so it needs no wiring in the constructors.
@@ -135,6 +151,12 @@ func NewServerWithApp(cfg *config.Config, pools map[string]*nntp.ClientPool, ses
 	go s.healthProbeLoop()
 	health.Global().Subscribe(s.broadcastComponentHealth)
 
+	// Browser sessions live apart from account tokens (see auth.SessionStore);
+	// SetAttemptLister makes them survive a restart.
+	if streamManager != nil {
+		s.sessions = auth.NewSessionStore()
+		streamManager.SetSessionStore(s.sessions)
+	}
 	return s
 }
 
@@ -282,7 +304,20 @@ func (s *Server) SetAttemptLister(m *persistence.StateManager) {
 	defer s.mu.Unlock()
 	s.attemptLister = m
 	s.availNZBStore = m
+	if s.sessions != nil && m != nil {
+		var stored map[string]auth.SessionRecord
+		if _, err := m.Get(sessionsStateKey, &stored); err != nil {
+			logger.Warn("Could not load login sessions; browsers will need to log in again", "err", err)
+		}
+		s.sessions.Attach(stored, func(all map[string]auth.SessionRecord) error {
+			return m.Set(sessionsStateKey, all)
+		})
+	}
 }
+
+// sessionsStateKey is where browser login sessions are kept in the state
+// store, so a restart does not log everyone out.
+const sessionsStateKey = "auth_sessions"
 
 func (s *Server) SetProxyServer(p *proxy.Server) {
 	s.mu.Lock()
@@ -300,6 +335,14 @@ func (s *Server) SetNFSExport(current *nfs.Server, factory func(host string, por
 }
 
 // NFSServer returns the running library export, or nil when it is off.
+// SetDownloadClientStats wires the download-client API's job counts into
+// the dashboard stats.
+func (s *Server) SetDownloadClientStats(fn func() *DownloadClientStats) {
+	s.mu.Lock()
+	s.downloadClientStats = fn
+	s.mu.Unlock()
+}
+
 func (s *Server) NFSServer() *nfs.Server {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -386,7 +429,13 @@ func (s *Server) ReloadFromComponents(comp *app.Components, scope app.ReloadScop
 	// comp carries the previous pointers for unchanged subsystems, so these
 	// assignments are no-ops unless the scope rebuilt them.
 	s.indexer = comp.Indexer
-	s.config = comp.Config
+	// A save that landed while this reload ran has already swapped in a newer
+	// config (and handed it to the stream manager); putting the one this
+	// reload was built for back would undo that save until the next one.
+	staleConfig := s.reloadingFor != nil && s.config != s.reloadingFor
+	if !staleConfig {
+		s.config = comp.Config
+	}
 	if s.sessionMgr != nil {
 		s.sessionMgr.SetTTL(time.Duration(comp.Config.EffectiveSessionTTLSeconds()) * time.Second)
 		s.sessionMgr.SetPostPlaybackEvictTTL(time.Duration(comp.Config.EffectiveSessionPostPlaybackTTLSeconds()) * time.Second)
@@ -397,7 +446,7 @@ func (s *Server) ReloadFromComponents(comp *app.Components, scope app.ReloadScop
 		s.tmdbAPIKey = s.app.EffectiveTMDBKey()
 		s.tvdbAPIKey = s.app.EffectiveTVDBKey()
 	}
-	if s.streamManager != nil {
+	if s.streamManager != nil && !staleConfig {
 		s.streamManager.SetConfig(comp.Config, nil)
 	}
 	if comp.IndexerCaps != nil {
@@ -574,10 +623,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/api/ws", authMiddleware(http.HandlerFunc(s.handleWebSocket)))
 	mux.Handle("/api/config", authMiddleware(http.HandlerFunc(s.handleConfig)))
 	mux.Handle("/api/cache/clear", authMiddleware(http.HandlerFunc(s.handleClearCache)))
-	mux.Handle("/api/devices", authMiddleware(http.HandlerFunc(s.handleManagedStreams)))
-	mux.Handle("/api/devices/", authMiddleware(http.HandlerFunc(s.handleManagedStreams)))
-	mux.Handle("/api/streams", authMiddleware(http.HandlerFunc(s.handleManagedStreams)))
-	mux.Handle("/api/streams/", authMiddleware(http.HandlerFunc(s.handleManagedStreams)))
+	mux.Handle("/api/devices", authMiddleware(s.serializeConfigWrites(http.HandlerFunc(s.handleManagedStreams))))
+	mux.Handle("/api/devices/", authMiddleware(s.serializeConfigWrites(http.HandlerFunc(s.handleManagedStreams))))
+	mux.Handle("/api/streams", authMiddleware(s.serializeConfigWrites(http.HandlerFunc(s.handleManagedStreams))))
+	mux.Handle("/api/streams/", authMiddleware(s.serializeConfigWrites(http.HandlerFunc(s.handleManagedStreams))))
 	mux.Handle("/api/providers/test", authMiddleware(http.HandlerFunc(s.handleProviderTest)))
 	mux.Handle("/api/providers/speedtest", authMiddleware(http.HandlerFunc(s.handleProviderSpeedTest)))
 	mux.Handle("/api/indexer/caps", authMiddleware(http.HandlerFunc(s.handleGetIndexerCaps)))

@@ -76,7 +76,9 @@ export function AccountLinkCard({
     }
     apiFetch(withStream(endpoints.status))
       .then((data) => { if (!cancelled) setStatus(data) })
-      .catch(() => { if (!cancelled) setStatus({ enabled: false, connected: false }) })
+      // A failed lookup is not "this build has no client id": keep the status
+      // unknown (Connect stays disabled) and say what went wrong instead.
+      .catch((err) => { if (!cancelled) setError(`Couldn't check the ${name} link: ${err?.message || "request failed"}`) })
     return () => { cancelled = true; stopPolling() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [endpoints.status, stream])

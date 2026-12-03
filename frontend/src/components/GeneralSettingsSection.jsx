@@ -2,16 +2,17 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { Loader2, RefreshCw } from "lucide-react"
 import { apiFetch } from '@/api'
+import { FormSettingRow, SettingsCard, SettingsCardBlock } from "@/components/ui/setting"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
-import { Form, FormField, FormItem, FormLabel, FormControl, FormMessage, FormDescription } from "@/components/ui/form"
-import { Switch } from "@/components/ui/switch"
-import { PasswordInput } from "@/components/ui/password-input"
+
+import { Form } from "@/components/ui/form"
+
 import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { EnvOverrideIndicator } from "@/components/EnvOverrideIndicator"
 import { useFieldAutoSave } from '@/hooks/useFieldAutoSave'
-import { cn, selectClass } from "@/lib/utils"
+import { cn } from "@/lib/utils"
+import { Select } from "@/components/ui/select"
 
 // The TMDB/TVDB API keys live on the Metadata page, next to what they power.
 const CARD_FIELDS = {
@@ -169,174 +170,85 @@ export const GeneralSettingsSection = React.memo(function GeneralSettingsSection
       : null
   )
 
-  const stackedFieldRowClass = "flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
   const controlWideClass = "w-full min-w-0 sm:max-w-xs"
   const controlMediumClass = "w-full min-w-0 sm:max-w-40"
-  const labelClass = "min-w-0 text-sm font-medium"
 
   return (
     <Form {...form}>
       <form className="space-y-6">
-        <div className="grid grid-cols-1 items-start gap-6 2xl:grid-cols-2">
-          <Card>
-            <CardHeader>
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1 max-w-104 space-y-0.5">
-                  <CardTitle>Addon</CardTitle>
-                  <CardDescription>Configure how the Stremio addon listens and is accessed. Changes save automatically.</CardDescription>
-                </div>
-                <div className="shrink-0">{renderCardSpinner('addon')}</div>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="rounded-md border border-border/60">
-                <FormField control={control} name="addon_base_url" render={({ field }) => (
-                  <FormItem className="rounded-none border-0 p-3">
-                    <div className={stackedFieldRowClass}>
-                      <FormLabel className={cn(labelClass, 'flex items-center gap-1.5 sm:flex-1')}>Base URL <EnvOverrideIndicator show={envOverrides.includes('addon_base_url')} /></FormLabel>
-                      <FormControl><Input placeholder="http://localhost:7000" className={`h-9 ${controlWideClass}`} {...field} onBlur={blurCommit(field, 'addon_base_url')} /></FormControl>
-                    </div>
-                    <FormDescription className="mt-3">The public base URL clients use to reach your StreamNZB addon.</FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )} />
-                <FormField control={control} name="addon_port" render={({ field }) => (
-                  <FormItem className="relative rounded-none border-0 p-3">
-                    <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                    <div className={stackedFieldRowClass}>
-                      <FormLabel className={cn(labelClass, 'flex items-center gap-1.5 sm:flex-1')}>Port <EnvOverrideIndicator show={envOverrides.includes('addon_port')} /></FormLabel>
-                      <FormControl><Input type="number" className={`h-9 ${controlMediumClass}`} {...field} onChange={e => field.onChange(e.target.valueAsNumber)} onBlur={blurCommit(field, 'addon_port')} /></FormControl>
-                    </div>
-                    <FormDescription className="mt-3">The local port where the addon server listens.</FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )} />
-              </div>
-            </CardContent>
-          </Card>
+        <div className="space-y-6">
+          <SettingsCard title="Addon" description={<>Configure how the Stremio addon listens and is accessed. Changes save automatically.</>} actions={renderCardSpinner('addon')}>
+            <FormSettingRow control={control} name="addon_base_url" label="Base URL" badge={<EnvOverrideIndicator show={envOverrides.includes('addon_base_url')} />} description={<>The public base URL clients use to reach your StreamNZB addon.</>}>
+              {(field) => (
+                <Input placeholder="http://localhost:7000" className={`h-9 ${controlWideClass}`} {...field} onBlur={blurCommit(field, 'addon_base_url')} />
+              )}
+            </FormSettingRow>
+            <FormSettingRow control={control} name="addon_port" label="Port" badge={<EnvOverrideIndicator show={envOverrides.includes('addon_port')} />} description={<>The local port where the addon server listens.</>}>
+              {(field) => (
+                <Input type="number" className={`h-9 ${controlMediumClass}`} {...field} onChange={e => field.onChange(e.target.valueAsNumber)} onBlur={blurCommit(field, 'addon_port')} />
+              )}
+            </FormSettingRow>
+          </SettingsCard>
 
-          <Card>
-            <CardHeader>
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1 max-w-104 space-y-0.5">
-                  <CardTitle>Database</CardTitle>
-                  <CardDescription>Where the library, NZB history, and metrics are stored. Changes are applied without a restart.</CardDescription>
-                </div>
-                <div className="shrink-0">{renderCardSpinner('database')}</div>
-              </div>
+          <SettingsCard title="Database" description={<>Where the library, NZB history, and metrics are stored. Changes are applied without a restart.</>} actions={renderCardSpinner('database')} notice={<>
               {(envOverrides.includes('database_driver') || envOverrides.includes('database_url')) && (
                 <div className="mt-1">
                   <EnvOverrideIndicator show message="Some settings are overwritten by environment variables (DATABASE_*) on restart." />
                 </div>
               )}
-            </CardHeader>
-            <CardContent>
-              <div className="rounded-md border border-border/60">
-                <FormField control={control} name="database_driver" render={({ field }) => (
-                  <FormItem className="rounded-none border-0 p-3">
-                    <div className={stackedFieldRowClass}>
-                      <FormLabel className={cn(labelClass, 'flex items-center gap-1.5 sm:flex-1')}>Backend <EnvOverrideIndicator show={envOverrides.includes('database_driver')} /></FormLabel>
-                      <FormControl>
-                        <select className={cn(selectClass, "overflow-hidden text-ellipsis whitespace-nowrap sm:max-w-56")} {...field} onChange={(e) => { field.onChange(e); commitDatabaseDriver() }}>
-                          <option value="sqlite">SQLite (default)</option>
-                          <option value="postgres">Postgres</option>
-                        </select>
-                      </FormControl>
-                    </div>
-                    <FormDescription className="mt-3">
-                      SQLite keeps everything in a local <code>streamnzb.db</code> and needs no setup. Switching to Postgres copies that file across, so your library and history come with you. Selecting Postgres saves once you fill in the connection string below.
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )} />
-                <FormField control={control} name="database_url" render={({ field }) => (
-                  <FormItem className="relative rounded-none border-0 p-3">
-                    <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                    <div className={stackedFieldRowClass}>
-                      <FormLabel className={cn(labelClass, 'flex items-center gap-1.5 sm:flex-1')}>Connection String <EnvOverrideIndicator show={envOverrides.includes('database_url')} /></FormLabel>
-                      <FormControl><Input placeholder="postgres://user:password@db-host:5432/streamnzb?sslmode=disable" disabled={!usingPostgres} className={`h-9 ${controlWideClass}`} {...field} value={field.value || ''} onBlur={commitDatabaseURL(field)} /></FormControl>
-                    </div>
-                    <FormDescription className="mt-3">
-                      The password is hidden here. Editing this field replaces the whole connection string, so include the password when you change it. Saving verifies the server is reachable, then switches over without a restart.
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )} />
-                <FormField control={control} name="nzb_history_retention_days" render={({ field }) => (
-                  <FormItem className="relative rounded-none border-0 p-3">
-                    <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                    <div className={stackedFieldRowClass}>
-                      <FormLabel className={cn(labelClass, 'sm:flex-1')}>NZB history retention (days)</FormLabel>
-                      <FormControl><Input type="number" min={0} max={3650} className={`h-9 ${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; const next = Number(v); field.onChange(v === '' ? 90 : Math.min(3650, Math.max(0, Number.isNaN(next) ? 90 : next))) }} onBlur={blurCommit(field, 'nzb_history_retention_days')} /></FormControl>
-                    </div>
-                    <FormDescription className="mt-3">Delete NZB history entries older than this many days on startup.</FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )} />
-              </div>
-            </CardContent>
-          </Card>
+            </>}>
+            <FormSettingRow control={control} name="database_driver" label="Backend" badge={<EnvOverrideIndicator show={envOverrides.includes('database_driver')} />} description={<>SQLite keeps everything in a local <code>streamnzb.db</code> and needs no setup. Switching to Postgres copies that file across, so your library and history come with you. Selecting Postgres saves once you fill in the connection string below.</>}>
+              {(field) => (
+                <Select className="overflow-hidden text-ellipsis whitespace-nowrap sm:max-w-56" {...field} onChange={(e) => { field.onChange(e); commitDatabaseDriver() }}>
+                <option value="sqlite">SQLite (default)</option>
+                <option value="postgres">Postgres</option>
+                </Select>
+              )}
+            </FormSettingRow>
+            <FormSettingRow control={control} name="database_url" label="Connection String" badge={<EnvOverrideIndicator show={envOverrides.includes('database_url')} />} description={<>The password is hidden here. Editing this field replaces the whole connection string, so include the password when you change it. Saving verifies the server is reachable, then switches over without a restart.</>}>
+              {(field) => (
+                <Input placeholder="postgres://user:password@db-host:5432/streamnzb?sslmode=disable" disabled={!usingPostgres} className={`h-9 ${controlWideClass}`} {...field} value={field.value || ''} onBlur={commitDatabaseURL(field)} />
+              )}
+            </FormSettingRow>
+            <FormSettingRow control={control} name="nzb_history_retention_days" label="NZB history retention (days)" description={<>Delete NZB history entries older than this many days on startup.</>}>
+              {(field) => (
+                <Input type="number" min={0} max={3650} className={`h-9 ${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; const next = Number(v); field.onChange(v === '' ? 90 : Math.min(3650, Math.max(0, Number.isNaN(next) ? 90 : next))) }} onBlur={blurCommit(field, 'nzb_history_retention_days')} />
+              )}
+            </FormSettingRow>
+          </SettingsCard>
 
         </div>
 
-        <Card>
-          <CardHeader>
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 flex-1 max-w-136 space-y-0.5">
-                <CardTitle>User-Agent</CardTitle>
-                <CardDescription>Custom User-Agent headers for indexer queries, NZB grabs, and provider-facing requests.</CardDescription>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                {renderCardSpinner('useragent')}
-                <Button type="button" variant="outline" size="sm" disabled={agentRefresh.busy} onClick={() => { void refreshUserAgents() }}>
-                  {agentRefresh.busy
-                    ? <Loader2 className="h-4 w-4 animate-spin" />
-                    : <RefreshCw className="h-4 w-4" />}
-                  Update to latest
-                </Button>
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent>
+        <SettingsCard title="User-Agent" description={<>Custom User-Agent headers for indexer queries, NZB grabs, and provider-facing requests.</>} actions={<>
+            {renderCardSpinner('useragent')}
+            <Button type="button" variant="outline" size="sm" disabled={agentRefresh.busy} onClick={() => { void refreshUserAgents() }}>
+              {agentRefresh.busy
+                ? <Loader2 className="h-4 w-4 animate-spin" />
+                : <RefreshCw className="h-4 w-4" />}
+              Update to latest
+            </Button>
+          </>}>
+          <SettingsCardBlock>
             {agentRefresh.message ? (
               <p className={cn('mb-3 text-sm', agentRefresh.error ? 'text-destructive' : 'text-muted-foreground')}>{agentRefresh.message}</p>
             ) : null}
-            <div className="rounded-md border border-border/60">
-              <FormField control={control} name="indexer_query_header" render={({ field }) => (
-                <FormItem className="rounded-none border-0 p-3">
-                  <div className={stackedFieldRowClass}>
-                    <FormLabel className={cn(labelClass, 'flex items-center gap-1.5 sm:flex-1')}>Indexer Query Header <EnvOverrideIndicator show={envOverrides.includes('indexer_query_header')} /></FormLabel>
-                    <FormControl><Input className={`h-9 ${controlWideClass}`} {...field} value={field.value || ''} placeholder="Prowlarr/2.3.0.5236" onBlur={blurCommit(field, 'indexer_query_header')} /></FormControl>
-                  </div>
-                  <FormDescription className="mt-3">Used for indexer search and capability requests.</FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )} />
-              <FormField control={control} name="indexer_grab_header" render={({ field }) => (
-                <FormItem className="relative rounded-none border-0 p-3">
-                  <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                  <div className={stackedFieldRowClass}>
-                    <FormLabel className={cn(labelClass, 'flex items-center gap-1.5 sm:flex-1')}>Indexer Grab Header <EnvOverrideIndicator show={envOverrides.includes('indexer_grab_header')} /></FormLabel>
-                    <FormControl><Input className={`h-9 ${controlWideClass}`} {...field} value={field.value || ''} placeholder="SABnzbd/4.5.5" onBlur={blurCommit(field, 'indexer_grab_header')} /></FormControl>
-                  </div>
-                  <FormDescription className="mt-3">Used when grabbing NZBs from indexers.</FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )} />
-              <FormField control={control} name="provider_header" render={({ field }) => (
-                <FormItem className="relative rounded-none border-0 p-3">
-                  <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                  <div className={stackedFieldRowClass}>
-                    <FormLabel className={cn(labelClass, 'flex items-center gap-1.5 sm:flex-1')}>Provider Header <EnvOverrideIndicator show={envOverrides.includes('provider_header')} /></FormLabel>
-                    <FormControl><Input className={`h-9 ${controlWideClass}`} {...field} value={field.value || ''} placeholder="VLC/1.2.3.4" onBlur={blurCommit(field, 'provider_header')} /></FormControl>
-                  </div>
-                  <FormDescription className="mt-3">Custom provider-facing User-Agent header.</FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )} />
-            </div>
-          </CardContent>
-        </Card>
+          </SettingsCardBlock>
+          <FormSettingRow control={control} name="indexer_query_header" label="Indexer Query Header" badge={<EnvOverrideIndicator show={envOverrides.includes('indexer_query_header')} />} description={<>Used for indexer search and capability requests.</>}>
+            {(field) => (
+              <Input className={`h-9 ${controlWideClass}`} {...field} value={field.value || ''} placeholder="Prowlarr/2.3.0.5236" onBlur={blurCommit(field, 'indexer_query_header')} />
+            )}
+          </FormSettingRow>
+          <FormSettingRow control={control} name="indexer_grab_header" label="Indexer Grab Header" badge={<EnvOverrideIndicator show={envOverrides.includes('indexer_grab_header')} />} description={<>Used when grabbing NZBs from indexers.</>}>
+            {(field) => (
+              <Input className={`h-9 ${controlWideClass}`} {...field} value={field.value || ''} placeholder="SABnzbd/4.5.5" onBlur={blurCommit(field, 'indexer_grab_header')} />
+            )}
+          </FormSettingRow>
+          <FormSettingRow control={control} name="provider_header" label="Provider Header" badge={<EnvOverrideIndicator show={envOverrides.includes('provider_header')} />} description={<>Custom provider-facing User-Agent header.</>}>
+            {(field) => (
+              <Input className={`h-9 ${controlWideClass}`} {...field} value={field.value || ''} placeholder="VLC/1.2.3.4" onBlur={blurCommit(field, 'provider_header')} />
+            )}
+          </FormSettingRow>
+        </SettingsCard>
 
         <ConfirmDialog
           open={!!confirmField}

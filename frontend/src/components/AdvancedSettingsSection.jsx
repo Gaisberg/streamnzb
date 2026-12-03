@@ -1,18 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { Loader2, Paintbrush, Copy, Check } from "lucide-react"
+import { FormSettingRow, SettingsCard, SettingsCardBlock } from "@/components/ui/setting"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
-import { Form, FormField, FormItem, FormLabel, FormControl, FormMessage, FormDescription } from "@/components/ui/form"
+
+import { Form } from "@/components/ui/form"
 import { PasswordInput } from "@/components/ui/password-input"
 import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { EnvOverrideIndicator } from "@/components/EnvOverrideIndicator"
 import { apiFetch } from '@/api'
 import { useFieldAutoSave } from '@/hooks/useFieldAutoSave'
 import { normalizeAvailNZBMode } from "@/lib/availnzb"
-import { cn, selectClass } from "@/lib/utils"
+
+import { Select } from "@/components/ui/select"
 
 const CARD_FIELDS = {
   admin: ['log_level', 'verbose_nntp_logging', 'search_debug_stream', 'keep_log_files'],
@@ -150,401 +152,203 @@ export const AdvancedSettingsSection = React.memo(function AdvancedSettingsSecti
       : null
   )
 
-  const stackedFieldRowClass = "flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
   const controlMediumClass = "w-full min-w-0 sm:max-w-40"
   const labelClass = "min-w-0 text-sm font-medium"
 
   return (
     <Form {...form}>
       <form className="space-y-6">
-        <div className="grid grid-cols-1 gap-6 2xl:grid-cols-2">
+        <div className="space-y-6">
           <div className="space-y-6">
-            <Card>
-              <CardHeader>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1 max-w-104 space-y-0.5">
-                    <CardTitle>Logs</CardTitle>
-                    <CardDescription>Log level and file retention. Changes save automatically.</CardDescription>
-                  </div>
-                  <div className="flex items-center gap-2">{renderCardSpinner('admin')}</div>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-4">
-                  <div className="rounded-md border border-border/60">
-                    <FormField control={control} name="log_level" render={({ field }) => (
-                      <FormItem className="rounded-none border-0 p-3">
-                        <div className={stackedFieldRowClass}>
-                          <FormLabel className={cn(labelClass, 'flex items-center gap-1.5 sm:flex-1')}>Log Level <EnvOverrideIndicator show={envOverrides.includes('log_level')} /></FormLabel>
-                          <FormControl>
-                            <select className={cn(selectClass, "overflow-hidden text-ellipsis whitespace-nowrap sm:max-w-56")} {...field} onChange={(e) => { field.onChange(e); commitField('log_level') }}>
-                              <option value="DEBUG">DEBUG</option>
-                              <option value="INFO">INFO</option>
-                              <option value="WARN">WARN</option>
-                              <option value="ERROR">ERROR</option>
-                            </select>
-                          </FormControl>
-                        </div>
-                        <FormDescription className="mt-3">Controls how verbose StreamNZB logging should be.</FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )} />
-                    <FormField control={control} name="verbose_nntp_logging" render={({ field }) => (
-                      <FormItem className="relative rounded-none border-0 p-3">
-                        <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                        <div className={stackedFieldRowClass}>
-                          <div className="sm:flex-1">
-                            <FormLabel className={labelClass}>Verbose NNTP logging</FormLabel>
-                          </div>
-                          <FormControl>
-                            <Switch
-                              checked={field.value === true}
-                              onCheckedChange={(checked) => { field.onChange(checked); commitField('verbose_nntp_logging') }}
-                            />
-                          </FormControl>
-                        </div>
-                        <FormDescription className="mt-3">Include low-level NNTP connection and pool logs in DEBUG output.</FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )} />
-                    <FormField control={control} name="search_debug_stream" render={({ field }) => (
-                      <FormItem className="relative rounded-none border-0 p-3">
-                        <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                        <div className={stackedFieldRowClass}>
-                          <div className="sm:flex-1">
-                            <FormLabel className={labelClass}>Search debug stream</FormLabel>
-                          </div>
-                          <FormControl>
-                            <Switch
-                              checked={field.value === true}
-                              onCheckedChange={(checked) => { field.onChange(checked); commitField('search_debug_stream') }}
-                            />
-                          </FormControl>
-                        </div>
-                        <FormDescription className="mt-3">Prepend a debug result to stream responses showing indexer timings and what filtering dropped. Selecting it plays the top real result.</FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )} />
-                    <FormField control={control} name="keep_log_files" render={({ field }) => (
-                      <FormItem className="relative rounded-none border-0 p-3">
-                        <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                        <div className={stackedFieldRowClass}>
-                          <FormLabel className={cn(labelClass, 'flex items-center gap-1.5 sm:flex-1')}>Keep log files <EnvOverrideIndicator show={envOverrides.includes('keep_log_files')} /></FormLabel>
-                          <FormControl><Input type="number" min={1} max={50} className={`h-9 ${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; field.onChange(v === '' ? 9 : Math.min(50, Math.max(1, Number(v) || 9))) }} onBlur={blurCommit(field, 'keep_log_files')} /></FormControl>
-                        </div>
-                        <FormDescription className="mt-3">Number of log files to keep. Oldest rotated logs are purged on restart.</FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )} />
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
+            <SettingsCard title="Logs" description={<>Log level and file retention. Changes save automatically.</>} actions={renderCardSpinner('admin')}>
+              <FormSettingRow control={control} name="log_level" label="Log Level" badge={<EnvOverrideIndicator show={envOverrides.includes('log_level')} />} description={<>Controls how verbose StreamNZB logging should be.</>}>
+                {(field) => (
+                  <Select className="overflow-hidden text-ellipsis whitespace-nowrap sm:max-w-56" {...field} onChange={(e) => { field.onChange(e); commitField('log_level') }}>
+                  <option value="DEBUG">DEBUG</option>
+                  <option value="INFO">INFO</option>
+                  <option value="WARN">WARN</option>
+                  <option value="ERROR">ERROR</option>
+                  </Select>
+                )}
+              </FormSettingRow>
+              <FormSettingRow control={control} name="verbose_nntp_logging" label="Verbose NNTP logging" description={<>Include low-level NNTP connection and pool logs in DEBUG output.</>}>
+                {(field) => (
+                  <Switch
+                  checked={field.value === true}
+                  onCheckedChange={(checked) => { field.onChange(checked); commitField('verbose_nntp_logging') }}
+                  />
+                )}
+              </FormSettingRow>
+              <FormSettingRow control={control} name="search_debug_stream" label="Search debug stream" description={<>Prepend a debug result to stream responses showing indexer timings and what filtering dropped. Selecting it plays the top real result.</>}>
+                {(field) => (
+                  <Switch
+                  checked={field.value === true}
+                  onCheckedChange={(checked) => { field.onChange(checked); commitField('search_debug_stream') }}
+                  />
+                )}
+              </FormSettingRow>
+              <FormSettingRow control={control} name="keep_log_files" label="Keep log files" badge={<EnvOverrideIndicator show={envOverrides.includes('keep_log_files')} />} description={<>Number of log files to keep. Oldest rotated logs are purged on restart.</>}>
+                {(field) => (
+                  <Input type="number" min={1} max={50} className={`h-9 ${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; field.onChange(v === '' ? 9 : Math.min(50, Math.max(1, Number(v) || 9))) }} onBlur={blurCommit(field, 'keep_log_files')} />
+                )}
+              </FormSettingRow>
+            </SettingsCard>
 
-            <Card>
-              <CardHeader>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1 max-w-120 space-y-0.5">
-                    <CardTitle>Playback</CardTitle>
-                    <CardDescription>Startup behavior before the first playable response is sent.</CardDescription>
-                  </div>
-                  <div className="shrink-0">{renderCardSpinner('playback')}</div>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <div className="rounded-md border border-border/60">
-                  <FormField control={control} name="playback_startup_timeout_seconds" render={({ field }) => (
-                    <FormItem className="rounded-none border-0 p-3">
-                      <div className={stackedFieldRowClass}>
-                        <FormLabel className={cn(labelClass, 'sm:flex-1')}>Playback startup timeout (s)</FormLabel>
-                        <FormControl><Input type="number" min={1} max={60} className={`h-9 ${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; const next = Number(v); field.onChange(v === '' ? 5 : Math.min(60, Math.max(1, Number.isNaN(next) ? 5 : next))) }} onBlur={blurCommit(field, 'playback_startup_timeout_seconds')} /></FormControl>
-                      </div>
-                      <FormDescription className="mt-3">How long StreamNZB waits for the initial playback probe/open before failing over to the next release. Higher values reduce false startup timeouts but delay failover.</FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
-                  <FormField control={control} name="session_ttl_minutes" render={({ field }) => (
-                    <FormItem className="relative rounded-none border-0 p-3">
-                      <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                      <div className={stackedFieldRowClass}>
-                        <FormLabel className={cn(labelClass, 'sm:flex-1')}>Session inactive TTL (m)</FormLabel>
-                        <FormControl>
-                          <Input
-                            type="number"
-                            min={1}
-                            max={1440}
-                            className={`h-9 ${controlMediumClass}`}
-                            {...field}
-                            value={field.value ?? ''}
-                            onChange={e => {
-                              const v = e.target.value;
-                              const next = Number(v);
-                              field.onChange(v === '' ? 30 : Math.min(1440, Math.max(1, Number.isNaN(next) ? 30 : next)))
-                            }}
-                            onBlur={blurCommit(field, 'session_ttl_minutes')}
-                          />
-                        </FormControl>
-                      </div>
-                      <FormDescription className="mt-3">
-                        How long inactive or deferred catalog sessions stay in memory before being evicted.
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
-                  <FormField control={control} name="session_post_playback_ttl_minutes" render={({ field }) => (
-                    <FormItem className="relative rounded-none border-0 p-3">
-                      <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                      <div className={stackedFieldRowClass}>
-                        <FormLabel className={cn(labelClass, 'sm:flex-1')}>Paused playback TTL (m)</FormLabel>
-                        <FormControl>
-                          <Input
-                            type="number"
-                            min={1}
-                            max={1440}
-                            className={`h-9 ${controlMediumClass}`}
-                            {...field}
-                            value={field.value ?? ''}
-                            onChange={e => {
-                              const v = e.target.value;
-                              const next = Number(v);
-                              field.onChange(v === '' ? 240 : Math.min(1440, Math.max(1, Number.isNaN(next) ? 240 : next)))
-                            }}
-                            onBlur={blurCommit(field, 'session_post_playback_ttl_minutes')}
-                          />
-                        </FormControl>
-                      </div>
-                      <FormDescription className="mt-3">
-                        How long a session stays in memory after active playback ends (e.g. when paused). Keeping this long prevents needing to reload the catalog to resume.
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
-                  <FormField control={control} name="mute_error_video" render={({ field }) => (
-                    <FormItem className="relative rounded-none border-0 p-3">
-                      <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                      <div className={stackedFieldRowClass}>
-                        <div className="sm:flex-1">
-                          <FormLabel className={labelClass}>Mute error video</FormLabel>
-                        </div>
-                        <FormControl>
-                          <Switch
-                            checked={field.value === true}
-                            onCheckedChange={(checked) => { field.onChange(checked === true); commitField('mute_error_video') }}
-                          />
-                        </FormControl>
-                      </div>
-                      <FormDescription className="mt-3">
-                        Mutes the audio of the "Failed to start video" playback stream played when all releases fail.
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
-                  <FormField control={control} name="preload_article_census" render={({ field }) => (
-                    <FormItem className="relative rounded-none border-0 p-3">
-                      <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                      <div className={stackedFieldRowClass}>
-                        <div className="sm:flex-1">
-                          <FormLabel className={labelClass}>Check every article when preloading</FormLabel>
-                        </div>
-                        <FormControl>
-                          <Switch
-                            checked={field.value === true}
-                            onCheckedChange={(checked) => { field.onChange(checked === true); commitField('preload_article_census') }}
-                          />
-                        </FormControl>
-                      </div>
-                      <FormDescription className="mt-3">
-                        Preloading normally checks a sample of a release's articles. On, it asks about every one — in an order that keeps any part it reaches representative of the whole file — so a hole in the middle sends the player to the next release instead of ending playback on the first seek into it. Applies to RAR archive releases, which is where the check has volumes to walk; direct and 7z releases are checked as before. Costs STAT connections and a few more seconds per preloaded candidate.
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
-                </div>
-              </CardContent>
-            </Card>
+            <SettingsCard title="Playback" description={<>Startup behavior before the first playable response is sent.</>} actions={renderCardSpinner('playback')}>
+              <FormSettingRow control={control} name="playback_startup_timeout_seconds" label="Playback startup timeout (s)" description={<>How long StreamNZB waits for the initial playback probe/open before failing over to the next release. Higher values reduce false startup timeouts but delay failover.</>}>
+                {(field) => (
+                  <Input type="number" min={1} max={60} className={`h-9 ${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; const next = Number(v); field.onChange(v === '' ? 5 : Math.min(60, Math.max(1, Number.isNaN(next) ? 5 : next))) }} onBlur={blurCommit(field, 'playback_startup_timeout_seconds')} />
+                )}
+              </FormSettingRow>
+              <FormSettingRow control={control} name="session_ttl_minutes" label="Session inactive TTL (m)" description={<>How long inactive or deferred catalog sessions stay in memory before being evicted.</>}>
+                {(field) => (
+                  <Input
+                  type="number"
+                  min={1}
+                  max={1440}
+                  className={`h-9 ${controlMediumClass}`}
+                  {...field}
+                  value={field.value ?? ''}
+                  onChange={e => {
+                  const v = e.target.value;
+                  const next = Number(v);
+                  field.onChange(v === '' ? 30 : Math.min(1440, Math.max(1, Number.isNaN(next) ? 30 : next)))
+                  }}
+                  onBlur={blurCommit(field, 'session_ttl_minutes')}
+                  />
+                )}
+              </FormSettingRow>
+              <FormSettingRow control={control} name="session_post_playback_ttl_minutes" label="Paused playback TTL (m)" description={<>How long a session stays in memory after active playback ends (e.g. when paused). Keeping this long prevents needing to reload the catalog to resume.</>}>
+                {(field) => (
+                  <Input
+                  type="number"
+                  min={1}
+                  max={1440}
+                  className={`h-9 ${controlMediumClass}`}
+                  {...field}
+                  value={field.value ?? ''}
+                  onChange={e => {
+                  const v = e.target.value;
+                  const next = Number(v);
+                  field.onChange(v === '' ? 240 : Math.min(1440, Math.max(1, Number.isNaN(next) ? 240 : next)))
+                  }}
+                  onBlur={blurCommit(field, 'session_post_playback_ttl_minutes')}
+                  />
+                )}
+              </FormSettingRow>
+              <FormSettingRow control={control} name="mute_error_video" label="Mute error video" description={<>Mutes the audio of the "Failed to start video" playback stream played when all releases fail.</>}>
+                {(field) => (
+                  <Switch
+                  checked={field.value === true}
+                  onCheckedChange={(checked) => { field.onChange(checked === true); commitField('mute_error_video') }}
+                  />
+                )}
+              </FormSettingRow>
+              <FormSettingRow control={control} name="preload_article_census" label="Check every article when preloading" description={<>Preloading normally checks a sample of a release's articles. On, it asks about every one — in an order that keeps any part it reaches representative of the whole file — so a hole in the middle sends the player to the next release instead of ending playback on the first seek into it. Applies to RAR archive releases, which is where the check has volumes to walk; direct and 7z releases are checked as before. Costs STAT connections and a few more seconds per preloaded candidate.</>}>
+                {(field) => (
+                  <Switch
+                  checked={field.value === true}
+                  onCheckedChange={(checked) => { field.onChange(checked === true); commitField('preload_article_census') }}
+                  />
+                )}
+              </FormSettingRow>
+            </SettingsCard>
 
           </div>
 
           <div className="space-y-6">
-            <Card>
-              <CardHeader>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1 max-w-104 space-y-0.5">
-                    <CardTitle>AvailNZB</CardTitle>
-                    <CardDescription>Configure how StreamNZB interacts with AvailNZB.</CardDescription>
-                  </div>
-                  <div className="shrink-0">{renderCardSpinner('availnzb')}</div>
+            <SettingsCard title="AvailNZB" description={<>Configure how StreamNZB interacts with AvailNZB.</>} actions={renderCardSpinner('availnzb')}>
+              <FormSettingRow control={control} name="availnzb_mode" label="AvailNZB mode" description={<>Off by default. Turning this on contacts <span className="font-mono">check.snzb.stream</span> to register an anonymous API key, then shares playback success and failure so the community database stays current. While it is off StreamNZB never contacts AvailNZB.</>}>
+                {(field) => (
+                  <Switch
+                  checked={normalizeAvailNZBMode(field.value) === 'on'}
+                  onCheckedChange={(checked) => { field.onChange(checked ? 'on' : 'off'); commitField('availnzb_mode') }}
+                  />
+                )}
+              </FormSettingRow>
+              <SettingsCardBlock>
+                <div className="flex items-center justify-between gap-2">
+                  <label className={labelClass}>AvailNZB API Key</label>
+                  {availKeyInfo.status?.trust_level && (
+                    <span className="text-xs text-muted-foreground">
+                      Trust level: <strong className="capitalize text-foreground">{availKeyInfo.status.trust_level}</strong>
+                    </span>
+                  )}
                 </div>
-              </CardHeader>
-              <CardContent>
-                <div className="rounded-md border border-border/60">
-                  <FormField control={control} name="availnzb_mode" render={({ field }) => (
-                    <FormItem className="rounded-none border-0 p-3">
-                      <div className={stackedFieldRowClass}>
-                        <div className="sm:flex-1">
-                          <FormLabel className={labelClass}>AvailNZB mode</FormLabel>
-                        </div>
-                        <FormControl>
-                          <Switch
-                            checked={normalizeAvailNZBMode(field.value) === 'on'}
-                            onCheckedChange={(checked) => { field.onChange(checked ? 'on' : 'off'); commitField('availnzb_mode') }}
-                          />
-                        </FormControl>
-                      </div>
-                      <FormDescription className="mt-3">Off by default. Turning this on contacts <span className="font-mono">check.snzb.stream</span> to register an anonymous API key, then shares playback success and failure so the community database stays current. While it is off StreamNZB never contacts AvailNZB.</FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
-                  <div className="relative rounded-none border-0 p-3">
-                    <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <label className={labelClass}>AvailNZB API Key</label>
-                        {availKeyInfo.status?.trust_level && (
-                          <span className="text-xs text-muted-foreground">
-                            Trust level: <strong className="capitalize text-foreground">{availKeyInfo.status.trust_level}</strong>
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <div className="flex-1">
-                          <PasswordInput
-                            readOnly
-                            value={availKeyInfo.key || (availKeyInfo.loading ? 'Loading key...' : 'Generated when AvailNZB is enabled')}
-                            className="h-9 w-full font-mono text-xs"
-                          />
-                        </div>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={!availKeyInfo.key}
-                          onClick={handleCopyKey}
-                          className="h-9 shrink-0 gap-1.5 px-3"
-                        >
-                          {copiedKey ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-                          {copiedKey ? 'Copied' : 'Copy'}
-                        </Button>
-                      </div>
-                      <p className="text-xs text-muted-foreground mt-2">
-                        Your unique AvailNZB client API key. Used to contribute to and query the community availability database.
-                      </p>
-                    </div>
+                <div className="flex items-center gap-2">
+                  <div className="flex-1">
+                    <PasswordInput
+                      readOnly
+                      value={availKeyInfo.key || (availKeyInfo.loading ? 'Loading key...' : 'Generated when AvailNZB is enabled')}
+                      className="h-9 w-full font-mono text-xs"
+                    />
                   </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!availKeyInfo.key}
+                    onClick={handleCopyKey}
+                    className="h-9 shrink-0 gap-1.5 px-3"
+                  >
+                    {copiedKey ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedKey ? 'Copied' : 'Copy'}
+                  </Button>
                 </div>
-              </CardContent>
-            </Card>
+                <p className="max-w-prose text-xs text-muted-foreground">
+                  Your unique AvailNZB client API key. Used to contribute to and query the community availability database.
+                </p>
+              </SettingsCardBlock>
+            </SettingsCard>
 
-            <Card>
-              <CardHeader>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1 max-w-120 space-y-0.5">
-                    <CardTitle>Memory & Cache</CardTitle>
-                    <CardDescription>Runtime memory limits and search cache maintenance.</CardDescription>
-                  </div>
-                  <div className="shrink-0">{renderCardSpinner('memory')}</div>
+            <SettingsCard title="Memory & Cache" description={<>Runtime memory limits and search cache maintenance.</>} actions={renderCardSpinner('memory')}>
+              <FormSettingRow control={control} name="memory_limit_mb" label="Memory limit (MB)" description={<>Soft limit on total process memory (0 = no limit). Segment cache uses 80% of this. Restart required.</>}>
+                {(field) => (
+                  <Input type="number" min={0} className={`h-9 ${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; field.onChange(v === '' ? 0 : Number(v) || 0) }} onBlur={handleMemoryLimitBlur(field)} />
+                )}
+              </FormSettingRow>
+              <SettingsCardBlock className="flex items-center justify-between gap-4 space-y-0">
+                <div className="min-w-0 space-y-1">
+                  <div className="text-sm font-medium">Clear cache</div>
+                  <p className="max-w-prose text-xs text-muted-foreground">Clears the in-memory playlist and raw search caches immediately.</p>
                 </div>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <div className="rounded-md border border-border/60">
-                  <FormField control={control} name="memory_limit_mb" render={({ field }) => (
-                    <FormItem className="rounded-none border-0 p-3">
-                      <div className={stackedFieldRowClass}>
-                        <FormLabel className={cn(labelClass, 'sm:flex-1')}>Memory limit (MB)</FormLabel>
-                        <FormControl><Input type="number" min={0} className={`h-9 ${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; field.onChange(v === '' ? 0 : Number(v) || 0) }} onBlur={handleMemoryLimitBlur(field)} /></FormControl>
-                      </div>
-                      <FormDescription className="mt-3">Soft limit on total process memory (0 = no limit). Segment cache uses 80% of this. Restart required.</FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
-                </div>
-                <div className="rounded-md border border-border/60 p-3">
-                  <div className="flex items-center justify-between gap-4">
-                    <div className="space-y-0.5">
-                      <div className="text-sm font-medium">Clear cache</div>
-                    </div>
-                    <Button type="button" variant="destructive" onClick={() => setShowClearCacheConfirm(true)} disabled={clearingCache} className="h-9 shrink-0 gap-2">
-                      {clearingCache ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paintbrush className="h-4 w-4" />}
-                      Clear
-                    </Button>
-                  </div>
-                  <div className="mt-3 text-sm text-muted-foreground">Clears the in-memory playlist and raw search caches immediately.</div>
-                </div>
-              </CardContent>
-            </Card>
+                <Button type="button" variant="destructive" size="sm" onClick={() => setShowClearCacheConfirm(true)} disabled={clearingCache} className="shrink-0">
+                  {clearingCache ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paintbrush className="h-4 w-4" />}
+                  Clear
+                </Button>
+              </SettingsCardBlock>
+            </SettingsCard>
           </div>
         </div>
 
         {/* Full width rather than a grid column: every row here puts its
             control far right of a long label, which a half-width column
             squeezed into wrapped copy and a cramped row on wide screens. */}
-        <Card>
-          <CardHeader>
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <CardTitle>Library & Pre-Indexer Engine</CardTitle>
-                <CardDescription>Cache NZBs and probed archive blueprints locally to serve repeated requests in &lt; 5ms with 0 indexer API calls.</CardDescription>
-              </div>
-              <div className="shrink-0">{renderCardSpinner('library')}</div>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="rounded-md border border-border/60">
-              <FormField control={control} name="library_search_mode" render={({ field }) => (
-                <FormItem className="rounded-none border-0 p-3">
-                  <div className={stackedFieldRowClass}>
-                    <div className="sm:flex-1">
-                      <FormLabel className={labelClass}>Library Search Priority</FormLabel>
-                    </div>
-                    <FormControl>
-                      <select className={cn(selectClass, "overflow-hidden text-ellipsis whitespace-nowrap sm:max-w-56")} {...field} onChange={(e) => { field.onChange(e); commitField('library_search_mode') }}>
-                        <option value="library_first">Library First (Fastest)</option>
-                        <option value="combine">Combine Library + Indexers</option>
-                        <option value="fallback_only">Fallback to Library</option>
-                        <option value="disabled">Disabled</option>
-                      </select>
-                    </FormControl>
-                  </div>
-                  <FormDescription className="mt-3">Controls whether StreamNZB searches the local library database before making Newznab HTTP API calls.</FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )} />
-              <FormField control={control} name="library_auto_save" render={({ field }) => (
-                <FormItem className="relative rounded-none border-0 p-3">
-                  <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                  <div className={stackedFieldRowClass}>
-                    <div className="sm:flex-1">
-                      <FormLabel className={labelClass}>Auto-Cache Playback Releases</FormLabel>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        checked={field.value !== false}
-                        onCheckedChange={(checked) => { field.onChange(checked); commitField('library_auto_save') }}
-                      />
-                    </FormControl>
-                  </div>
-                  <FormDescription className="mt-3">Automatically store NZB files and probed RAR/7z blueprints in the library when playback completes.</FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )} />
-              <FormField control={control} name="library_max_items" render={({ field }) => (
-                <FormItem className="relative rounded-none border-0 p-3">
-                  <div className="absolute left-3 right-3 top-0 border-t border-border/60" />
-                  <div className={stackedFieldRowClass}>
-                    <div className="sm:flex-1">
-                      <FormLabel className={labelClass}>Max Cached Items</FormLabel>
-                    </div>
-                    <FormControl>
-                      <Input type="number" min={10} max={100000} {...field} onChange={e => field.onChange(Number(e.target.value))} onBlur={blurCommit(field, 'library_max_items')} className={`h-9 font-mono text-xs ${controlMediumClass}`} />
-                    </FormControl>
-                  </div>
-                  <FormDescription className="mt-3">Maximum releases to store before LRU eviction deletes oldest entries. Default 5000.</FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )} />
-            </div>
-          </CardContent>
-        </Card>
+        <SettingsCard title="Library & Pre-Indexer Engine" description={<>Cache NZBs and probed archive blueprints locally to serve repeated requests in &lt; 5ms with 0 indexer API calls.</>} actions={renderCardSpinner('library')}>
+          <FormSettingRow control={control} name="library_search_mode" label="Library Search Priority" description={<>Controls whether StreamNZB searches the local library database before making Newznab HTTP API calls.</>}>
+            {(field) => (
+              <Select className="overflow-hidden text-ellipsis whitespace-nowrap sm:max-w-56" {...field} onChange={(e) => { field.onChange(e); commitField('library_search_mode') }}>
+              <option value="library_first">Library First (Fastest)</option>
+              <option value="combine">Combine Library + Indexers</option>
+              <option value="fallback_only">Fallback to Library</option>
+              <option value="disabled">Disabled</option>
+              </Select>
+            )}
+          </FormSettingRow>
+          <FormSettingRow control={control} name="library_auto_save" label="Auto-Cache Playback Releases" description={<>Automatically store NZB files and probed RAR/7z blueprints in the library when playback completes.</>}>
+            {(field) => (
+              <Switch
+              checked={field.value !== false}
+              onCheckedChange={(checked) => { field.onChange(checked); commitField('library_auto_save') }}
+              />
+            )}
+          </FormSettingRow>
+          <FormSettingRow control={control} name="library_max_items" label="Max Cached Items" description={<>Maximum releases to store before LRU eviction deletes oldest entries. Default 5000.</>}>
+            {(field) => (
+              <Input type="number" min={10} max={100000} {...field} onChange={e => field.onChange(Number(e.target.value))} onBlur={blurCommit(field, 'library_max_items')} className={`h-9 font-mono text-xs ${controlMediumClass}`} />
+            )}
+          </FormSettingRow>
+        </SettingsCard>
 
         <ConfirmDialog
           open={showRestartConfirm}

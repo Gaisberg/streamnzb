@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 
 	"streamnzb/pkg/auth"
@@ -310,12 +311,26 @@ func (s *Server) handlePutStreamConfigs(w http.ResponseWriter, r *http.Request) 
 	// reload landing mid-loop would otherwise sync half the streams against the
 	// old provider list and half against the new one.
 	live := s.Config()
-	var (
-		errors  []string
-		updated bool
-	)
+	// Refusals are keyed streams.<name>.<field> so the editor can mark the
+	// tab at fault; they used to be a list of sentences written after the
+	// status line, which the browser then read as plain text.
+	fieldErrors := map[string]string{}
+	fail := func(username, field, message string) {
+		fieldErrors["streams."+username+"."+field] = message
+	}
+	known := streamReferenceNames(live)
+	updated := false
 	for username, dc := range streamConfigs {
 		if username == s.adminUsername() {
+			continue
+		}
+		// References are checked here, where they are written: a stream bound
+		// to a plan or profile that does not exist used to be stored, and then
+		// refused every later Filters, Formatting, Metadata or Search plans
+		// save with an error that named neither the stream nor the plan.
+		if checkStreamReferences(known, dc.MovieSearchQueries, dc.SeriesSearchQueries, dc.FilterProfileName, dc.FilterProfileByType, dc.MetadataProfileName, dc.FormatProfileName, func(field, message string) {
+			fail(username, field, message)
+		}) {
 			continue
 		}
 		providerSelections := append([]string(nil), dc.ProviderSelections...)
@@ -335,11 +350,11 @@ func (s *Server) handlePutStreamConfigs(w http.ResponseWriter, r *http.Request) 
 		// An empty provider list means "every provider" downstream, so disabling
 		// all of them would silently do the opposite of what was asked.
 		if len(providerSelections) > 0 && len(disabledProviders) == len(providerSelections) {
-			errors = append(errors, fmt.Sprintf("Stream %s must keep at least one provider enabled", username))
+			fail(username, "providers", fmt.Sprintf("Stream %s must keep at least one provider enabled", username))
 			continue
 		}
 		if err := stremio.ValidateResultTemplates(dc.ResultNameTemplate, dc.ResultDescriptionTemplate); err != nil {
-			errors = append(errors, fmt.Sprintf("Invalid result format for %s: %v", username, err))
+			fail(username, "result_name_template", fmt.Sprintf("Invalid result format for %s: %v", username, err))
 			continue
 		}
 		if err := s.streamManager.UpdateStreamConfig(username, &auth.Stream{
@@ -372,7 +387,7 @@ func (s *Server) handlePutStreamConfigs(w http.ResponseWriter, r *http.Request) 
 			SimklScrobble:             dc.SimklScrobble,
 			MDBListScrobble:           dc.MDBListScrobble,
 		}); err != nil {
-			errors = append(errors, fmt.Sprintf("Failed to update stream config for %s: %v", username, err))
+			fail(username, "stream", fmt.Sprintf("Failed to update stream config for %s: %v", username, err))
 			continue
 		}
 		updated = true
@@ -384,12 +399,18 @@ func (s *Server) handlePutStreamConfigs(w http.ResponseWriter, r *http.Request) 
 		// Stream settings live in the config, so open pages need the new copy.
 		s.broadcastConfig()
 	}
-	if len(errors) > 0 {
-		w.WriteHeader(http.StatusBadRequest)
-		writeJSON(w, http.StatusOK, map[string]interface{}{
+	if len(fieldErrors) > 0 {
+		// The message is a real reason (the first, in a stable order), so the
+		// editor's banner says what to fix rather than that something failed.
+		keys := make([]string, 0, len(fieldErrors))
+		for key := range fieldErrors {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{
 			"status":  "error",
-			"message": "Some stream configs failed to save",
-			"errors":  errors,
+			"message": fieldErrors[keys[0]],
+			"errors":  fieldErrors,
 		})
 		return
 	}
@@ -397,4 +418,64 @@ func (s *Server) handlePutStreamConfigs(w http.ResponseWriter, r *http.Request) 
 		"status":  "success",
 		"message": "Stream configurations saved successfully. Search cache cleared.",
 	})
+}
+
+// streamReferenceSets are the names a stream may bind, lowercased.
+type streamReferenceSets struct {
+	movieQueries, seriesQueries, filters, metadata, formats map[string]bool
+}
+
+func streamReferenceNames(cfg *config.Config) streamReferenceSets {
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
+	return streamReferenceSets{
+		movieQueries:  lowerNameSet(cfg.MovieSearchQueries, func(x config.SearchQueryConfig) string { return x.Name }),
+		seriesQueries: lowerNameSet(cfg.SeriesSearchQueries, func(x config.SearchQueryConfig) string { return x.Name }),
+		filters:       lowerNameSet(cfg.FilterProfiles, func(x config.FilterProfileConfig) string { return x.Name }),
+		metadata:      lowerNameSet(cfg.MetadataProfiles, func(x config.MetadataProfileConfig) string { return x.Name }),
+		formats:       lowerNameSet(cfg.FormatProfiles, func(x config.FormatProfileConfig) string { return x.Name }),
+	}
+}
+
+// checkStreamReferences reports, through fail, every plan or profile a stream
+// binds that does not exist, and whether there was any. Empty names mean "none
+// bound" and are fine.
+func checkStreamReferences(known streamReferenceSets, movie, series []string, filter string, filterByType map[string]string, metadata, format string, fail func(field, message string)) bool {
+	missing := false
+	has := func(set map[string]bool, name string) bool {
+		name = strings.ToLower(strings.TrimSpace(name))
+		return name == "" || set[name]
+	}
+	for _, name := range movie {
+		if !has(known.movieQueries, name) {
+			fail("movie_search_queries", fmt.Sprintf("Movie search plan %q does not exist", name))
+			missing = true
+		}
+	}
+	for _, name := range series {
+		if !has(known.seriesQueries, name) {
+			fail("series_search_queries", fmt.Sprintf("TV search plan %q does not exist", name))
+			missing = true
+		}
+	}
+	if !has(known.filters, filter) {
+		fail("filter_profile_name", fmt.Sprintf("Filter profile %q does not exist", filter))
+		missing = true
+	}
+	for kind, name := range filterByType {
+		if !has(known.filters, name) {
+			fail("filter_profile_by_type", fmt.Sprintf("Filter profile %q (for %s) does not exist", name, kind))
+			missing = true
+		}
+	}
+	if !has(known.metadata, metadata) {
+		fail("metadata_profile_name", fmt.Sprintf("Metadata profile %q does not exist", metadata))
+		missing = true
+	}
+	if !has(known.formats, format) {
+		fail("format_profile_name", fmt.Sprintf("Format profile %q does not exist", format))
+		missing = true
+	}
+	return missing
 }

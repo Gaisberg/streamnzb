@@ -184,6 +184,43 @@ func TestAVoidHeaderIsNeverSplitAcrossResponses(t *testing.T) {
 	}
 }
 
+// The other edge: when the hole ends just inside the header of the element it
+// damaged, the Void header written at that element's start runs past the hole.
+// A request starting after the hole must still serve the rest of it.
+func TestAVoidHeaderPastTheHoleIsServedFromEitherSide(t *testing.T) {
+	f := buildFixture(t, fixtureOpts{})
+	second := f.blockIn(1, 1)
+	hole := Range{Start: f.blockIn(1, 0).payloadStart + 16, End: second.start + 1}
+	holed := punch(f.data, hole)
+	holes := []Range{hole}
+
+	edits, err := Analyze(readerAt(holed), int64(len(holed)), hole, holes)
+	if err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	var past bool
+	for _, e := range edits {
+		past = past || e.Offset+int64(len(e.Bytes)) > hole.End
+	}
+	if !past {
+		t.Fatalf("fixture layout changed: no edit runs past the hole end %d (%v)", hole.End, edits)
+	}
+
+	cache := NewPatchCache()
+	crossing := serve(t, holed, holes, cache, hole.End-100, 200)
+	after := serve(t, holed, holes, cache, hole.End, 100)
+	if !bytes.Equal(crossing[100:], after) {
+		t.Fatalf("bytes past the hole depend on where the request started: crossing % x, starting % x",
+			crossing[100:104], after[:4])
+	}
+
+	// A fresh cache too: the request that starts after the hole has to run the
+	// analysis itself rather than rely on one that crossed it.
+	if fresh := serve(t, holed, holes, NewPatchCache(), hole.End, 100); !bytes.Equal(fresh, after) {
+		t.Fatalf("a request after the hole served % x without a warm cache, % x with one", fresh[:4], after[:4])
+	}
+}
+
 // lateStream is a stream that learns about a hole the way the loader does: when
 // a read first delivers a byte from inside it, and never before. Like the
 // loader it reads segment by segment, so no read crosses the start of a hole —

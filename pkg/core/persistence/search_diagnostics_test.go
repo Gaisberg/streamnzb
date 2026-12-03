@@ -122,3 +122,33 @@ func TestDeleteSearchDiagnosticsScopesToStream(t *testing.T) {
 		t.Fatalf("expected no diagnostics, got %d", len(rest))
 	}
 }
+
+// The History page pages diagnostics like attempts: since bounds the
+// timeframe and offset reaches past the newest page, so "All time" really is.
+func TestListSearchDiagnosticsSinceAndOffset(t *testing.T) {
+	mgr := newTestStateManager(t)
+	base := time.Unix(1700000000, 0)
+	for i := 0; i < 5; i++ {
+		mgr.RecordSearchDiagnostic(SearchDiagnostic{
+			CreatedAt:   base.Add(time.Duration(i) * time.Hour),
+			ContentType: "movie",
+			ContentID:   fmt.Sprintf("tt%d", i),
+			Payload:     `{}`,
+		})
+	}
+	page2, err := mgr.ListSearchDiagnostics(ListSearchDiagnosticsOptions{Limit: 2, Offset: 2})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(page2) != 2 || page2[0].ContentID != "tt2" || page2[1].ContentID != "tt1" {
+		t.Fatalf("offset page = %+v", page2)
+	}
+	since := base.Add(3 * time.Hour)
+	recent, err := mgr.ListSearchDiagnostics(ListSearchDiagnosticsOptions{Since: &since})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(recent) != 2 {
+		t.Fatalf("since kept %d rows, want 2", len(recent))
+	}
+}

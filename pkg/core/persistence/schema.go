@@ -326,6 +326,10 @@ var addedColumns = []addedColumn{
 	// Rows written before this have neither; a later save fills them in.
 	{"library_nzbs", "poster", "{TEXT}"},
 	{"library_nzbs", "usenet_date", "{TEXT}"},
+	// AirDate of the episode a row holds, YYYY-MM-DD, for releases named
+	// by date (daily shows). Empty for everything else. A row with a date
+	// and no episode number is offered only to a request for that date.
+	{"library_nzbs", "air_date", "{TEXT}"},
 	{"nzb_attempts", "preload", "{INT} NOT NULL DEFAULT 0"},
 	{"nzb_attempts", "served_file", "{TEXT}"},
 	{"nzb_attempts", "match_type", "{TEXT}"},

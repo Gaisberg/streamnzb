@@ -184,3 +184,25 @@ func TestReleaseAirDate(t *testing.T) {
 		}
 	}
 }
+
+func TestParseArrNotify(t *testing.T) {
+	eps := parseArrNotify(" http://sonarr:8989/|abc , http://radarr:7878|def,broken,|nokey, http://x|")
+	if len(eps) != 2 || eps[0].URL != "http://sonarr:8989" || eps[0].APIKey != "abc" || eps[1].URL != "http://radarr:7878" {
+		t.Fatalf("parsed %+v", eps)
+	}
+}
+
+func TestIsDiscEntry(t *testing.T) {
+	yes := []string{"BDMV/STREAM/00011.m2ts", "Movie/VIDEO_TS/VTS_01_1.VOB", "disc\\BDMV\\index.bdmv", "00061.m2ts"}
+	no := []string{"Show.S01E01.1080p.mkv", "pack/Show.S01E02.mp4", "movie.avi"}
+	for _, n := range yes {
+		if !isDiscEntry(n) {
+			t.Errorf("%q should be a disc entry", n)
+		}
+	}
+	for _, n := range no {
+		if isDiscEntry(n) {
+			t.Errorf("%q should not be a disc entry", n)
+		}
+	}
+}

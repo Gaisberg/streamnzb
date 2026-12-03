@@ -49,7 +49,7 @@ Every enabled indexer answers. Per-stream indexer selections do not apply here �
 - **Limits** take the largest page size on offer, and **retention** the longest.
 - When no indexer published caps at all — none configured, or none that answered `t=caps` — the full Newznab standard category tree is advertised so clients still have something to map categories against.
 
-Refreshing capabilities in **Settings → Indexers** also refreshes what this endpoint reports.
+Refreshing capabilities in **Sources → Indexers** also refreshes what this endpoint reports.
 
 ## Supported functions
 

@@ -1,9 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
-import Settings from '@/Settings'
 import Login from '@/components/Login'
 import ChangePassword from '@/components/ChangePassword'
-import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar"
-import { AppSidebar } from "@/components/AppSidebar"
+import { AppRail } from "@/components/AppRail"
 import { SiteHeader } from "@/components/SiteHeader"
 import { DashboardPage } from "@/components/DashboardPage"
 import { StatisticsPage } from "@/components/StatisticsPage"
@@ -15,6 +13,11 @@ import { NZBHistoryPage } from "@/components/NZBHistoryPage"
 import { LibraryPage } from "@/components/LibraryPage"
 import { ProfilePage } from "@/components/ProfilePage"
 import { DirectPlayPage } from "@/components/DirectPlayPage"
+import { SearchPlansPage } from "@/components/SearchPlansPage"
+import { IndexersPage, ProvidersPage } from "@/components/SourcesPages"
+import { SystemPage } from "@/components/SystemPages"
+import { StatusToast } from "@/components/StatusToast"
+import { useStatusToast } from "@/hooks/useStatusToast"
 import StreamManagement from '@/components/StreamManagement'
 import { apiFetch, UNAUTHORIZED_EVENT } from '@/api'
 import { streamSeriesKey } from '@/lib/utils'
@@ -24,6 +27,23 @@ import ErrorBoundary from '@/components/ErrorBoundary'
 import { useAdminRuntime } from '@/hooks/useAdminRuntime'
 import { isAvailNZBEnabled } from '@/lib/availnzb'
 import { normalizeTheme, resolveTheme } from '@/lib/themes'
+import { pageInfo, resolveRoute, routeHash } from '@/lib/navigation'
+import { PageViews } from '@/components/PageViews'
+import { CommandPalette } from '@/components/CommandPalette'
+
+// The URL hash is the source of truth for the route. A legacy or unknown hash
+// is rewritten in place to the route it resolved to, without adding a history
+// entry, so the address bar always shows a link that will still work.
+function routeFromLocation() {
+  const raw = window.location.hash.replace(/^#\/?/, '')
+  const route = resolveRoute(raw)
+  const canonical = routeHash(route)
+  if (raw && raw !== canonical) {
+    window.history.replaceState(null, '', `#${canonical}`)
+  }
+  return route
+}
+
 
 // Stream speeds are namespaced so a stream name can never shadow the chart's own
 // `time` / `speed` / `conns` keys.
@@ -42,28 +62,36 @@ function App() {
   const [mustChangePassword, setMustChangePassword] = useState(false)
   const [theme, setTheme] = useState(() => normalizeTheme(localStorage.getItem('theme')))
   const hasLoggedOutRef = useRef(false)
-  const getInitialPageFromHash = () => {
-    const hash = window.location.hash.replace(/^#\/?/, '')
-    return hash || 'dashboard'
-  }
-
-  const [activePage, setActivePage] = useState(getInitialPageFromHash)
+  const [route, setRoute] = useState(routeFromLocation)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const toast = useStatusToast()
+  const activePage = route.page
 
   useEffect(() => {
-    const handleHashChange = () => {
-      const hash = window.location.hash.replace(/^#\/?/, '')
-      setActivePage(hash || 'dashboard')
-    }
+    const handleHashChange = () => setRoute(routeFromLocation())
     window.addEventListener('hashchange', handleHashChange)
     return () => {
       window.removeEventListener('hashchange', handleHashChange)
     }
   }, [])
 
-  const handleNavigate = useCallback((page) => {
-    setActivePage(page)
-    if (window.location.hash.replace(/^#\/?/, '') !== page) {
-      window.location.hash = page
+  // A status about the page being left means nothing on the next one.
+  const clearToast = toast.clear
+  useEffect(() => { clearToast() }, [route.page, clearToast])
+
+  useEffect(() => {
+    const view = pageInfo(route.page).views?.find((v) => v.id === route.view)
+    document.title = `${view?.title || pageInfo(route.page).title} · StreamNZB`
+  }, [route])
+
+  // For code-driven navigation (Library → Direct Play, dashboard shortcuts, the
+  // command palette). Menus are plain links to #page and go through hashchange.
+  const handleNavigate = useCallback((hash) => {
+    const target = resolveRoute(hash)
+    const canonical = routeHash(target)
+    setRoute(target)
+    if (window.location.hash.replace(/^#\/?/, '') !== canonical) {
+      window.location.hash = canonical
     }
   }, [])
   const [availNZBStatus, setAvailNZBStatus] = useState(null)
@@ -79,7 +107,6 @@ function App() {
     config,
     applyStreams,
     saveStatus,
-    clearSaveStatus,
     isSaving,
     isRestarting,
     error,
@@ -90,7 +117,6 @@ function App() {
     ws,
     version,
     logs,
-    indexerCaps,
     componentHealth,
     refreshComponentHealth,
     nzbAttemptsRefreshTrigger,
@@ -227,16 +253,6 @@ function App() {
     localStorage.setItem('theme', theme);
   }, [theme]);
 
-  const settingsTabMap = {
-    'settings': 'general',
-    'settings-general': 'general',
-    'settings-indexers': 'indexers',
-    'settings-providers': 'providers',
-    'settings-search': 'search_query',
-    'settings-integrations': 'integrations',
-    'settings-advanced': 'advanced',
-  }
-  const isSettingsPage = activePage in settingsTabMap
   const availNZBEnabled = isAvailNZBEnabled(config?.availnzb_mode)
 
   const fetchAvailNZBStatus = useCallback(async (force = false) => {
@@ -312,25 +328,43 @@ function App() {
     </div>
   )
 
+  const hasAccount = Boolean(currentUser && currentUser !== 'legacy')
+  const accountMenuProps = {
+    currentUser,
+    hasAccount,
+    version,
+    forcePasswordResetEnabled: Boolean(config?.env_overrides?.includes('admin_must_change_password')),
+    theme,
+    onThemeChange: setTheme,
+    onNavigate: handleNavigate,
+    onLogout: handleLogout,
+  }
+
   return (
-    <SidebarProvider>
-      <AppSidebar
-        activePage={activePage}
-        onNavigate={handleNavigate}
-        version={version}
-        currentUser={currentUser}
-        forcePasswordResetEnabled={Boolean(config?.env_overrides?.includes('admin_must_change_password'))}
-        onLogout={handleLogout}
-        theme={theme}
-        onThemeChange={setTheme}
-      />
-      <SidebarInset className="min-h-0 min-w-0 overflow-x-hidden">
-        <SiteHeader activePage={activePage} />
+    <div className="flex min-h-svh w-full bg-background">
+      <AppRail activePage={activePage} activeHash={routeHash(route)} hasAccount={hasAccount} accountMenuProps={accountMenuProps} />
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden pb-(--mobile-nav-offset)">
+        <SiteHeader
+          activePage={activePage}
+          hasAccount={hasAccount}
+          accountMenuProps={accountMenuProps}
+          onOpenPalette={() => setPaletteOpen(true)}
+        />
+        <CommandPalette
+          open={paletteOpen}
+          onOpenChange={setPaletteOpen}
+          hasAccount={hasAccount}
+          onNavigate={handleNavigate}
+          onThemeChange={setTheme}
+          onLogout={hasAccount ? handleLogout : undefined}
+        />
         {/* Keyed on the page so navigating away clears a crashed one: React
             never resets a boundary on its own, and without the key the fallback
             would follow the user to every other page. */}
-        <ErrorBoundary key={activePage} label={activePage.replace(/-/g, ' ')}>
-          <div className="flex min-w-0 flex-1 min-h-0 flex-col overflow-x-hidden">
+        <ErrorBoundary key={activePage} label={pageInfo(activePage).title}>
+          {/* The one page frame: every page gets the same padding and rhythm and
+              brings no outer padding of its own (see components/ui/page.jsx). */}
+          <div className="flex min-w-0 flex-1 min-h-0 flex-col gap-4 overflow-x-hidden px-4 py-4 md:gap-6 md:py-6 lg:px-6">
             {activePage === 'dashboard' && (
               <DashboardPage
                 stats={stats}
@@ -346,10 +380,12 @@ function App() {
               />
             )}
             {activePage === 'statistics' && (
-              <StatisticsPage />
+              <StatisticsPage view={route.view} />
             )}
-            {activePage === 'nzb-history' && (
-              <NZBHistoryPage refreshTrigger={nzbAttemptsRefreshTrigger} />
+            {activePage === 'activity' && (
+              route.view === 'logs'
+                ? <LogsPage logs={logs} views={<PageViews page="activity" view="logs" />} />
+                : <NZBHistoryPage refreshTrigger={nzbAttemptsRefreshTrigger} views={<PageViews page="activity" view="history" />} />
             )}
             {activePage === 'library' && (
               <LibraryPage
@@ -365,8 +401,7 @@ function App() {
                 onLibraryItemConsumed={() => setDirectPlayLibraryItem(null)}
               />
             )}
-            {activePage === 'install' && (
-              <div className="pt-4 md:pt-5 pb-3 px-4 lg:px-5">
+            {activePage === 'streams' && (
                 <StreamManagement
                   globalConfig={config}
                   movieSearchQueries={config?.movie_search_queries || []}
@@ -378,13 +413,8 @@ function App() {
                   // Formatting and Metadata pages read config.streams.
                   onStreamsChange={applyStreams}
                 />
-              </div>
-            )}
-            {activePage === 'logs' && (
-              <LogsPage logs={logs} />
             )}
             {activePage === 'filters' && (
-              <div className="pt-4 md:pt-5 pb-3 px-4 lg:px-5">
                 <FiltersPage
                   config={config}
                   onSave={(filterProfiles) => sendCommand('save_config', { filter_profiles: filterProfiles })}
@@ -392,30 +422,35 @@ function App() {
                   isSaving={isSaving}
                   saveStatus={saveStatus}
                 />
-              </div>
+            )}
+            {activePage === 'search' && (
+              <SearchPlansPage
+                key={route.view}
+                config={config}
+                kind={route.view}
+                onPersist={(patch) => sendCommand('save_config', patch)}
+                isSaving={isSaving}
+                saveStatus={saveStatus}
+                views={<PageViews page="search" view={route.view} />}
+              />
             )}
             {activePage === 'metadata' && (
-              <div className="pt-4 md:pt-5 pb-3 px-4 lg:px-5">
                 <MetadataPage
                   config={config}
                   onPersist={(patch) => sendCommand('save_config', patch)}
                   isSaving={isSaving}
                   saveStatus={saveStatus}
                 />
-              </div>
             )}
             {activePage === 'formatting' && (
-              <div className="pt-4 md:pt-5 pb-3 px-4 lg:px-5">
                 <FormattingPage
                   config={config}
                   onPersist={(patch) => sendCommand('save_config', patch)}
                   isSaving={isSaving}
                   saveStatus={saveStatus}
                 />
-              </div>
             )}
-            {activePage === 'profile' && (
-              <div className="pt-4 md:pt-5 pb-3 px-4 lg:px-5">
+            {activePage === 'account' && (
                 <ProfilePage
                   currentUser={currentUser}
                   config={config}
@@ -423,26 +458,21 @@ function App() {
                   ws={ws}
                   onUsernameChanged={setCurrentUser}
                 />
-              </div>
             )}
-            {isSettingsPage && (
-              <div className="pt-4 md:pt-5 pb-3 px-4 lg:px-5">
-                <Settings
-                  initialConfig={config}
-                  sendCommand={sendCommand}
-                  saveStatus={saveStatus}
-                  clearSaveStatus={clearSaveStatus}
-                  indexerCaps={indexerCaps}
-                  componentHealth={componentHealth}
-                  activeTab={settingsTabMap[activePage] || 'general'}
-                  hideTabs={true}
-                />
-              </div>
+            {activePage === 'providers' && (
+              <ProvidersPage config={config} sendCommand={sendCommand} componentHealth={componentHealth} toast={toast} />
+            )}
+            {activePage === 'indexers' && (
+              <IndexersPage config={config} sendCommand={sendCommand} componentHealth={componentHealth} toast={toast} />
+            )}
+            {(activePage === 'general' || activePage === 'integrations' || activePage === 'advanced') && (
+              <SystemPage page={activePage} config={config} sendCommand={sendCommand} saveStatus={saveStatus} toast={toast} />
             )}
           </div>
         </ErrorBoundary>
-      </SidebarInset>
-    </SidebarProvider>
+        <StatusToast status={toast.status} visible={toast.visible} onDismiss={toast.clear} />
+      </main>
+    </div>
   )
 }
 

@@ -78,11 +78,13 @@ func BuildComponents(cfg *config.Config) (*InitializedComponents, error) {
 		} else if deleted > 0 {
 			logger.Info("Pruned NZB attempt history", "retention_days", cfg.NZBHistoryRetentionDays, "deleted", deleted)
 		}
-		// Dashboard metrics keep the same horizon as the attempt history.
-		if deleted, err := stateMgr.PruneMetricsBefore(cutoff); err != nil {
-			logger.Warn("Failed to prune dashboard metrics", "retention_days", cfg.NZBHistoryRetentionDays, "err", err)
+	}
+	if stateMgr != nil {
+		days := cfg.EffectiveMetricsRetentionDays()
+		if deleted, err := stateMgr.PruneMetricsBefore(time.Now().AddDate(0, 0, -days)); err != nil {
+			logger.Warn("Failed to prune dashboard metrics", "retention_days", days, "err", err)
 		} else if deleted > 0 {
-			logger.Info("Pruned dashboard metrics", "retention_days", cfg.NZBHistoryRetentionDays, "deleted", deleted)
+			logger.Info("Pruned dashboard metrics", "retention_days", days, "deleted", deleted)
 		}
 	}
 

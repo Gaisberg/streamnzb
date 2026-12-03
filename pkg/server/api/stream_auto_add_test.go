@@ -173,6 +173,50 @@ func TestRenamedNamesByIndexDetectsNameChanges(t *testing.T) {
 	}
 }
 
+// A drag-reorder moves names between indexes without renaming anything. Read
+// by position it looked like A→B and B→A, which swapped every stream's
+// provider selections: a stream limited to one provider silently moved to the
+// other. A rename takes a name that is gone afterwards to one that was new.
+func TestRenamedNamesByIndexIgnoresReorder(t *testing.T) {
+	name := func(provider config.Provider) string { return provider.Name }
+	current := []config.Provider{{Name: "Alpha"}, {Name: "Beta"}, {Name: "Gamma"}}
+	reordered := []config.Provider{{Name: "Gamma"}, {Name: "Alpha"}, {Name: "Beta"}}
+	if renames := renamedNamesByIndex(current, reordered, name); len(renames) != 0 {
+		t.Fatalf("reorder produced renames %#v", renames)
+	}
+
+	streams := map[string]*config.StreamEntry{"default": {ProviderSelections: []string{"Alpha"}}}
+	applyStreamNameRenames(streams, renamedNamesByIndex(current, reordered, name), nil)
+	if got := streams["default"].ProviderSelections; len(got) != 1 || got[0] != "Alpha" {
+		t.Fatalf("reorder rewrote the stream's providers to %v", got)
+	}
+
+	renamed := []config.Provider{{Name: "Alpha"}, {Name: "Delta"}, {Name: "Gamma"}}
+	if got := renamedNamesByIndex(current, renamed, name)["beta"]; got != "Delta" {
+		t.Fatalf("rename map = %#v", renamedNamesByIndex(current, renamed, name))
+	}
+}
+
+// Search plans are bound to streams by name like profiles, so a rename must
+// follow into every stream's movie and series lists. Without it, renaming a
+// plan in use failed validation ("assigned ... does not exist").
+func TestApplySearchQueryRenamesFollowsStreams(t *testing.T) {
+	streams := map[string]*config.StreamEntry{
+		"default": {
+			MovieSearchQueries:  []string{"Precise", "Broad"},
+			SeriesSearchQueries: []string{"Precise"},
+		},
+	}
+	applySearchQueryRenames(streams, map[string]string{"precise": "Exact"}, map[string]string{})
+	if got := streams["default"].MovieSearchQueries; len(got) != 2 || got[0] != "Exact" || got[1] != "Broad" {
+		t.Fatalf("movie plans = %v", got)
+	}
+	// The series list has its own namespace: a movie rename must not touch it.
+	if got := streams["default"].SeriesSearchQueries; len(got) != 1 || got[0] != "Precise" {
+		t.Fatalf("series plans = %v", got)
+	}
+}
+
 // Renaming a profile has to follow every reference to it, or a stream keeps
 // pointing at a name that no longer exists and silently stops filtering.
 func TestApplyFilterProfileRenamesFollowsEveryReference(t *testing.T) {

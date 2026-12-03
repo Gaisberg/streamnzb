@@ -28,6 +28,8 @@ export function RangePicker({ preset, loading, onSelectPreset, onApplyCustom }) 
   }
 
   const label = preset === 'custom' ? 'Custom Range' : RANGE_PRESETS.find((p) => p.id === preset)?.label
+  // Phones get the short form ("24H") so the range fits beside the views.
+  const shortLabel = preset === 'custom' ? 'Custom' : RANGE_PRESETS.find((p) => p.id === preset)?.short
 
   return (
     <div className="flex items-center gap-2">
@@ -48,7 +50,8 @@ export function RangePicker({ preset, loading, onSelectPreset, onApplyCustom }) 
         <PopoverTrigger asChild>
           <Button variant="outline" size="sm" className="h-8 gap-2 px-3 font-normal">
             <CalendarDays className="h-4 w-4 text-primary shrink-0" />
-            <span className="text-xs font-medium sm:text-sm">{label}</span>
+            <span className="text-xs font-medium sm:hidden">{shortLabel}</span>
+            <span className="hidden text-sm font-medium sm:inline">{label}</span>
             <ChevronDown className="ml-1 h-3.5 w-3.5 shrink-0 opacity-50" />
           </Button>
         </PopoverTrigger>

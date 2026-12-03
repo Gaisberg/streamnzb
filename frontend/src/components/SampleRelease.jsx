@@ -1,11 +1,12 @@
 import React from "react"
+import { Select } from "@/components/ui/select"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { NumberField, SettingBlock, SettingGroup, SettingRow } from "@/components/ui/setting"
 import { ConfidenceChip } from "@/components/ConfidenceChip"
 import { ChevronDown } from "lucide-react"
 import { DEFAULT_SEADEX, EMPTY_SAMPLE, sampleActiveCount } from "@/lib/sample"
-import { cn, selectClass } from "@/lib/utils"
+import { cn } from "@/lib/utils"
 
 const DEFAULT_PROBE = {
   height: 2160,
@@ -153,14 +154,14 @@ export function SampleRelease({ value, onChange, open, onOpenChange }) {
                   htmlFor="sample-hdr"
                   description="What a device without Dolby Vision falls back to. SDR here plus Dolby Vision on is the DV-only case."
                 >
-                  <select
+                  <Select
                     id="sample-hdr"
-                    className={cn(selectClass, "w-40")}
+                    className="w-40"
                     value={sample.probed.hdr || ""}
                     onChange={(e) => patch({ probed: { ...sample.probed, hdr: e.target.value } })}
                   >
                     {HDR_OPTIONS.map((o) => <option key={o.label} value={o.value}>{o.label}</option>)}
-                  </select>
+                  </Select>
                 </SettingRow>
                 <SettingRow
                   label="Audio track languages"
@@ -223,14 +224,14 @@ export function SampleRelease({ value, onChange, open, onOpenChange }) {
               htmlFor="sample-avail"
               description="Unknown is the common case in reality and leaves availability rules unjudged."
             >
-              <select
+              <Select
                 id="sample-avail"
-                className={cn(selectClass, "w-52")}
+                className="w-52"
                 value={sample.avail_status || "unknown"}
                 onChange={(e) => patch({ avail_status: e.target.value })}
               >
                 {AVAIL_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-              </select>
+              </Select>
             </SettingRow>
 
             {sample.avail_status && sample.avail_status !== "unknown" && (

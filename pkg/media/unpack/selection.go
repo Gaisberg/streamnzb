@@ -3,6 +3,7 @@ package unpack
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"streamnzb/pkg/core/logger"
 	searchparser "streamnzb/pkg/search/parser"
@@ -20,6 +21,15 @@ type namedEpisodeCandidate struct {
 }
 
 func selectEpisodeCandidate(candidates []namedEpisodeCandidate, target EpisodeTarget) (namedEpisodeCandidate, bool) {
+	if want := strings.TrimSpace(target.File); want != "" {
+		// The caller named the entry it wants, as the download-client
+		// ingest does for each video in a pack stored as one archive.
+		for _, candidate := range candidates {
+			if filepath.Base(candidate.Name) == want || candidate.Name == want {
+				return candidate, true
+			}
+		}
+	}
 	if !target.Valid() {
 		return namedEpisodeCandidate{}, false
 	}

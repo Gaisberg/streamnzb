@@ -1,6 +1,7 @@
 package persistence
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -42,7 +43,7 @@ func TestLibraryMultiIDLookupAndCapColumns(t *testing.T) {
 	}
 
 	// Reachable by tmdb even though it was keyed by imdb.
-	byTmdb, err := ls.GetCandidatesByIDs("movie", "", "278", "", "", 0, 0)
+	byTmdb, err := ls.GetCandidatesByIDs("movie", "", "278", "", "", 0, 0, "")
 	if err != nil || len(byTmdb) != 1 {
 		t.Fatalf("lookup by tmdb: err=%v n=%d", err, len(byTmdb))
 	}
@@ -55,17 +56,17 @@ func TestLibraryMultiIDLookupAndCapColumns(t *testing.T) {
 	}
 
 	// Reachable by imdb and by tvdb too; not by an unrelated id.
-	if r, _ := ls.GetCandidatesByIDs("movie", "tt0111161", "", "", "", 0, 0); len(r) != 1 {
+	if r, _ := ls.GetCandidatesByIDs("movie", "tt0111161", "", "", "", 0, 0, ""); len(r) != 1 {
 		t.Fatalf("lookup by imdb should hit, got %d", len(r))
 	}
-	if r, _ := ls.GetCandidatesByIDs("movie", "", "", "111", "", 0, 0); len(r) != 1 {
+	if r, _ := ls.GetCandidatesByIDs("movie", "", "", "111", "", 0, 0, ""); len(r) != 1 {
 		t.Fatalf("lookup by tvdb should hit, got %d", len(r))
 	}
-	if r, _ := ls.GetCandidatesByIDs("movie", "tt9999999", "", "", "", 0, 0); len(r) != 0 {
+	if r, _ := ls.GetCandidatesByIDs("movie", "tt9999999", "", "", "", 0, 0, ""); len(r) != 0 {
 		t.Fatalf("unrelated id must not hit, got %d", len(r))
 	}
 	// Empty query (no ids) returns nothing rather than everything.
-	if r, _ := ls.GetCandidatesByIDs("movie", "", "", "", "", 0, 0); len(r) != 0 {
+	if r, _ := ls.GetCandidatesByIDs("movie", "", "", "", "", 0, 0, ""); len(r) != 0 {
 		t.Fatalf("empty id query must return nothing, got %d", len(r))
 	}
 }
@@ -110,7 +111,7 @@ func TestLibraryEnforceQuotaSizeEvictsOldestNonPinned(t *testing.T) {
 		t.Fatalf("pinned item must survive, got pinned=%d", stats.PinnedItems)
 	}
 	// The oldest non-pinned ("a") must be gone; and no orphaned blueprint rows.
-	if r, _ := ls.GetCandidatesByIDs("movie", "a", "", "", "", 0, 0); len(r) != 0 {
+	if r, _ := ls.GetCandidatesByIDs("movie", "a", "", "", "", 0, 0, ""); len(r) != 0 {
 		t.Errorf("oldest non-pinned item 'a' should have been evicted")
 	}
 	var orphans int
@@ -199,7 +200,7 @@ func TestLibraryStatusLifecycle(t *testing.T) {
 	if err := ls.StoreItem(item); err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	got, _ := ls.GetCandidates("movie", "tt42", 0, 0)
+	got, _ := ls.GetCandidates("movie", "tt42", 0, 0, "")
 	if len(got) != 1 || got[0].Status != LibraryStatusPending {
 		t.Fatalf("expected pending candidate, got %+v", got)
 	}
@@ -213,7 +214,7 @@ func TestLibraryStatusLifecycle(t *testing.T) {
 	if err := ls.StoreItem(item); err != nil {
 		t.Fatalf("re-store pending: %v", err)
 	}
-	got, _ = ls.GetCandidates("movie", "tt42", 0, 0)
+	got, _ = ls.GetCandidates("movie", "tt42", 0, 0, "")
 	if len(got) != 1 || got[0].Status != LibraryStatusGood {
 		t.Fatalf("pending re-save must not downgrade good, got %+v", got[0].Status)
 	}
@@ -221,7 +222,7 @@ func TestLibraryStatusLifecycle(t *testing.T) {
 	// Mark bad: excluded from candidates and from the freshness sweep, but still
 	// visible via the filtered listing (Library UI).
 	ls.MarkStatusByDetailsURL("https://x/nzb/status", LibraryStatusBad, "segment unavailable: 430")
-	if got, _ := ls.GetCandidates("movie", "tt42", 0, 0); len(got) != 0 {
+	if got, _ := ls.GetCandidates("movie", "tt42", 0, 0, ""); len(got) != 0 {
 		t.Fatal("bad release must not be offered as a playback candidate")
 	}
 	if stale, _ := ls.StaleItems(time.Now().Add(time.Hour), 10); len(stale) != 0 {
@@ -246,7 +247,7 @@ func TestLibraryStatusLifecycle(t *testing.T) {
 	if err := ls.StoreItem(item); err != nil {
 		t.Fatalf("re-store good after bad: %v", err)
 	}
-	if got, _ := ls.GetCandidates("movie", "tt42", 0, 0); len(got) != 1 || got[0].Status != LibraryStatusGood {
+	if got, _ := ls.GetCandidates("movie", "tt42", 0, 0, ""); len(got) != 1 || got[0].Status != LibraryStatusGood {
 		t.Fatal("good verdict must override bad and restore candidacy")
 	}
 }
@@ -273,7 +274,7 @@ func TestLibraryStoreRoundTripMediaCaps(t *testing.T) {
 		t.Fatalf("store item: %v", err)
 	}
 
-	got, err := ls.GetCandidates("series", "tt11198330", 1, 3)
+	got, err := ls.GetCandidates("series", "tt11198330", 1, 3, "")
 	if err != nil {
 		t.Fatalf("get candidates: %v", err)
 	}
@@ -294,7 +295,7 @@ func TestLibraryStoreRoundTripMediaCaps(t *testing.T) {
 	if err := ls.StoreItem(&item2); err != nil {
 		t.Fatalf("re-store item: %v", err)
 	}
-	got2, err := ls.GetCandidates("series", "tt11198330", 1, 3)
+	got2, err := ls.GetCandidates("series", "tt11198330", 1, 3, "")
 	if err != nil || len(got2) != 1 {
 		t.Fatalf("get candidates after upsert: %v n=%d", err, len(got2))
 	}
@@ -316,7 +317,7 @@ func TestLibraryDeleteAllRemovesPinnedAndBlueprints(t *testing.T) {
 		}
 	}
 
-	deleted, err := ls.DeleteAll()
+	deleted, err := ls.DeleteAll(true)
 	if err != nil {
 		t.Fatalf("delete all: %v", err)
 	}
@@ -336,7 +337,7 @@ func TestLibraryDeleteAllRemovesPinnedAndBlueprints(t *testing.T) {
 	}
 
 	// Clearing an already empty library is a no-op, not an error.
-	if deleted, err := ls.DeleteAll(); err != nil || deleted != 0 {
+	if deleted, err := ls.DeleteAll(true); err != nil || deleted != 0 {
 		t.Fatalf("second delete all: deleted=%d err=%v", deleted, err)
 	}
 }
@@ -368,7 +369,7 @@ func TestLibraryStorePosterAndUsenetDateRoundTrip(t *testing.T) {
 		t.Fatalf("store: %v", err)
 	}
 
-	got, err := ls.GetCandidatesByIDs("movie", "tt28014327", "", "", "", 0, 0)
+	got, err := ls.GetCandidatesByIDs("movie", "tt28014327", "", "", "", 0, 0, "")
 	if err != nil || len(got) != 1 {
 		t.Fatalf("lookup: err=%v n=%d", err, len(got))
 	}
@@ -381,7 +382,7 @@ func TestLibraryStorePosterAndUsenetDateRoundTrip(t *testing.T) {
 	if err := ls.StoreItem(base()); err != nil {
 		t.Fatalf("re-store: %v", err)
 	}
-	got, err = ls.GetCandidatesByIDs("movie", "tt28014327", "", "", "", 0, 0)
+	got, err = ls.GetCandidatesByIDs("movie", "tt28014327", "", "", "", 0, 0, "")
 	if err != nil || len(got) != 1 {
 		t.Fatalf("lookup after re-store: err=%v n=%d", err, len(got))
 	}
@@ -411,14 +412,14 @@ func TestLibrarySetMediaFileFillsLegacyRow(t *testing.T) {
 	if err := ls.StoreItem(item); err != nil {
 		t.Fatal(err)
 	}
-	items, _ := ls.GetCandidates("movie", "tt0371746", 0, 0)
+	items, _ := ls.GetCandidates("movie", "tt0371746", 0, 0, "")
 	if len(items) != 1 || items[0].MediaFileSize != 0 {
 		t.Fatalf("precondition: %+v", items)
 	}
 	if err := ls.SetMediaFile(items[0].ID, "Iron.Man.2008-GRP.mkv", 56_958_243_521); err != nil {
 		t.Fatal(err)
 	}
-	items, _ = ls.GetCandidates("movie", "tt0371746", 0, 0)
+	items, _ = ls.GetCandidates("movie", "tt0371746", 0, 0, "")
 	if items[0].MediaFileSize != 56_958_243_521 || items[0].MediaFileName != "Iron.Man.2008-GRP.mkv" {
 		t.Fatalf("after SetMediaFile: size=%d name=%q", items[0].MediaFileSize, items[0].MediaFileName)
 	}
@@ -430,11 +431,11 @@ func TestLibrarySetMediaFileFillsLegacyRow(t *testing.T) {
 	if err := ls.StoreItem(bare); err != nil {
 		t.Fatal(err)
 	}
-	items, _ = ls.GetCandidates("movie", "tt0000001", 0, 0)
+	items, _ = ls.GetCandidates("movie", "tt0000001", 0, 0, "")
 	if err := ls.SetMediaFile(items[0].ID, "bare.mkv", 7); err != nil {
 		t.Fatal(err)
 	}
-	items, _ = ls.GetCandidates("movie", "tt0000001", 0, 0)
+	items, _ = ls.GetCandidates("movie", "tt0000001", 0, 0, "")
 	if items[0].MediaFileSize != 7 {
 		t.Fatalf("bare row size = %d", items[0].MediaFileSize)
 	}
@@ -504,5 +505,226 @@ func TestEnforceQuotaSparesExportedRows(t *testing.T) {
 		if (item != nil) != want {
 			t.Errorf("%s present=%v, want %v", id, item != nil, want)
 		}
+	}
+}
+
+func TestAirDatedRowsMatchByDate(t *testing.T) {
+	m := openTestManager(t)
+	ls := m.LibraryStore()
+	store := func(id string, season, episode int, airDate string) {
+		if err := ls.StoreItem(&LibraryItem{ID: id, ContentType: "series", ContentID: "tt3444938", Season: season, Episode: episode, AirDate: airDate, ReleaseTitle: id, NZBData: []byte("<nzb/>"), Status: LibraryStatusGood}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store("dated-unresolved", 0, 0, "2026-11-26")
+	store("dated-resolved", 14, 35, "2026-11-26")
+	store("numbered", 14, 36, "")
+	ids := func(items []*LibraryItem) map[string]bool {
+		out := map[string]bool{}
+		for _, it := range items {
+			out[it.ID] = true
+		}
+		return out
+	}
+	got, _ := ls.GetCandidates("series", "tt3444938", 0, 0, "2026-11-26")
+	if g := ids(got); !g["dated-unresolved"] || !g["dated-resolved"] || g["numbered"] {
+		t.Fatalf("air-date request: %v", g)
+	}
+	got, _ = ls.GetCandidates("series", "tt3444938", 14, 36, "")
+	if g := ids(got); !g["numbered"] || g["dated-unresolved"] {
+		t.Fatalf("numbered request must not see a date-only row: %v", g)
+	}
+	got, _ = ls.GetCandidates("series", "tt3444938", 14, 35, "")
+	if g := ids(got); !g["dated-resolved"] || g["dated-unresolved"] {
+		t.Fatalf("resolved date row answers its episode: %v", g)
+	}
+	// A date nothing is filed under, and no episode number to fall back on:
+	// nothing, not the show's numbered rows.
+	got, _ = ls.GetCandidates("series", "tt3444938", 0, 0, "2026-11-27")
+	if len(got) != 0 {
+		t.Fatalf("another date: %v", ids(got))
+	}
+}
+
+// storeExportedFixture stores three rows, pins one, and aliases "movie:tt0:x"
+// from a download-client folder on the export, the way an *arr import leaves it.
+func storeExportedFixture(t *testing.T) (*StateManager, *LibraryStore) {
+	t.Helper()
+	m := openTestManager(t)
+	ls, es := m.LibraryStore(), m.ExportStore()
+	if err := es.EnsureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		item := &LibraryItem{ID: fmt.Sprintf("movie:tt%d:x", i), ContentType: "movie", ContentID: fmt.Sprintf("tt%d", i), ReleaseTitle: fmt.Sprintf("Movie.%d-GRP", i), NZBData: []byte("<nzb/>"), MediaFileName: "m.mkv", Status: LibraryStatusGood, Pinned: i == 1}
+		if err := ls.StoreItem(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	downloads, _, _ := es.Child(0, ExportRootDownloads)
+	job, err := es.Mkdir(downloads.ID, "Movie.0-GRP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.AddFile(job.ID, "movie.mkv", "movie:tt0:x"); err != nil {
+		t.Fatal(err)
+	}
+	return m, ls
+}
+
+func TestLibraryDeleteItemCheckedRefusesExportedRow(t *testing.T) {
+	_, ls := storeExportedFixture(t)
+
+	if err := ls.DeleteItemChecked("movie:tt0:x", false); !errors.Is(err, ErrLibraryItemExported) {
+		t.Fatalf("unforced delete of an exported row: err = %v, want ErrLibraryItemExported", err)
+	}
+	if item, _ := ls.GetItem("movie:tt0:x"); item == nil {
+		t.Fatal("refused delete removed the row")
+	}
+	var blueprints int
+	ls.db.QueryRow(`SELECT COUNT(*) FROM library_blueprints WHERE nzb_id = ?`, "movie:tt0:x").Scan(&blueprints)
+	if blueprints != 1 {
+		t.Fatalf("refused delete touched the blueprint: %d rows", blueprints)
+	}
+
+	// A row nothing on the export aliases goes without force.
+	if err := ls.DeleteItemChecked("movie:tt2:x", false); err != nil {
+		t.Fatalf("unforced delete of an unexported row: %v", err)
+	}
+	if item, _ := ls.GetItem("movie:tt2:x"); item != nil {
+		t.Fatal("unexported row survived its delete")
+	}
+}
+
+func TestLibraryDeleteItemCheckedForcedRemovesExportedRow(t *testing.T) {
+	_, ls := storeExportedFixture(t)
+
+	if err := ls.DeleteItemChecked("movie:tt0:x", true); err != nil {
+		t.Fatalf("forced delete: %v", err)
+	}
+	if item, _ := ls.GetItem("movie:tt0:x"); item != nil {
+		t.Fatal("forced delete left the row")
+	}
+	var blueprints int
+	ls.db.QueryRow(`SELECT COUNT(*) FROM library_blueprints WHERE nzb_id = ?`, "movie:tt0:x").Scan(&blueprints)
+	if blueprints != 0 {
+		t.Fatalf("forced delete left %d blueprint rows", blueprints)
+	}
+}
+
+func TestLibraryDeleteAllUnexportedKeepsExportedRows(t *testing.T) {
+	_, ls := storeExportedFixture(t)
+
+	deleted, err := ls.DeleteAll(false)
+	if err != nil {
+		t.Fatalf("clear non-exported: %v", err)
+	}
+	// Both unexported rows go, the pinned one included.
+	if deleted != 2 {
+		t.Fatalf("deleted = %d, want 2", deleted)
+	}
+	if item, _ := ls.GetItem("movie:tt0:x"); item == nil {
+		t.Fatal("clear non-exported removed the exported row")
+	}
+	for _, id := range []string{"movie:tt1:x", "movie:tt2:x"} {
+		if item, _ := ls.GetItem(id); item != nil {
+			t.Errorf("%s survived the clear", id)
+		}
+	}
+	var blueprints int
+	ls.db.QueryRow(`SELECT COUNT(*) FROM library_blueprints`).Scan(&blueprints)
+	if blueprints != 1 {
+		t.Fatalf("expected only the exported row's blueprint, got %d", blueprints)
+	}
+
+	if deleted, err := ls.DeleteAll(true); err != nil || deleted != 1 {
+		t.Fatalf("clear everything: deleted=%d err=%v, want 1", deleted, err)
+	}
+}
+
+func TestLibraryStatsAndListingReportExports(t *testing.T) {
+	_, ls := storeExportedFixture(t)
+
+	stats, err := ls.GetStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.TotalItems != 3 || stats.ExportedItems != 1 || stats.PinnedItems != 1 || stats.GoodItems != 3 {
+		t.Fatalf("stats = %+v", stats)
+	}
+
+	items, _, err := ls.GetFilteredItems("", "all", false, "all", 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if want := item.ID == "movie:tt0:x"; item.Exported != want {
+			t.Errorf("%s exported=%v, want %v", item.ID, item.Exported, want)
+		}
+	}
+}
+
+// A failing count used to be dropped, so the stats came back zeroed with no
+// error and the handler's 500 branch could never run.
+func TestLibraryStatsReturnsQueryErrors(t *testing.T) {
+	m, ls := storeExportedFixture(t)
+	if _, err := m.db.Exec(`DROP TABLE library_blueprints`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ls.GetStats(); err == nil {
+		t.Fatal("GetStats over a missing table returned no error")
+	}
+}
+
+func TestClampLibraryPage(t *testing.T) {
+	for _, tc := range []struct{ offset, limit, wantOffset, wantLimit int }{
+		{0, 0, 0, LibraryPageDefault},
+		{-5, 25, 0, 25},
+		{10, 1000, 10, LibraryPageMax},
+	} {
+		if o, l := ClampLibraryPage(tc.offset, tc.limit); o != tc.wantOffset || l != tc.wantLimit {
+			t.Errorf("ClampLibraryPage(%d, %d) = %d, %d; want %d, %d", tc.offset, tc.limit, o, l, tc.wantOffset, tc.wantLimit)
+		}
+	}
+}
+
+// The blueprint delete and the row delete used to run as two statements: a
+// failing second one left every blueprint gone and every row still there.
+func TestLibraryDeleteAllRollsBackOnFailure(t *testing.T) {
+	m, ls := storeExportedFixture(t)
+	if _, err := m.db.Exec(`ALTER TABLE library_nzbs RENAME TO library_nzbs_gone`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ls.DeleteAll(true); err == nil {
+		t.Fatal("DeleteAll over a missing table returned no error")
+	}
+	var blueprints int
+	if err := m.db.QueryRow(`SELECT COUNT(*) FROM library_blueprints`).Scan(&blueprints); err != nil {
+		t.Fatal(err)
+	}
+	if blueprints != 3 {
+		t.Fatalf("failed clear left %d blueprint rows, want all 3", blueprints)
+	}
+}
+
+// Ingest re-stores a renumbered or renamed file under a new id. Deleting the
+// old row alone left its NFS alias pointing at nothing, so a file the *arr had
+// imported vanished; RekeyItem moves the alias to the new row first.
+func TestLibraryRekeyItemMovesExportAliases(t *testing.T) {
+	m, ls := storeExportedFixture(t)
+	renamed := &LibraryItem{ID: "movie:tt0:y", ContentType: "movie", ContentID: "tt0", ReleaseTitle: "Movie.0-GRP", NZBData: []byte("<nzb/>"), MediaFileName: "real.mkv", Status: LibraryStatusGood}
+	if err := ls.StoreItem(renamed); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.RekeyItem("movie:tt0:x", "movie:tt0:y"); err != nil {
+		t.Fatalf("rekey: %v", err)
+	}
+	if item, _ := ls.GetItem("movie:tt0:x"); item != nil {
+		t.Fatal("the old row survived the rekey")
+	}
+	var aliases int
+	m.db.QueryRow(`SELECT COUNT(*) FROM export_nodes WHERE item_id = ?`, "movie:tt0:y").Scan(&aliases)
+	if aliases != 1 {
+		t.Fatalf("the alias did not follow the row: %d aliases on the new id", aliases)
 	}
 }

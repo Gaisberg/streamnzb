@@ -165,14 +165,14 @@ func TestManifestDropsSimklWhenDisconnected(t *testing.T) {
 			{ID: "tmdb.trending.movie", Enabled: true},
 		},
 	}
-	for _, cat := range enabledCatalogs(profile, "simkl") {
+	for _, cat := range enabledCatalogs(profile, nil, "simkl") {
 		if cat.ID == "simkl.watching.series" {
 			t.Fatal("simkl row rendered while the provider is unavailable")
 		}
 	}
 	// Undropped, the row is there — the toggle itself survived.
 	found := false
-	for _, cat := range enabledCatalogs(profile) {
+	for _, cat := range enabledCatalogs(profile, nil) {
 		if cat.ID == "simkl.watching.series" {
 			found = true
 		}

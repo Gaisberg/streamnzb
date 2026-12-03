@@ -113,7 +113,10 @@ func containsAny(msg string, phrases ...string) bool {
 func mentionsConnectionLimit(msg string) bool {
 	return containsAny(strings.ToLower(msg),
 		"too many connections", "connection limit", "connections exceeded",
-		"maximum connections", "max connections", "maximum number of connections")
+		"maximum connections", "max connections", "maximum number of connections",
+		// Newshosting's wording for the same thing counted per address:
+		// "502 (max number of simultaneous IP addresses reached: 2)".
+		"simultaneous ip", "ip addresses reached", "simultaneous connections")
 }
 
 // mentionsCredentials reports whether the server's own words are about the

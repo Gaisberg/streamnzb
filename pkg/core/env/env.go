@@ -37,6 +37,8 @@ const (
 	SabnzbdEnabledEnv                  = "SABNZBD_ENABLED"
 	SabnzbdCompleteDirEnv              = "SABNZBD_COMPLETE_DIR"
 	SabnzbdCategoriesEnv               = "SABNZBD_CATEGORIES"
+	MetricsRetentionDaysEnv            = "METRICS_RETENTION_DAYS"
+	ArrNotifyEnv                       = "ARR_NOTIFY"
 	TZVar                              = "TZ"
 	ProviderPrefix                     = "PROVIDER_"
 	IndexerPrefix                      = "INDEXER_"
@@ -84,6 +86,8 @@ const (
 	KeySabnzbdEnabled             = "sabnzbd_enabled"
 	KeySabnzbdCompleteDir         = "sabnzbd_complete_dir"
 	KeySabnzbdCategories          = "sabnzbd_categories"
+	KeyMetricsRetentionDays       = "metrics_retention_days"
+	KeyArrNotify                  = "arr_notify"
 	KeyProviders                  = "providers"
 	KeyIndexers                   = "indexers"
 	KeyAvailNZBURL                = "availnzb_url"
@@ -351,6 +355,8 @@ var booleanEnvNames = []string{
 	NFSEnabledEnv,
 	SabnzbdEnabledEnv,
 	SabnzbdCategoriesEnv,
+	MetricsRetentionDaysEnv,
+	ArrNotifyEnv,
 	AdminForcePasswordResetEnv,
 	EasynewsAdvancedSearchEnv,
 	StreamNZBEasynewsAdvancedSearchEnv,
@@ -409,6 +415,8 @@ type Provider struct {
 	Enabled       *bool
 	Backup        *bool
 	PipelineDepth *int
+
+	SubscriptionExpiresAt string
 }
 
 type Indexer struct {
@@ -447,6 +455,8 @@ type ConfigOverrides struct {
 	SabnzbdEnabled             bool
 	SabnzbdCompleteDir         string
 	SabnzbdCategories          string
+	MetricsRetentionDays       int
+	ArrNotify                  string
 	AdminUsername              string
 	AdminMustChangePwd         bool
 	TrustedProxyAuthHeader     string
@@ -560,6 +570,8 @@ func ReadConfigOverrides() (ConfigOverrides, []string) {
 	}
 	r.str(&o.SabnzbdCompleteDir, KeySabnzbdCompleteDir, SabnzbdCompleteDirEnv)
 	r.str(&o.SabnzbdCategories, KeySabnzbdCategories, SabnzbdCategoriesEnv)
+	r.intVal(&o.MetricsRetentionDays, KeyMetricsRetentionDays, MetricsRetentionDaysEnv, func(n int) bool { return n >= 1 && n <= 3650 })
+	r.str(&o.ArrNotify, KeyArrNotify, ArrNotifyEnv)
 	r.str(&o.AdminUsername, KeyAdminUsername, AdminUsernameEnv)
 	r.str(&o.DatabaseDriver, KeyDatabaseDriver, StreamNZBDatabaseDriverEnv, DatabaseDriverEnv)
 	r.str(&o.DatabaseURL, KeyDatabaseURL, StreamNZBDatabaseURLEnv, DatabaseURLEnv)
@@ -618,6 +630,8 @@ func readProvidersFromEnv() []Provider {
 			Enabled:       &enabled,
 			Backup:        &backup,
 			PipelineDepth: pipelineDepth,
+
+			SubscriptionExpiresAt: strings.TrimSpace(os.Getenv(prefix + "SUBSCRIPTION_EXPIRES_AT")),
 		})
 	}
 	return list

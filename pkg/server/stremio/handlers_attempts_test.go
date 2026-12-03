@@ -510,3 +510,41 @@ func TestScoreGrabOutcomeCountsUniqueSuccessesAsASubsetOfSuccesses(t *testing.T)
 		t.Fatalf("UniqueSuccessful = %d, want 1", got.UniqueSuccessful)
 	}
 }
+
+// TestCommitGoodAttemptIfQualifiedAcrossShortServes reproduces issue #422: a
+// player using several connections splits playback into short range requests,
+// none of which lasts the good threshold on its own. The session's total
+// served time must count, or the attempt and library item stay pending forever.
+func TestCommitGoodAttemptIfQualifiedAcrossShortServes(t *testing.T) {
+	const minDuration = 300 * time.Millisecond
+	server := &Server{availReporter: &availnzb.Reporter{
+		MinBytesToReportGood:    1 << 20,
+		MinDurationToReportGood: minDuration,
+		Disabled:                true,
+	}}
+	sess := &session.Session{ID: "stream:test:movie:tmdb:6:0"}
+	sess.AddBytesRead(2 << 20)
+
+	// Two serves, each well under the threshold, with a gap between them.
+	serve := func() time.Time {
+		started := time.Now()
+		sess.BeginServeProviderTracking()
+		time.Sleep(minDuration/2 + 20*time.Millisecond)
+		return started
+	}
+	first := serve()
+	if server.commitGoodAttemptIfQualified(nil, sess, sess.ID, first, nil) {
+		t.Fatal("one short serve must not reach the threshold")
+	}
+	sess.EndServeProviderTracking()
+	time.Sleep(minDuration)
+
+	second := serve()
+	defer sess.EndServeProviderTracking()
+	if time.Since(second) >= minDuration {
+		t.Fatal("test setup: the second serve alone reached the threshold")
+	}
+	if !server.commitGoodAttemptIfQualified(nil, sess, sess.ID, second, nil) {
+		t.Fatal("sustained playback split across short serves must commit success")
+	}
+}

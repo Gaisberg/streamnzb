@@ -50,6 +50,9 @@ export function useStreamDraft({ stream, buildDraft, onSave, debounceMs = 700 })
       .catch((err) => {
         setError(err?.message || "Failed to save stream")
         setFieldErrors(err?.fieldErrors || {})
+        // The draft on screen was refused, so it is not what is saved: keep it
+        // (the user's edit) but marked unsaved instead of looking saved.
+        setDirty(true)
       })
       .finally(() => {
         inFlightRef.current -= 1

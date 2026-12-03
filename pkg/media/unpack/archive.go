@@ -198,6 +198,13 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 			if errors.Is(err, ErrEpisodeTargetNotFound) {
 				return nil, "", 0, &FailedBlueprint{Err: err, Target: target}, err
 			}
+			// A scan cut short by the caller leaving found nothing out about the
+			// release. Falling through would end in a FailedBlueprint that the
+			// session caches, and every later request — the same player
+			// reconnecting a moment later — would fail on it without looking.
+			if ctxErr := contextErr(ctx); ctxErr != nil {
+				return nil, "", 0, nil, ctxErr
+			}
 			rarScanFailed = true
 			rarScanErr = maybeMarkArchiveFastProbe(rarScanCtx, err)
 			logger.Warn("ScanArchive failed, falling back to other methods", "err", err)
@@ -348,6 +355,9 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 		return stream, extractedName, largestFile.Size(), &DirectBlueprint{FileName: extractedName, FileIndex: largestIdx, Target: target}, nil
 	}
 
+	if ctxErr := contextErr(ctx); ctxErr != nil {
+		return nil, "", 0, nil, ctxErr
+	}
 	logger.Warn("GetMediaStream found no suitable media", "target", target, "files", len(files), "rar_candidates", len(rarFiles))
 	finalErr := io.EOF
 	if rarScanErr != nil {

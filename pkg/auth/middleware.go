@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	"streamnzb/pkg/core/httpx"
 )
 
 type contextKey string
@@ -66,8 +68,22 @@ func AuthMiddleware(streamManager *StreamManager, getAdminUsername, getAdminToke
 
 			cookie, err := r.Cookie(SessionCookieName)
 			if err == nil && cookie != nil {
-				stream, err = streamManager.AuthenticateToken(cookie.Value, adminUsername, adminToken)
+				var legacy bool
+				stream, legacy, err = streamManager.AuthenticateCookie(cookie.Value, adminUsername, adminToken)
 				if err == nil {
+					if !cookieRequestFromOwnOrigin(r) {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusForbidden)
+						json.NewEncoder(w).Encode(map[string]string{"error": "Cross-origin request refused"})
+						return
+					}
+					// A cookie from before sessions carries the account token
+					// itself; swap it for a session so the next logout ends it.
+					if legacy {
+						if token, startErr := streamManager.StartSession(stream, adminUsername); startErr == nil && token != cookie.Value {
+							http.SetCookie(w, SessionCookie(r, token, SessionCookieMaxAge))
+						}
+					}
 					ctx := context.WithValue(r.Context(), userContextKey, stream)
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return
@@ -113,4 +129,32 @@ func AuthMiddleware(streamManager *StreamManager, getAdminUsername, getAdminToke
 // StreamAuthMiddleware authenticates stream requests using the shared stream manager.
 func StreamAuthMiddleware(streamManager *StreamManager, getAdminUsername, getAdminToken func() string) func(http.Handler) http.Handler {
 	return AuthMiddleware(streamManager, getAdminUsername, getAdminToken)
+}
+
+// cookieRequestFromOwnOrigin is the CSRF check for the session cookie. The
+// cookie is SameSite=Strict, which keeps it off cross-site requests but not
+// off a page on another port of the same host: the browser counts that as the
+// same site and attaches the cookie. So a request that changes state, and the
+// WebSocket handshake (its stream of stats and log history is readable by
+// whichever page opened it), must also be one the browser itself marks
+// same-origin or a direct navigation.
+//
+// Sec-Fetch-Site rather than an Origin/Host comparison: a reverse proxy that
+// rewrites Host would make the dashboard's own requests look foreign, while
+// the browser's same-origin verdict survives any proxy. A request without the
+// header is not a modern browser's (they all send it) — a script — and is
+// allowed, as the bearer and token paths are.
+func cookieRequestFromOwnOrigin(r *http.Request) bool {
+	if !httpx.IsWebSocketHandshake(r) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			return true
+		}
+	}
+	switch site := r.Header.Get("Sec-Fetch-Site"); site {
+	case "", "same-origin", "none":
+		return true
+	default:
+		return false
+	}
 }

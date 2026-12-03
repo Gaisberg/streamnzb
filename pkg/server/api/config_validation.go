@@ -44,9 +44,9 @@ type configValidationPlan struct {
 	validateDeviceAssignments      bool
 	validateProviders              bool
 	validateIndexers               bool
-	providerDeletionOnly           bool
-	indexerDeletionOnly            bool
 	changedProviderIndexes         map[int]bool
+	editedProviderIndexes          map[int]bool
+	editedIndexerIndexes           map[int]bool
 	changedIndexerIndexes          map[int]bool
 	validateTMDBAPIKey             bool
 	validateTVDBAPIKey             bool
@@ -58,13 +58,25 @@ type configValidationPlan struct {
 	validateDatabase               bool
 	validateTrustedProxyAuth       bool
 	validateCatalogSourceNetworks  bool
+	validateProxyListener          bool
+	probeProxyListener             bool
+	validateNFSListener            bool
+	probeNFSListener               bool
+	validateAddonPort              bool
+	validateAdminUsername          bool
 }
 
 func fullConfigValidationPlan() configValidationPlan {
 	return configValidationPlan{
-		validateKeepLogFiles:           true,
-		validateTrustedProxyAuth:       true,
-		validateCatalogSourceNetworks:  true,
+		validateKeepLogFiles:          true,
+		validateTrustedProxyAuth:      true,
+		validateCatalogSourceNetworks: true,
+		// A full validation checks the listener settings' format but never
+		// test-binds: the running listeners already hold their ports.
+		validateProxyListener:          true,
+		validateNFSListener:            true,
+		validateAddonPort:              true,
+		validateAdminUsername:          true,
 		validateNZBHistoryRetention:    true,
 		validatePlaybackStartupTimeout: true,
 		validateIndexerProxyURL:        true,
@@ -205,19 +217,16 @@ func validationPlanFromPatch(body []byte, currentCfg, nextCfg *config.Config) co
 	}
 	if _, ok := raw["providers"]; ok {
 		plan.validateProviders = true
-		if len(nextCfg.Providers) < len(currentCfg.Providers) {
-			plan.providerDeletionOnly = true
-		} else {
-			plan.changedProviderIndexes = changedDialTargets(currentCfg.Providers, nextCfg.Providers)
-		}
+		// No deletion shortcut: matching by identity already leaves a pure
+		// deletion with nothing changed, while a list that both shrank and
+		// gained a new entry ([A,B] -> [C]) used to skip checking C entirely.
+		plan.changedProviderIndexes = changedDialTargets(currentCfg.Providers, nextCfg.Providers)
+		plan.editedProviderIndexes = changedIndexes(currentCfg.Providers, nextCfg.Providers)
 	}
 	if _, ok := raw["indexers"]; ok {
 		plan.validateIndexers = true
-		if len(nextCfg.Indexers) < len(currentCfg.Indexers) {
-			plan.indexerDeletionOnly = true
-		} else {
-			plan.changedIndexerIndexes = changedIndexes(config.RuntimeIndexers(currentCfg.Indexers), config.RuntimeIndexers(nextCfg.Indexers))
-		}
+		plan.changedIndexerIndexes = changedIndexes(config.RuntimeIndexers(currentCfg.Indexers), config.RuntimeIndexers(nextCfg.Indexers))
+		plan.editedIndexerIndexes = changedIndexes(currentCfg.Indexers, nextCfg.Indexers)
 	}
 	if _, ok := raw["tmdb_api_key"]; ok {
 		plan.validateTMDBAPIKey = true
@@ -236,6 +245,25 @@ func validationPlanFromPatch(body []byte, currentCfg, nextCfg *config.Config) co
 	if _, ok := raw["format_profiles"]; ok {
 		plan.validateFormatProfiles = true
 		plan.validateDeviceAssignments = true
+	}
+	// Listener settings: format always, and a test bind when the listener
+	// will run on a port it does not hold yet (enabled now, and either just
+	// switched on or moved to another port).
+	if _, ok := raw["addon_port"]; ok {
+		plan.validateAddonPort = true
+	}
+	if _, ok := raw["admin_username"]; ok {
+		plan.validateAdminUsername = true
+	}
+	if anyKey(raw, "proxy_enabled", "proxy_host", "proxy_port") {
+		plan.validateProxyListener = true
+		plan.probeProxyListener = nextCfg.ProxyEnabled &&
+			(!currentCfg.ProxyEnabled || currentCfg.ProxyPort != nextCfg.ProxyPort)
+	}
+	if anyKey(raw, "nfs_enabled", "nfs_host", "nfs_port") {
+		plan.validateNFSListener = true
+		plan.probeNFSListener = nextCfg.NFSEnabled &&
+			(!currentCfg.NFSEnabled || currentCfg.NFSPort != nextCfg.NFSPort)
 	}
 	if _, ok := raw["define_libraries"]; ok {
 		plan.validateDefineLibraries = true
@@ -273,25 +301,55 @@ func validateDatabaseSettings(cfg *config.Config) (string, error) {
 	return "", nil
 }
 
+// maxProviderConnections bounds a provider's connection count. Real accounts
+// allow tens to a couple of hundred; anything near this is a typo.
+const maxProviderConnections = 1000
+
 // changedDialTargets picks out the providers whose server or account moved.
 // Only those are worth a validation dial: a priority, backup or connection
 // count edit changes nothing the server would answer differently, and the dial
 // itself is a connection the provider counts against the account while
 // playback may already be at the limit.
+//
+// The match is against any current entry, not the one at the same index: a
+// drag-reorder moves every provider to a new index without changing where any
+// of them dials, and comparing by position would re-dial them all, so a single
+// provider that is down refused the whole reorder.
+//
+// Switching a provider on counts as a change: a disabled provider is never
+// dialed, so one saved while disabled has never been checked, and enabling it
+// unchecked reported a provider with rejected credentials as enabled fine.
 func changedDialTargets(current, next []config.Provider) map[int]bool {
+	isEnabled := func(p config.Provider) bool { return p.Enabled == nil || *p.Enabled }
 	changed := make(map[int]bool)
 	for i := range next {
-		if i >= len(current) || !current[i].SameDialTarget(next[i]) {
+		known := false
+		for _, existing := range current {
+			if existing.SameDialTarget(next[i]) && (isEnabled(existing) || !isEnabled(next[i])) {
+				known = true
+				break
+			}
+		}
+		if !known {
 			changed[i] = true
 		}
 	}
 	return changed
 }
 
+// changedIndexes marks the entries of next that equal no entry of current. Like
+// changedDialTargets it ignores position, so a reorder validates nothing.
 func changedIndexes[T any](current, next []T) map[int]bool {
 	changed := make(map[int]bool)
 	for i := range next {
-		if i >= len(current) || !reflect.DeepEqual(current[i], next[i]) {
+		known := false
+		for j := range current {
+			if reflect.DeepEqual(current[j], next[i]) {
+				known = true
+				break
+			}
+		}
+		if !known {
 			changed[i] = true
 		}
 	}
@@ -801,27 +859,27 @@ func (s *Server) validateConfigWithPlan(cfg *config.Config, plan configValidatio
 			}
 			for i, name := range stream.MovieSearchQueries {
 				if normalized := strings.ToLower(strings.TrimSpace(name)); normalized != "" && !movieQueryNames[normalized] {
-					errors[fmt.Sprintf("streams.%s.movie_search_queries.%d", username, i)] = "Assigned movie search query does not exist"
+					errors[fmt.Sprintf("streams.%s.movie_search_queries.%d", username, i)] = fmt.Sprintf("Stream %s uses movie search plan %q, which does not exist", username, name)
 				}
 			}
 			for i, name := range stream.SeriesSearchQueries {
 				if normalized := strings.ToLower(strings.TrimSpace(name)); normalized != "" && !seriesQueryNames[normalized] {
-					errors[fmt.Sprintf("streams.%s.series_search_queries.%d", username, i)] = "Assigned show search query does not exist"
+					errors[fmt.Sprintf("streams.%s.series_search_queries.%d", username, i)] = fmt.Sprintf("Stream %s uses TV search plan %q, which does not exist", username, name)
 				}
 			}
 			if fpName := strings.ToLower(strings.TrimSpace(stream.FilterProfileName)); fpName != "" && !filterProfileNames[fpName] {
-				errors[fmt.Sprintf("streams.%s.filter_profile_name", username)] = "Assigned filter profile does not exist"
+				errors[fmt.Sprintf("streams.%s.filter_profile_name", username)] = fmt.Sprintf("Stream %s uses filter profile %q, which does not exist", username, stream.FilterProfileName)
 			}
 			for kind, name := range stream.FilterProfileByType {
 				if fpName := strings.ToLower(strings.TrimSpace(name)); fpName != "" && !filterProfileNames[fpName] {
-					errors[fmt.Sprintf("streams.%s.filter_profile_by_type.%s", username, kind)] = "Assigned filter profile does not exist"
+					errors[fmt.Sprintf("streams.%s.filter_profile_by_type.%s", username, kind)] = fmt.Sprintf("Stream %s uses filter profile %q for %s, which does not exist", username, name, kind)
 				}
 			}
 			if mpName := strings.ToLower(strings.TrimSpace(stream.MetadataProfileName)); mpName != "" && !metadataProfileNames[mpName] {
-				errors[fmt.Sprintf("streams.%s.metadata_profile_name", username)] = "Assigned metadata profile does not exist"
+				errors[fmt.Sprintf("streams.%s.metadata_profile_name", username)] = fmt.Sprintf("Stream %s uses metadata profile %q, which does not exist", username, stream.MetadataProfileName)
 			}
 			if fpName := strings.ToLower(strings.TrimSpace(stream.FormatProfileName)); fpName != "" && !formatProfileNames[fpName] {
-				errors[fmt.Sprintf("streams.%s.format_profile_name", username)] = "Assigned format profile does not exist"
+				errors[fmt.Sprintf("streams.%s.format_profile_name", username)] = fmt.Sprintf("Stream %s uses format profile %q, which does not exist", username, stream.FormatProfileName)
 			}
 		}
 	}
@@ -834,8 +892,23 @@ func (s *Server) validateConfigWithPlan(cfg *config.Config, plan configValidatio
 	}
 	var wg sync.WaitGroup
 
-	if plan.validateProviders && !plan.providerDeletionOnly {
+	if plan.validateProviders {
 		for i, p := range cfg.Providers {
+			// The expiry and the connection count cost no dial, so they are
+			// checked on every entry this save edits — any field, since an edit
+			// to them alone does not mark the provider changed below. Untouched
+			// entries are left alone: one old malformed value must not refuse
+			// unrelated saves.
+			edited := plan.editedProviderIndexes == nil || plan.editedProviderIndexes[i]
+			if err := config.ValidateSubscriptionExpiresAt(p.SubscriptionExpiresAt); edited && err != nil {
+				setErr(fmt.Sprintf("providers.%d.subscription_expires_at", i), err.Error())
+			}
+			// The validation dial uses a one-connection pool, so a negative
+			// count passed it and then panicked the real pool on reload; the
+			// pool now clamps, and the save refuses it.
+			if edited && (p.Connections < 1 || p.Connections > maxProviderConnections) {
+				setErr(fmt.Sprintf("providers.%d.connections", i), fmt.Sprintf("Connections must be between 1 and %d", maxProviderConnections))
+			}
 			// A nil map means "no diff computed — validate everything" (the
 			// full plan); an empty map means the patch changed nothing, and
 			// dialing every provider over an unrelated save is wasted traffic.
@@ -867,11 +940,14 @@ func (s *Server) validateConfigWithPlan(cfg *config.Config, plan configValidatio
 		}
 	}
 
-	if plan.validateIndexers && !plan.indexerDeletionOnly {
+	if plan.validateIndexers {
 		for i, idx := range cfg.Indexers {
-			// The expiry is checked on every entry: it costs no request, and an
-			// edit to it alone does not mark the indexer changed below.
-			if err := config.ValidateSubscriptionExpiresAt(idx.SubscriptionExpiresAt); err != nil {
+			// The expiry is checked on every entry this save edits (an edit to it
+			// alone does not mark the indexer changed below). Untouched entries
+			// are left alone, so one old malformed date cannot block deleting
+			// or editing a different indexer.
+			edited := plan.editedIndexerIndexes == nil || plan.editedIndexerIndexes[i]
+			if err := config.ValidateSubscriptionExpiresAt(idx.SubscriptionExpiresAt); edited && err != nil {
 				setErr(fmt.Sprintf("indexers.%d.subscription_expires_at", i), err.Error())
 			}
 			// Same nil-vs-empty distinction as the providers above — every ping
@@ -899,7 +975,7 @@ func (s *Server) validateConfigWithPlan(cfg *config.Config, plan configValidatio
 					}
 					testCfg := indexerCfg
 					effectiveProxyURL := strings.TrimSpace(indexerCfg.ProxyURL)
-					if effectiveProxyURL == "" && plan.validateIndexerProxyURL {
+					if effectiveProxyURL == "" {
 						effectiveProxyURL = strings.TrimSpace(cfg.IndexerProxyURL)
 					}
 					testCfg.ProxyURL = effectiveProxyURL
@@ -922,7 +998,7 @@ func (s *Server) validateConfigWithPlan(cfg *config.Config, plan configValidatio
 				}
 				testCfg := indexerCfg
 				effectiveProxyURL := strings.TrimSpace(indexerCfg.ProxyURL)
-				if effectiveProxyURL == "" && plan.validateIndexerProxyURL {
+				if effectiveProxyURL == "" {
 					effectiveProxyURL = strings.TrimSpace(cfg.IndexerProxyURL)
 				}
 				testCfg.ProxyURL = effectiveProxyURL
@@ -932,6 +1008,37 @@ func (s *Server) validateConfigWithPlan(cfg *config.Config, plan configValidatio
 				}
 			}(i, idx)
 		}
+	}
+
+	if plan.validateAdminUsername {
+		// Admin status is decided by comparing names, so the admin may not
+		// share a name with a stream (case-insensitively, as logins match):
+		// that stream's token would become an admin credential.
+		admin := strings.TrimSpace(cfg.AdminUsername)
+		for name := range cfg.Streams {
+			if admin != "" && strings.EqualFold(strings.TrimSpace(name), admin) {
+				setErr("admin_username", fmt.Sprintf("%q is the name of a stream. Pick a name no stream uses.", admin))
+				break
+			}
+		}
+	}
+	if plan.validateAddonPort {
+		// setErr, not the map: the provider and indexer checks above are
+		// still running in goroutines and write to it under mu.
+		if msg := validatePort(cfg.AddonPort); msg != "" {
+			setErr("addon_port", msg)
+		}
+	}
+	if plan.validateProxyListener {
+		listenerCheck(setErr, "proxy_host", "proxy_port", cfg.ProxyHost, cfg.ProxyPort, cfg.ProxyEnabled, plan.probeProxyListener)
+	}
+	if plan.validateNFSListener {
+		// Zero means the standard port (2049); config normalization fills it in.
+		port := cfg.NFSPort
+		if port == 0 {
+			port = config.DefaultNFSPort
+		}
+		listenerCheck(setErr, "nfs_host", "nfs_port", cfg.NFSHost, port, cfg.NFSEnabled, plan.probeNFSListener)
 	}
 
 	if plan.validateTMDBAPIKey && strings.TrimSpace(cfg.TMDBAPIKey) != "" {
@@ -958,4 +1065,14 @@ func (s *Server) validateConfigWithPlan(cfg *config.Config, plan configValidatio
 
 	wg.Wait()
 	return errors
+}
+
+// anyKey reports whether the patch carries at least one of keys.
+func anyKey(raw map[string]json.RawMessage, keys ...string) bool {
+	for _, key := range keys {
+		if _, ok := raw[key]; ok {
+			return true
+		}
+	}
+	return false
 }

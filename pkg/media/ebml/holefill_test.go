@@ -153,15 +153,12 @@ func TestTheClusterCRCIsLeftAlone(t *testing.T) {
 		t.Fatalf("the CRC-32 at %d was rewritten (%#02x); every edit must stay within a header of the hole",
 			crcAt, fixed[crcAt])
 	}
-	for _, e := range analyzeEdits(t, holed, hole) {
-		if e.Offset < hole.Start-maxHeaderLen || e.Offset >= hole.End {
-			t.Fatalf("edit at %d is outside the hole %d-%d and the header before it", e.Offset, hole.Start, hole.End)
-		}
-	}
+	checkEditsWithinReach(t, analyzeEdits(t, holed, hole), hole)
 }
 
 // Every edit has to land close enough to the hole that a read window near it
-// can be told to apply it; the serve layer relies on exactly this bound.
+// can be told to apply it; the serve layer selects repairs by exactly this
+// bound (editReach).
 func TestEveryEditStaysWithinAHeaderOfTheHole(t *testing.T) {
 	f := buildFixture(t, fixtureOpts{clusters: 4, withCRC: true})
 	cases := map[string]Range{
@@ -169,15 +166,28 @@ func TestEveryEditStaysWithinAHeaderOfTheHole(t *testing.T) {
 		"at a payload start":  {Start: f.blockIn(1, 2).payloadStart, End: f.blockIn(1, 2).payloadStart + 200},
 		"eating a header":     {Start: f.blockIn(1, 1).start + 1, End: f.blockIn(1, 3).start + 3},
 		"across the boundary": {Start: f.blockIn(1, 1).payloadStart + 4, End: f.blockIn(2, 1).payloadStart + 20},
+		"ending in a header":  {Start: f.blockIn(1, 0).payloadStart + 16, End: f.blockIn(1, 1).start + 1},
 	}
 	for name, hole := range cases {
 		t.Run(name, func(t *testing.T) {
-			for _, e := range analyzeEdits(t, punch(f.data, hole), hole) {
-				if e.Offset < hole.Start-maxHeaderLen || e.Offset >= hole.End {
-					t.Fatalf("edit at %d is outside the hole %d-%d and the header before it", e.Offset, hole.Start, hole.End)
-				}
-			}
+			checkEditsWithinReach(t, analyzeEdits(t, punch(f.data, hole), hole), hole)
 		})
+	}
+}
+
+// checkEditsWithinReach holds every edit to the bound HoleFillReader selects
+// repairs by: it starts within one header before the hole or inside it, and all
+// of its bytes fall within editReach. An edit outside that would be served by
+// the reads that cross the hole and not by the ones that start near it.
+func checkEditsWithinReach(t *testing.T, edits []Edit, hole Range) {
+	t.Helper()
+	reach := editReach(hole)
+	for _, e := range edits {
+		end := e.Offset + int64(len(e.Bytes))
+		if e.Offset < reach.Start || e.Offset >= hole.End || end > reach.End {
+			t.Fatalf("edit %d-%d is outside the reach %d-%d of the hole %d-%d",
+				e.Offset, end, reach.Start, reach.End, hole.Start, hole.End)
+		}
 	}
 }
 

@@ -2,11 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"streamnzb/pkg/core/logger"
+	"streamnzb/pkg/core/persistence"
 )
 
 type LibraryItemDTO struct {
@@ -32,6 +34,7 @@ type LibraryItemDTO struct {
 	CreatedAt      string `json:"created_at"`
 	LastAccessedAt string `json:"last_accessed_at"`
 	Pinned         bool   `json:"pinned"`
+	Exported       bool   `json:"exported"`
 	Status         string `json:"status"`
 	StatusReason   string `json:"status_reason,omitempty"`
 }
@@ -59,14 +62,14 @@ func (s *Server) handleGetLibrary(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	q := query.Get("q")
 	contentType := query.Get("type")
-	pinnedOnly := query.Get("pinned") == "true" || query.Get("pinned") == "1"
+	pinnedOnly := queryFlag(r, "pinned")
 	statusFilter := query.Get("status") // "", "all", "good", "pending", "bad"
 
 	offset, _ := strconv.Atoi(query.Get("offset"))
 	limit, _ := strconv.Atoi(query.Get("limit"))
-	if limit <= 0 {
-		limit = 50
-	}
+	// Clamped here as the store clamps it, so the response echoes the page
+	// that was actually served.
+	offset, limit = persistence.ClampLibraryPage(offset, limit)
 
 	items, total, err := s.attemptLister.LibraryStore().GetFilteredItems(q, contentType, pinnedOnly, statusFilter, offset, limit)
 	if err != nil {
@@ -100,6 +103,7 @@ func (s *Server) handleGetLibrary(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:      item.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
 			LastAccessedAt: item.LastAccessedAt.Format("2006-01-02T15:04:05Z07:00"),
 			Pinned:         item.Pinned,
+			Exported:       item.Exported,
 			Status:         item.Status,
 			StatusReason:   item.StatusReason,
 		})
@@ -141,6 +145,15 @@ func (s *Server) handlePinLibrary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "id": req.ID, "pinned": req.Pinned})
 }
 
+// queryFlag reads a boolean query parameter ("true" or "1").
+func queryFlag(r *http.Request, name string) bool {
+	v := r.URL.Query().Get(name)
+	return v == "true" || v == "1"
+}
+
+// handleDeleteLibrary deletes one library row. A row a file on the NFS export
+// aliases is refused with 409 unless the request carries force=true (query or
+// JSON body): the *arr imported that file and would lose it.
 func (s *Server) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r, "Only admin can delete library items", http.MethodDelete, http.MethodPost) {
 		return
@@ -152,12 +165,15 @@ func (s *Server) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.URL.Query().Get("id")
+	force := queryFlag(r, "force")
 	if id == "" && r.Method == http.MethodPost {
 		var req struct {
-			ID string `json:"id"`
+			ID    string `json:"id"`
+			Force bool   `json:"force"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
 			id = req.ID
+			force = force || req.Force
 		}
 	}
 	id = strings.TrimSpace(id)
@@ -166,18 +182,26 @@ func (s *Server) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.attemptLister.LibraryStore().DeleteItem(id); err != nil {
+	if err := s.attemptLister.LibraryStore().DeleteItemChecked(id, force); err != nil {
+		if errors.Is(err, persistence.ErrLibraryItemExported) {
+			writeJSONError(w, http.StatusConflict, "This release is exported over NFS: a Radarr or Sonarr library imported it and would lose the file. Delete it with force=true to remove it anyway.")
+			return
+		}
 		logger.Error("Failed to delete library item", "id", id, "err", err)
 		http.Error(w, "Failed to delete library item", http.StatusInternalServerError)
 		return
 	}
 
 	s.clearLibraryDerivedCaches()
-	logger.Info("Library item deleted and playback/search caches cleared", "id", id)
+	logger.Info("Library item deleted and playback/search caches cleared", "id", id, "forced", force)
 
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "id": id})
 }
 
+// handleClearLibrary empties the library, pinned rows included. mode=unexported
+// keeps every row a file on the NFS export aliases; mode=all (the default)
+// removes those too and is refused with 409 unless confirm=true, so a request
+// that did not ask for it cannot wipe an *arr's imports.
 func (s *Server) handleClearLibrary(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r, "Only admin can clear the library", http.MethodDelete, http.MethodPost) {
 		return
@@ -188,7 +212,22 @@ func (s *Server) handleClearLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deleted, err := s.attemptLister.LibraryStore().DeleteAll()
+	store := s.attemptLister.LibraryStore()
+	var includeExported bool
+	switch mode := r.URL.Query().Get("mode"); mode {
+	case "unexported":
+	case "", "all":
+		if !queryFlag(r, "confirm") {
+			writeJSONError(w, http.StatusConflict, "Clearing everything also removes releases exported over NFS, which a Radarr or Sonarr library would lose. Clear with mode=unexported to keep them, or add confirm=true to remove them too.")
+			return
+		}
+		includeExported = true
+	default:
+		http.Error(w, "Unknown clear mode: use all or unexported", http.StatusBadRequest)
+		return
+	}
+
+	deleted, err := store.DeleteAll(includeExported)
 	if err != nil {
 		logger.Error("Failed to clear library", "err", err)
 		http.Error(w, "Failed to clear library", http.StatusInternalServerError)
@@ -196,7 +235,7 @@ func (s *Server) handleClearLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.clearLibraryDerivedCaches()
-	logger.Info("Library cleared and playback/search caches cleared", "deleted", deleted)
+	logger.Info("Library cleared and playback/search caches cleared", "deleted", deleted, "include_exported", includeExported)
 
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "deleted": deleted})
 }
@@ -242,6 +281,10 @@ func (s *Server) handleLibraryStats(w http.ResponseWriter, r *http.Request) {
 		"total_media_bytes": stats.TotalMediaBytes,
 		"total_size_bytes":  stats.TotalSizeBytes,
 		"pinned_items":      stats.PinnedItems,
+		"good_items":        stats.GoodItems,
+		"pending_items":     stats.PendingItems,
+		"bad_items":         stats.BadItems,
+		"exported_items":    stats.ExportedItems,
 		"max_items":         maxItems,
 		"max_size_mb":       maxSizeMB,
 	})

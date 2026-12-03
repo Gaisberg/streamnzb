@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react'
+import { SettingsColumn } from "@/components/ui/page"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -7,7 +8,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { AlertCircle, AlertTriangle, Loader2, Save, User } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
-import { apiFetch } from "@/api"
 
 function EnvOverrideIndicator({ show, message = 'Overwritten by environment variable on restart.' }) {
   if (!show) return null
@@ -43,6 +43,7 @@ export const ProfilePage = React.memo(function ProfilePage({
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [passwordError, setPasswordError] = useState('')
+  const [passwordSaved, setPasswordSaved] = useState(false)
   const [passwordLoading, setPasswordLoading] = useState(false)
 
   useEffect(() => {
@@ -80,6 +81,7 @@ export const ProfilePage = React.memo(function ProfilePage({
   const handleChangePassword = async (e) => {
     e.preventDefault()
     setPasswordError('')
+    setPasswordSaved(false)
 
     if (newPassword !== confirmPassword) {
       setPasswordError('New passwords do not match')
@@ -96,22 +98,13 @@ export const ProfilePage = React.memo(function ProfilePage({
 
     setPasswordLoading(true)
     try {
-      const loginData = await apiFetch('/api/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: currentUser, password: currentPassword }),
-        skipAuthNotify: true,
-      })
-      if (!loginData.success) {
-        setPasswordError('Current password is incorrect')
-        setPasswordLoading(false)
-        return
-      }
-
-      await sendCommand('update_password', { username: currentUser, password: newPassword })
+      // The server checks the current password and answers 403 with the
+      // reason when it is wrong.
+      await sendCommand('update_password', { username: currentUser, password: newPassword, currentPassword })
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
+      setPasswordSaved(true)
       onPasswordChanged?.()
     } catch (err) {
       setPasswordError(err.message || 'Failed to connect to server')
@@ -123,7 +116,7 @@ export const ProfilePage = React.memo(function ProfilePage({
   const usernameDisabled = envOverrides.includes('admin_username')
 
   return (
-    <div className="max-w-5xl space-y-6">
+    <SettingsColumn>
       <div className="flex items-center gap-4">
         <div
           className={cn(
@@ -281,9 +274,12 @@ export const ProfilePage = React.memo(function ProfilePage({
                 <span>{passwordError}</span>
               </div>
             )}
+            {passwordSaved && !passwordError && (
+              <p role="status" className="text-sm text-emerald-600 dark:text-emerald-400">Password changed.</p>
+            )}
           </CardContent>
         </Card>
       </form>
-    </div>
+    </SettingsColumn>
   )
 })

@@ -20,6 +20,8 @@ services:
       SABNZBD_ENABLED: "true"
       # Where the *arrs see the export mounted (below).
       SABNZBD_COMPLETE_DIR: /mnt/streamnzb
+      # Ask the arrs to rescan when a stored release goes bad (keys from .env).
+      ARR_NOTIFY: http://sonarr:8989|${SONARR_API_KEY:-},http://radarr:7878|${RADARR_API_KEY:-}
       ADDON_BASE_URL: http://${NFS_HOST:-localhost}:${WEB_PORT:-7001}
       LOG_LEVEL: ${LOG_LEVEL:-debug}
     ports:

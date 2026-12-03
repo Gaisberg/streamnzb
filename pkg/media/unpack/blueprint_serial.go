@@ -11,6 +11,7 @@ const serialBlueprintKindRAR = "rar"
 
 // serialBlueprintKindDirect marks a serialized DirectBlueprint.
 const serialBlueprintKindDirect = "direct"
+const serialBlueprintKindSevenZip = "7z"
 
 // serializableArchiveBlueprint is a JSON-round-trippable form of an
 // *ArchiveBlueprint. The live *ArchiveBlueprint holds UnpackableFile handles
@@ -26,6 +27,7 @@ type serializableArchiveBlueprint struct {
 	TotalSize    int64                        `json:"total_size"`
 	Target       EpisodeTarget                `json:"target"`
 	Parts        []serializableVirtualPartDef `json:"parts"`
+	MediaEntries []string                     `json:"media_entries,omitempty"`
 	// SegmentMaps carries each volume's probed segment map, keyed by the same
 	// NZB subject the parts re-link on. Reaching any offset inside a volume
 	// needs that map, and building it costs an NNTP article per size class —
@@ -46,13 +48,117 @@ type serializableVirtualPartDef struct {
 // in the library, so a later play replays the plan instead of rebuilding it.
 // files is the set the plan was built from; it is what a direct blueprint needs
 // to find the segment map that rides along with it. Returns (nil, false) for a
-// blueprint that cannot be reused — an encrypted or compressed archive, a 7z
-// set, a recorded failure — which the caller is free to store some other way.
+// blueprint that cannot be reused — a compressed archive, a recorded failure —
+// which the caller is free to store some other way.
 func SerializeBlueprint(bp interface{}, files []UnpackableFile) ([]byte, bool) {
 	if data, ok := SerializeArchiveBlueprint(bp); ok {
 		return data, true
 	}
+	if data, ok := serializeSevenZipBlueprint(bp); ok {
+		return data, true
+	}
 	return serializeDirectBlueprint(bp, files)
+}
+
+// serializableSevenZipBlueprint is a split 7z plan at rest: the volumes by
+// NZB subject, the selected entry's place in the packed stream, and, for an
+// encrypted set, the AES parameters with the derived key, so a replay opens
+// without rescanning the archive or re-deriving the key.
+type serializableSevenZipBlueprint struct {
+	Kind          string                     `json:"kind"`
+	MainFileName  string                     `json:"main_file_name"`
+	TotalSize     int64                      `json:"total_size"`
+	FileOffset    int64                      `json:"file_offset"`
+	PackedSize    int64                      `json:"packed_size"`
+	Files         []string                   `json:"files"`
+	Encrypted     bool                       `json:"encrypted"`
+	AESSalt       []byte                     `json:"aes_salt,omitempty"`
+	AESIV         []byte                     `json:"aes_iv,omitempty"`
+	KDFIterations int                        `json:"kdf_iterations,omitempty"`
+	AESKey        []byte                     `json:"aes_key,omitempty"`
+	Target        EpisodeTarget              `json:"target"`
+	SegmentMaps   map[string]json.RawMessage `json:"segment_maps,omitempty"`
+}
+
+func serializeSevenZipBlueprint(bp interface{}) ([]byte, bool) {
+	zb, ok := bp.(*SevenZipBlueprint)
+	if !ok || zb == nil || zb.MainFileName == "" || len(zb.Files) == 0 {
+		return nil, false
+	}
+	s := serializableSevenZipBlueprint{
+		Kind:          serialBlueprintKindSevenZip,
+		MainFileName:  zb.MainFileName,
+		TotalSize:     zb.TotalSize,
+		FileOffset:    zb.FileOffset,
+		PackedSize:    zb.PackedSize,
+		Encrypted:     zb.Encrypted,
+		AESSalt:       zb.AESSalt,
+		AESIV:         zb.AESIV,
+		KDFIterations: zb.KDFIterations,
+		AESKey:        zb.AESKey,
+		Target:        zb.Target,
+		SegmentMaps:   map[string]json.RawMessage{},
+	}
+	for _, f := range zb.Files {
+		if f == nil {
+			return nil, false
+		}
+		s.Files = append(s.Files, f.Name())
+		for k, v := range collectSegmentMap(f.Name(), f) {
+			s.SegmentMaps[k] = v
+		}
+	}
+	if len(s.SegmentMaps) == 0 {
+		s.SegmentMaps = nil
+	}
+	data, err := json.Marshal(s)
+	if err != nil {
+		return nil, false
+	}
+	return data, true
+}
+
+func rehydrateSevenZipBlueprint(data []byte, files []UnpackableFile) (*SevenZipBlueprint, bool) {
+	if len(data) == 0 || len(files) == 0 {
+		return nil, false
+	}
+	var s serializableSevenZipBlueprint
+	if err := json.Unmarshal(data, &s); err != nil {
+		return nil, false
+	}
+	if s.Kind != serialBlueprintKindSevenZip || s.MainFileName == "" || len(s.Files) == 0 {
+		return nil, false
+	}
+	byName := make(map[string]UnpackableFile, len(files))
+	for _, f := range files {
+		if f != nil {
+			byName[f.Name()] = f
+		}
+	}
+	vols := make([]UnpackableFile, 0, len(s.Files))
+	for _, name := range s.Files {
+		f, ok := byName[name]
+		if !ok {
+			return nil, false
+		}
+		vols = append(vols, f)
+	}
+	if restored := restoreSegmentMaps(s.SegmentMaps, byName); restored > 0 {
+		logger.Debug("Restored persisted segment maps with 7z blueprint", "volumes", restored)
+	}
+	return &SevenZipBlueprint{
+		MainFileName:  s.MainFileName,
+		TotalSize:     s.TotalSize,
+		FileOffset:    s.FileOffset,
+		PackedSize:    s.PackedSize,
+		Files:         vols,
+		Encrypted:     s.Encrypted,
+		AESSalt:       s.AESSalt,
+		AESIV:         s.AESIV,
+		KDFIterations: s.KDFIterations,
+		AESKey:        s.AESKey,
+		Target:        s.Target,
+	}, true
 }
 
 // RehydrateBlueprint rebuilds a live blueprint from SerializeBlueprint output,
@@ -60,6 +166,9 @@ func SerializeBlueprint(bp interface{}, files []UnpackableFile) ([]byte, bool) {
 // cannot match falls back to (nil, false) and a full rescan.
 func RehydrateBlueprint(data []byte, files []UnpackableFile) (Blueprint, bool) {
 	if bp, ok := RehydrateArchiveBlueprint(data, files); ok {
+		return bp, true
+	}
+	if bp, ok := rehydrateSevenZipBlueprint(data, files); ok {
 		return bp, true
 	}
 	if bp, ok := rehydrateDirectBlueprint(data, files); ok {
@@ -156,6 +265,7 @@ func SerializeArchiveBlueprint(bp interface{}) ([]byte, bool) {
 	s := serializableArchiveBlueprint{
 		Kind:         serialBlueprintKindRAR,
 		MainFileName: ab.MainFileName,
+		MediaEntries: ab.MediaEntries,
 		TotalSize:    ab.TotalSize,
 		Target:       ab.Target,
 		Parts:        make([]serializableVirtualPartDef, 0, len(ab.Parts)),
@@ -281,6 +391,7 @@ func RehydrateArchiveBlueprint(data []byte, files []UnpackableFile) (*ArchiveBlu
 
 	bp := &ArchiveBlueprint{
 		MainFileName: s.MainFileName,
+		MediaEntries: s.MediaEntries,
 		TotalSize:    s.TotalSize,
 		Target:       s.Target,
 		Parts:        make([]VirtualPartDef, 0, len(s.Parts)),

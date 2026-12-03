@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Select } from "@/components/ui/select"
+import { PageIntro } from "@/components/ui/page"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -13,10 +15,10 @@ import { ProfileManager } from "@/components/ProfileManager"
 import { SortableList, SortableRow } from "@/components/SortableList"
 import { SelectionSection } from "@/components/ui/selection-section"
 import { moveItem, uniquePreserveOrder } from "@/lib/lists"
-import { Check, ChevronRight, Clapperboard, Info, KeyRound, Link2, Loader2, Pencil, Plus, Search, ShieldCheck, TriangleAlert, X } from "lucide-react"
+import { Check, ChevronRight, Info, KeyRound, Link2, Loader2, Pencil, Plus, Search, ShieldCheck, TriangleAlert, X } from "lucide-react"
 import { apiFetch } from "@/api"
 import { nameKey, usageByName } from "@/lib/usage"
-import { cn, selectClass } from "@/lib/utils"
+import { cn } from "@/lib/utils"
 
 // Mirrors config.DefaultUnreleasedWindowDays / MaxUnreleasedWindowDays: the
 // server clamps to the same range, and an unset field means the default.
@@ -94,7 +96,6 @@ function sourceBadgeClass(label, key) {
   for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.charCodeAt(i)) | 0
   return GENERATED_SOURCE_COLORS[Math.abs(hash) % GENERATED_SOURCE_COLORS.length]
 }
-
 
 // Display languages for meta responses and catalog rows, as TMDB-style tags.
 // TMDB localizes fully; TVDB series pick up translated names/overviews where
@@ -449,7 +450,6 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
         </CardContent>
       </Card>
 
-
       <Card className="border border-border bg-card">
         <CardHeader className="pb-3">
           <CardTitle className="flex items-center gap-2 text-base font-semibold">
@@ -462,9 +462,9 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
         <CardContent className="space-y-3">
           <div className="space-y-1.5">
             <Label htmlFor="metadata-max-cert" className="text-sm">Rating limit</Label>
-            <select
+            <Select
               id="metadata-max-cert"
-              className={selectClass}
+             
               value={draft.max_certification || ""}
               onChange={(e) => {
                 const value = e.target.value
@@ -477,7 +477,7 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
               {certOptions.map((opt) => (
                 <option key={opt.id} value={opt.id}>{opt.label}</option>
               ))}
-            </select>
+            </Select>
           </div>
           {capped && (
             <>
@@ -546,16 +546,16 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
           </p>
           <div className="space-y-1.5">
             <Label htmlFor="metadata-language" className="text-sm">Language</Label>
-            <select
+            <Select
               id="metadata-language"
-              className={selectClass}
+             
               value={draft.language || "en-US"}
               onChange={(e) => onChange({ ...draft, language: e.target.value === "en-US" ? undefined : e.target.value })}
             >
               {METADATA_LANGUAGES.map((lang) => (
                 <option key={lang.tag} value={lang.tag}>{lang.label}</option>
               ))}
-            </select>
+            </Select>
             <p className="text-xs text-muted-foreground">
               Titles, overviews, episode names and catalog rows display in this language where the sources
               have a translation, falling back to English where they don&apos;t. Clients cache title pages for a
@@ -794,16 +794,11 @@ export function MetadataPage({ config, onPersist, isSaving, saveStatus }) {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="flex items-center gap-2 text-lg font-medium text-foreground">
-          <Clapperboard className="h-4 w-4" /> Metadata
-        </h2>
-        <p className="text-sm text-muted-foreground">
+      <PageIntro>
           A metadata profile decides which catalogs a stream serves, in which language, and what content its
           rating limit allows. Bind one to a stream from the Streams page — a stream without one serves
           streams only, exactly as before this feature existed.
-        </p>
-      </div>
+      </PageIntro>
 
       {profiles.length > 0 && !anyInUse && (
         <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3.5 py-2.5">

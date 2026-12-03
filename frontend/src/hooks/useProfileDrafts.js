@@ -61,7 +61,10 @@ export function useProfileDrafts({
       timerRef.current = null
     }
     pendingRef.current += 1
-    Promise.resolve(onSave(next)).finally(() => {
+    // A refusal is shown through the page's saveStatus (ProfileManager's
+    // header) and leaves the draft as typed so it can be fixed; catching it
+    // here only keeps it from surfacing again as an unhandled rejection.
+    Promise.resolve(onSave(next)).catch(() => {}).finally(() => {
       // Let the post-save refetch settle before reseeding is allowed again.
       window.setTimeout(() => { pendingRef.current = Math.max(0, pendingRef.current - 1) }, 500)
     })

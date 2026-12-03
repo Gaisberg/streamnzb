@@ -80,7 +80,7 @@ func TestForProfileUnboundIsByteIdentical(t *testing.T) {
 	if err != nil {
 		t.Fatalf("baseline: %v", err)
 	}
-	got, err := base.ForProfile(nil).ToJSONForDevice(false, "Living Room", "")
+	got, err := base.ForProfile(nil, nil).ToJSONForDevice(false, "Living Room", "")
 	if err != nil {
 		t.Fatalf("nil profile: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestForProfileDeclaresResourcesAndCatalogs(t *testing.T) {
 	base := NewManifest("1.2.3")
 	profile := &config.MetadataProfileConfig{Name: "Default"}
 
-	out := base.ForProfile(profile)
+	out := base.ForProfile(profile, nil)
 	if len(out.Resources) != 3 || out.Resources[0] != "stream" || out.Resources[1] != "catalog" || out.Resources[2] != "meta" {
 		t.Fatalf("Resources = %v", out.Resources)
 	}
@@ -180,7 +180,7 @@ func TestManifestCarriesHiddenSearchCatalogs(t *testing.T) {
 		"no browse rows":    {Catalogs: []config.CatalogToggle{}},
 		"kids rows only":    {Catalogs: []config.CatalogToggle{{ID: "tmdb.family.movie", Enabled: true}}},
 	} {
-		catalogs := enabledCatalogs(profile)
+		catalogs := enabledCatalogs(profile, nil)
 		found := map[string]bool{}
 		for _, cat := range catalogs {
 			for _, extra := range cat.Extra {
@@ -198,7 +198,7 @@ func TestManifestCarriesHiddenSearchCatalogs(t *testing.T) {
 			}
 		}
 	}
-	if catalogs := enabledCatalogs(nil); len(catalogs) != 0 {
+	if catalogs := enabledCatalogs(nil, nil); len(catalogs) != 0 {
 		t.Errorf("nil profile must carry no catalogs at all, got %d", len(catalogs))
 	}
 }
@@ -228,9 +228,9 @@ func TestPerStreamManifestDivergence(t *testing.T) {
 	}}
 	base := NewManifest("1.2.3")
 
-	full := base.ForProfile(srv.metadataProfileFor(&auth.Stream{Username: "livingroom", MetadataProfileName: "Default"}))
-	kids := base.ForProfile(srv.metadataProfileFor(&auth.Stream{Username: "kids", MetadataProfileName: "Kids"}))
-	unbound := base.ForProfile(srv.metadataProfileFor(&auth.Stream{Username: "guest"}))
+	full := base.ForProfile(srv.metadataProfileFor(&auth.Stream{Username: "livingroom", MetadataProfileName: "Default"}), nil)
+	kids := base.ForProfile(srv.metadataProfileFor(&auth.Stream{Username: "kids", MetadataProfileName: "Kids"}), nil)
+	unbound := base.ForProfile(srv.metadataProfileFor(&auth.Stream{Username: "guest"}), nil)
 
 	if len(full.Catalogs) <= len(kids.Catalogs) {
 		t.Fatalf("default profile catalogs = %d, kids = %d; expected the default (registry defaults) to carry more", len(full.Catalogs), len(kids.Catalogs))

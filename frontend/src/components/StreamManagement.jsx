@@ -1,32 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { PageIntro } from "@/components/ui/page"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { PasswordInput } from "@/components/ui/password-input"
 import { Switch } from "@/components/ui/switch"
 import { CONTENT_KINDS } from "@/lib/profiles"
-import {
-  MAX_ADDON_NAME_LENGTH,
-  applyFilterSortingMode,
-  buildIndexerOverrides,
-  buildStreamDraft,
-  buildStreamStateFromDraft,
-  defaultAddonName,
-  filterSortingLabel,
-  generalCompactValues,
-  getInitialStreamDraft,
-  indexerModeLabel,
-  mapStreamsByUsername,
-  metadataSummaryValues,
-  nextStreamName,
-  normalizeStreamDraft,
-  resultsModeLabel,
-  VARIANT_ATTEMPTS_UNLIMITED,
-  variantAttemptsLabel,
-  preloadAttemptsLabel,
-  streamsFromMap,
-  tabHasError,
-} from '@/lib/streams'
+import { MAX_ADDON_NAME_LENGTH, applyFilterSortingMode, buildIndexerOverrides, buildStreamDraft, streamFieldErrors, buildStreamStateFromDraft, defaultAddonName, filterSortingLabel, generalCompactValues, getInitialStreamDraft, indexerModeLabel, mapStreamsByUsername, metadataSummaryValues, nextStreamName, normalizeStreamDraft, resultsModeLabel, VARIANT_ATTEMPTS_UNLIMITED, variantAttemptsLabel, preloadAttemptsLabel, streamsFromMap, tabHasError } from '@/lib/streams'
 import { uniquePreserveOrder } from "@/lib/lists"
 import { isAvailNZBEnabled } from "@/lib/availnzb"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -40,7 +20,7 @@ import { SelectionSection } from "@/components/ui/selection-section"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch } from "@/api"
 import { copyToClipboard } from "@/lib/utils"
-import { Check, ChevronDown, Clipboard, Copy, DownloadCloud, HardDrive, Loader2, Plus, Puzzle, RefreshCw, Save, Search, Server, Settings, Trash2, Tv, Type, X, Zap } from "lucide-react"
+import { Check, ChevronDown, Clipboard, Copy, DownloadCloud, HardDrive, Loader2, Plus, Puzzle, RefreshCw, Save, Search, Server, Settings, Trash2, Tv, Type, X } from "lucide-react"
 
 const CACHE_CLEARED_SUFFIX = ' Search cache cleared.'
 
@@ -1059,10 +1039,16 @@ function StreamManagement({ globalConfig, movieSearchQueries = [], seriesSearchQ
         mdblist_scrobble: draft.mdblist_scrobble === true,
       },
     }
-    await apiFetch('/api/streams/configs', {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    })
+    try {
+      await apiFetch('/api/streams/configs', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+    } catch (err) {
+      // The server keys refusals per stream; the editor marks tabs by field.
+      err.fieldErrors = streamFieldErrors(err?.fieldErrors, username)
+      throw err
+    }
   }
 
   const refreshStreamsAfterMutation = async () => {
@@ -1306,15 +1292,10 @@ function StreamManagement({ globalConfig, movieSearchQueries = [], seriesSearchQ
   return (
     <TooltipProvider delayDuration={100}>
       <div className="space-y-6">
-        <div>
-          <h2 className="flex items-center gap-2 text-lg font-medium text-foreground">
-            <Zap className="h-4 w-4" /> Streams
-          </h2>
-          <p className="text-sm text-muted-foreground">
+        <PageIntro>
             Each stream is one person&apos;s addon: its own manifest URL, its own providers, indexers and
             search order, and its own watch-tracking accounts. Settings save as you change them.
-          </p>
-        </div>
+        </PageIntro>
 
         {loading && streams.length === 0 ? (
           <div className="flex items-center justify-center p-8"><Loader2 className="h-6 w-6 animate-spin" /></div>
@@ -1470,7 +1451,7 @@ function StreamManagement({ globalConfig, movieSearchQueries = [], seriesSearchQ
       </div>
       {visibleFooterStatus?.message && (
         <div
-          className={`pointer-events-none fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-md border px-4 py-2 text-sm shadow-lg transition-all duration-300 ${
+          className={`pointer-events-none fixed bottom-toast left-1/2 z-50 -translate-x-1/2 rounded-md border px-4 py-2 text-sm shadow-lg transition-all duration-300 ${
             footerStatusVisible ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0"
           } ${
             visibleFooterStatus.type === 'error'

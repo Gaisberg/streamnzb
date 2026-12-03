@@ -2,6 +2,8 @@
 
 Reference documentation for StreamNZB. For an overview and quickstart, see the [main README](../README.md).
 
+The web UI is grouped into five sections — **Overview**, **Watch**, **Sources**, **Streams** and **System** — and these pages name places as *Section → Page*, for example *Sources → Indexers*. Press **Ctrl+K** (**⌘K** on a Mac), or the search button in the header, to jump to any page; it also matches setting names, so typing `tmdb` or `proxy` finds the page that holds them.
+
 ## Setup & configuration
 
 - [Configuration](configuration.md) — startup flags, data directory, and the full environment variable reference

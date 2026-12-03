@@ -517,3 +517,57 @@ func TestGetMediaStreamForEpisodeRescansBlueprintWhenAirDateChanges(t *testing.T
 		t.Fatalf("new plan's air date = %q, want 2026-10-26", got)
 	}
 }
+
+// A cancellation is no verdict on the release, so the fast-probe marker — which
+// flattens what it wraps — must not hide it from callers that have to treat it
+// as one.
+func TestMaybeMarkArchiveFastProbeLeavesCancellationsUnmarked(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		got := maybeMarkArchiveFastProbe(context.Background(), cause)
+		if !errors.Is(got, cause) {
+			t.Fatalf("%v was lost behind the fast-probe marker: %v", cause, got)
+		}
+	}
+}
+
+// cancelOnReadFile cancels the scan's context on the first byte it is asked
+// for: the client leaving while the archive is being read.
+type cancelOnReadFile struct {
+	*memoryUnpackableFile
+	cancel context.CancelFunc
+}
+
+func (f *cancelOnReadFile) OpenStreamCtx(ctx context.Context) (io.ReadSeekCloser, error) {
+	f.cancel()
+	return f.memoryUnpackableFile.OpenStreamCtx(ctx)
+}
+
+func (f *cancelOnReadFile) OpenReaderAt(ctx context.Context, offset int64) (io.ReadCloser, error) {
+	f.cancel()
+	return f.memoryUnpackableFile.OpenReaderAt(ctx, offset)
+}
+
+func (f *cancelOnReadFile) ReadAt(p []byte, off int64) (int, error) {
+	f.cancel()
+	return f.memoryUnpackableFile.ReadAt(p, off)
+}
+
+// A scan the caller abandoned must come back as the cancellation, with no
+// FailedBlueprint: the session caches that, and the same player reconnecting a
+// moment later would fail on it without a single byte read (issue #424).
+func TestGetMediaStreamCanceledMidScanCachesNoFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	files := []UnpackableFile{
+		&cancelOnReadFile{memoryUnpackableFile: &memoryUnpackableFile{name: "release.part01.rar", data: []byte("Rar!not-really")}, cancel: cancel},
+		&cancelOnReadFile{memoryUnpackableFile: &memoryUnpackableFile{name: "release.part02.rar", data: []byte("Rar!not-really")}, cancel: cancel},
+	}
+	_, _, _, bp, err := GetMediaStreamForEpisode(ctx, files, nil, "", EpisodeTarget{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if bp != nil {
+		t.Fatalf("a canceled scan returned a %s blueprint the session would cache", bp.Kind())
+	}
+}

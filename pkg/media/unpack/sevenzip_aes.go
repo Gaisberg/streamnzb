@@ -78,9 +78,14 @@ func newAES7zStream(src io.ReadSeekCloser, password string, bp *SevenZipBlueprin
 		return nil, fmt.Errorf("password-protected 7z (file: %s) -- password required from NZB head", bp.MainFileName)
 	}
 
-	key, err := derive7zAESKey(password, bp.AESSalt, bp.KDFIterations)
-	if err != nil {
-		return nil, err
+	key := bp.AESKey
+	if len(key) != sha256.Size {
+		derived, err := derive7zAESKey(password, bp.AESSalt, bp.KDFIterations)
+		if err != nil {
+			return nil, err
+		}
+		key = derived
+		bp.AESKey = append([]byte(nil), derived...)
 	}
 
 	baseIV := append([]byte(nil), bp.AESIV...)

@@ -16,3 +16,10 @@ export function normalizeSearchTitleLanguages(values) {
   }
   return normalized
 }
+
+// saveErrorMessage is what to tell the user about a refused config save: the
+// named per-entry summary saveConfigPatch attached ("Provider
+// "Eweka": connection refused"), else the request's own message.
+export function saveErrorMessage(error, fallback = 'Failed to save configuration.') {
+  return error?.summary || error?.message || fallback
+}

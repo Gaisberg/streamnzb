@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, renderHook } from '@testing-library/react'
-import { useEntityDialog } from '@/hooks/useEntityDialog'
+import { entryFieldErrors, useEntityDialog } from '@/hooks/useEntityDialog'
 
 // The chrome shared by the indexer/provider/query dialogs. The behaviours
 // worth pinning are the ones a retrofit could silently lose: validation
@@ -102,5 +102,21 @@ describe('useEntityDialog', () => {
     })
     expect(view.result.current.draft).toEqual({ name: 'A' })
     expect(view.result.current.saveError).toBe('')
+  })
+})
+
+describe('entryFieldErrors', () => {
+  it("keeps only the edited entry's errors, keyed by field", () => {
+    const errors = {
+      'providers.2.host': 'connection refused',
+      'providers.2.connections': 'Connections must be between 1 and 1000',
+      'providers.0.subscription_expires_at': 'bad date',
+      'providers.12.host': 'other',
+    }
+    expect(entryFieldErrors(errors, 'providers', 2)).toEqual({
+      host: 'connection refused',
+      connections: 'Connections must be between 1 and 1000',
+    })
+    expect(entryFieldErrors(errors, 'providers', null)).toEqual({})
   })
 })

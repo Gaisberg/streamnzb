@@ -8,6 +8,7 @@ import {
   getInitialStreamDraft,
   mapStreamsByUsername,
   nextStreamName,
+  streamFieldErrors,
   streamsFromMap,
   tabHasError,
   variantAttemptsLabel,
@@ -151,5 +152,23 @@ describe('draft round-trips through the stream state', () => {
     const mirrored = buildStreamStateFromDraft('alice', 'tok', draft, {})
     const reseeded = getInitialStreamDraft(mirrored, true, ['p1'], ['i1'], ['m1'], ['s1'])
     expect(reseeded).toEqual(draft)
+  })
+})
+
+describe('streamFieldErrors', () => {
+  it("keeps one stream's refusals, keyed by field, so its tabs can be marked", () => {
+    const errors = {
+      'streams.alice.movie_search_queries': 'Movie search plan "Gone" does not exist',
+      'streams.alice.format_profile_name': 'Format profile "Nope" does not exist',
+      'streams.bob.providers': 'other stream',
+    }
+    const mine = streamFieldErrors(errors, 'alice')
+    expect(mine).toEqual({
+      movie_search_queries: 'Movie search plan "Gone" does not exist',
+      format_profile_name: 'Format profile "Nope" does not exist',
+    })
+    expect(tabHasError('search', mine)).toBe(true)
+    expect(tabHasError('general', mine)).toBe(true)
+    expect(tabHasError('providers', mine)).toBe(false)
   })
 })

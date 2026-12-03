@@ -961,7 +961,7 @@ func (s *Server) libraryNZBsByDetailsURL(params *query.SearchParams) map[string]
 		season = params.ContentIDs.Season
 		episode = params.ContentIDs.Episode
 	}
-	items, err := libStore.GetCandidatesByIDs(params.ContentType, params.Req.IMDbID, params.Req.TMDBID, params.Req.TVDBID, params.Req.KitsuID, season, episode)
+	items, err := libStore.GetCandidatesByIDs(params.ContentType, params.Req.IMDbID, params.Req.TMDBID, params.Req.TVDBID, params.Req.KitsuID, season, episode, requestAirDate(params.ContentIDs))
 	if err != nil || len(items) == 0 {
 		return nil
 	}

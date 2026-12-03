@@ -1,12 +1,14 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import {
   Search, Pin, PinOff, Trash2, Loader2, ChevronLeft, ChevronRight,
-  Film, Tv, Library, RefreshCw, CheckCircle2, Clock, XCircle, Play, Eraser
+  Film, Tv, RefreshCw, CheckCircle2, Clock, XCircle, Play, Eraser
 } from "lucide-react"
+import { Select } from "@/components/ui/select"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
+import { PageIntro, PageToolbar } from "@/components/ui/page"
 import { Badge } from "@/components/ui/badge"
 import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { apiFetch } from '@/api'
@@ -54,6 +56,16 @@ function formatDate(dateStr) {
   } catch {
     return dateStr
   }
+}
+
+function clearDescription(stats) {
+  const total = stats?.total_items ?? 0
+  const exported = stats?.exported_items ?? 0
+  const base = 'Cleared releases, pinned ones included, lose their stored NZBs and blueprints, and playback has to search and probe them again.'
+  if (exported === 0) {
+    return `${base} None of the ${total} cached releases is exported over NFS, so both choices delete all of them.`
+  }
+  return `${base} "Clear Non-Exported" deletes ${total - exported} and keeps the ${exported} exported over NFS. "Clear Everything" deletes all ${total}, and the ${exported} exported ones disappear from the Radarr or Sonarr library that imported them.`
 }
 
 function SummaryTile({ label, value, tone, children }) {
@@ -111,6 +123,10 @@ export function LibraryPage({ onPlay } = {}) {
     }
   }, [])
 
+  // One visible line for whatever last failed. Every failure here used to go
+  // to the console only, so a refused first load read as an empty library.
+  const [error, setError] = useState('')
+
   const fetchItems = useCallback(async () => {
     setLoading(true)
     try {
@@ -129,8 +145,9 @@ export function LibraryPage({ onPlay } = {}) {
         setItems(data.items || [])
         setTotal(data.total || 0)
       }
+      setError('')
     } catch (err) {
-      console.error('Failed to fetch library items', err)
+      setError(`Couldn't load the library: ${err?.message || 'request failed'}`)
     } finally {
       setLoading(false)
     }
@@ -155,7 +172,7 @@ export function LibraryPage({ onPlay } = {}) {
         fetchStats()
       }
     } catch (err) {
-      console.error('Failed to toggle pin', err)
+      setError(`Couldn't ${nextPinned ? 'pin' : 'unpin'} "${item.release_title || item.id}": ${err?.message || 'request failed'}`)
     } finally {
       setActionInFlight('')
     }
@@ -166,34 +183,40 @@ export function LibraryPage({ onPlay } = {}) {
     const id = deleteTarget.id
     setActionInFlight(id)
     try {
-      const data = await apiFetch(`/api/library/delete?id=${encodeURIComponent(id)}`, {
+      // An exported row is refused without force; the dialog has already
+      // warned that the *arr loses the file.
+      const force = deleteTarget.exported ? '&force=true' : ''
+      const data = await apiFetch(`/api/library/delete?id=${encodeURIComponent(id)}${force}`, {
         method: 'DELETE',
       })
       if (data) {
-        setItems(prev => prev.filter(i => i.id !== id))
-        setTotal(prev => Math.max(0, prev - 1))
+        // Refetch rather than filter locally: the next page's first item moves
+        // up, and an emptied last page steps back (see the clamp below).
+        fetchItems()
         fetchStats()
       }
     } catch (err) {
-      console.error('Failed to delete library item', err)
+      setError(`Couldn't delete "${deleteTarget.release_title || id}": ${err?.message || 'request failed'}`)
     } finally {
       setActionInFlight('')
       setDeleteTarget(null)
     }
   }
 
-  const handleClearConfirm = async () => {
+  // mode 'unexported' keeps the releases an *arr imported over NFS; 'all'
+  // removes them too and has to say so explicitly.
+  const handleClearConfirm = async (mode) => {
     setClearing(true)
     try {
-      const data = await apiFetch('/api/library/clear', { method: 'DELETE' })
+      const params = mode === 'all' ? 'mode=all&confirm=true' : 'mode=unexported'
+      const data = await apiFetch(`/api/library/clear?${params}`, { method: 'DELETE' })
       if (data) {
-        setItems([])
-        setTotal(0)
         setPage(1)
+        fetchItems()
         fetchStats()
       }
     } catch (err) {
-      console.error('Failed to clear library', err)
+      setError(`Couldn't clear the library: ${err?.message || 'request failed'}`)
     } finally {
       setClearing(false)
       setClearOpen(false)
@@ -201,49 +224,45 @@ export function LibraryPage({ onPlay } = {}) {
   }
 
   const totalPages = Math.ceil(total / limit) || 1
+  // A delete or a narrower filter can leave the current page past the end.
+  if (page > totalPages) setPage(totalPages)
   const quotaPercent = stats && stats.max_items > 0
     ? Math.min(100, Math.round((stats.total_items / stats.max_items) * 100))
     : 0
   const hasActiveFilters = Boolean(debouncedSearch) || contentType !== 'all' || statusFilter !== 'all' || pinnedOnly
 
   return (
-    <div className={cn('flex min-w-0 flex-1 min-h-0 flex-col gap-4 overflow-x-hidden px-4 py-4 md:gap-6 md:py-6 lg:px-6')}>
+    <>
+      <PageToolbar
+        actions={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => { fetchStats(); fetchItems(); }}
+              disabled={loading}
+            >
+              {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
+              Refresh
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => setClearOpen(true)}
+              disabled={clearing || (stats?.total_items ?? 0) === 0}
+              title="Delete cached releases, pinned ones included"
+            >
+              {clearing ? <Loader2 className="size-4 animate-spin" /> : <Eraser className="size-4" />}
+              Clear Library
+            </Button>
+          </>
+        }
+      >
+        <PageIntro>Cached NZBs and archive blueprints stored in the local database, ready to play without searching again.</PageIntro>
+      </PageToolbar>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <Card className="flex min-w-0 flex-1 min-h-0 flex-col overflow-hidden">
-        <CardHeader>
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0 flex-1 max-w-2xl space-y-0.5">
-              <CardTitle className="flex items-center gap-2">
-                <Library className="size-5" />
-                Library &amp; Pre-Indexer Storage
-              </CardTitle>
-              <CardDescription>
-                Manage cached NZBs and archive blueprints stored in the local database.
-              </CardDescription>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => { fetchStats(); fetchItems(); }}
-                disabled={loading}
-              >
-                {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
-                Refresh
-              </Button>
-              <Button
-                variant="destructive"
-                size="sm"
-                onClick={() => setClearOpen(true)}
-                disabled={clearing || (stats?.total_items ?? 0) === 0}
-                title="Delete every cached release, pinned ones included"
-              >
-                {clearing ? <Loader2 className="size-4 animate-spin" /> : <Eraser className="size-4" />}
-                Clear Library
-              </Button>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent className="flex min-w-0 flex-1 min-h-0 flex-col gap-4 overflow-hidden">
+        <CardContent className="pt-4 md:pt-6 flex min-w-0 flex-1 min-h-0 flex-col gap-4 overflow-hidden">
           {/* Storage Summary */}
           <div className="grid grid-cols-2 gap-3 rounded-lg border border-border/60 bg-muted/20 p-3 md:grid-cols-4">
             <SummaryTile label="Cached Releases" value={stats?.total_items ?? '-'}>
@@ -254,6 +273,9 @@ export function LibraryPage({ onPlay } = {}) {
                 )}
                 {(stats?.pending_items ?? 0) > 0 && (
                   <span className="text-amber-500"> • {stats.pending_items} pending</span>
+                )}
+                {(stats?.exported_items ?? 0) > 0 && (
+                  <span> • {stats.exported_items} exported</span>
                 )}
               </div>
               <div className="mt-1.5 h-1.5 w-full rounded-full bg-secondary overflow-hidden">
@@ -294,28 +316,28 @@ export function LibraryPage({ onPlay } = {}) {
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-medium text-muted-foreground">Type:</span>
-                <select
+                <Select
                   value={contentType}
                   onChange={(e) => { setContentType(e.target.value); setPage(1); }}
-                  className="h-9 rounded-md border border-input bg-background px-3 py-1 text-xs font-medium shadow-xs transition-colors focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+                  className="w-auto"
                 >
                   <option value="all">All Types</option>
                   <option value="movie">Movies</option>
                   <option value="series">TV Shows</option>
-                </select>
+                </Select>
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-xs font-medium text-muted-foreground">Status:</span>
-                <select
+                <Select
                   value={statusFilter}
                   onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
-                  className="h-9 rounded-md border border-input bg-background px-3 py-1 text-xs font-medium shadow-xs transition-colors focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+                  className="w-auto"
                 >
                   <option value="all">All Statuses</option>
                   <option value="good">Good</option>
                   <option value="pending">Pending</option>
                   <option value="bad">Bad</option>
-                </select>
+                </Select>
               </div>
               <div className="flex items-center gap-2">
                 <Switch
@@ -419,6 +441,15 @@ export function LibraryPage({ onPlay } = {}) {
                             </Badge>
                           )}
                           <StatusBadge status={item.status} reason={item.status_reason} />
+                          {item.exported && (
+                            <Badge
+                              variant="outline"
+                              className="text-[9px] py-0 px-1 border-violet-500/40 text-violet-500"
+                              title="A file on the NFS export points at this release: Radarr or Sonarr imported it"
+                            >
+                              Exported
+                            </Badge>
+                          )}
                           <span className="text-xs text-muted-foreground wrap-anywhere">
                             {[
                               item.content_id,
@@ -481,8 +512,10 @@ export function LibraryPage({ onPlay } = {}) {
           open={!!deleteTarget}
           onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
           title="Delete Cached Release"
-          description={`Are you sure you want to remove "${deleteTarget.release_title || deleteTarget.releaseTitle}" from the local library?`}
-          confirmLabel="Delete"
+          description={deleteTarget.exported
+            ? `"${deleteTarget.release_title || deleteTarget.releaseTitle}" is exported over NFS: Radarr or Sonarr imported it, and deleting it makes the file disappear from that library. Delete it anyway?`
+            : `Are you sure you want to remove "${deleteTarget.release_title || deleteTarget.releaseTitle}" from the local library?`}
+          confirmLabel={deleteTarget.exported ? 'Delete Anyway' : 'Delete'}
           onConfirm={handleDeleteConfirm}
           confirming={actionInFlight === deleteTarget.id}
         />
@@ -492,12 +525,14 @@ export function LibraryPage({ onPlay } = {}) {
       <ConfirmDialog
         open={clearOpen}
         onOpenChange={setClearOpen}
-        title="Clear Entire Library"
-        description={`This permanently deletes all ${stats?.total_items ?? 0} cached releases, including pinned ones, along with their stored NZBs and blueprints. Playback will have to search and probe again from scratch.`}
-        confirmLabel="Delete Everything"
-        onConfirm={handleClearConfirm}
+        title="Clear Library"
+        description={clearDescription(stats)}
+        secondaryLabel="Clear Non-Exported"
+        onSecondary={() => handleClearConfirm('unexported')}
+        confirmLabel="Clear Everything"
+        onConfirm={() => handleClearConfirm('all')}
         confirming={clearing}
       />
-    </div>
+    </>
   )
 }

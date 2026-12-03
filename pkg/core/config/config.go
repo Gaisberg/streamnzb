@@ -111,6 +111,21 @@ const DefaultNFSPort = 2049
 // NFS export; the download-client API reports completed paths under it.
 const DefaultSabnzbdCompleteDir = "/mnt/streamnzb"
 
+// EffectiveMetricsRetentionDays is how long dashboard metric samples are
+// kept: the metrics setting when set, else the NZB history retention.
+func (c *Config) EffectiveMetricsRetentionDays() int {
+	if c == nil {
+		return 90
+	}
+	if c.MetricsRetentionDays > 0 {
+		return c.MetricsRetentionDays
+	}
+	if c.NZBHistoryRetentionDays > 0 {
+		return c.NZBHistoryRetentionDays
+	}
+	return 90
+}
+
 // EffectiveSabnzbdCompleteDir is the mount point reported to download
 // clients, without a trailing slash.
 func (c *Config) EffectiveSabnzbdCompleteDir() string {
@@ -145,6 +160,23 @@ type Provider struct {
 	// because the useful depth follows the round-trip time to that particular
 	// server, which a local primary and an overseas backup do not share.
 	PipelineDepth *int `json:"pipeline_depth,omitempty"`
+
+	// SubscriptionExpiresAt is the date (YYYY-MM-DD) the account runs out.
+	// Informational only, like the indexer field of the same name: the UI
+	// shows it, nothing here acts on it.
+	SubscriptionExpiresAt string `json:"subscription_expires_at,omitempty"`
+}
+
+// RuntimeProviders returns a copy of list with the fields that only inform the
+// UI cleared, so comparing two lists sees only what reaches a provider pool.
+// Editing a subscription date must not rebuild the running pools.
+func RuntimeProviders(list []Provider) []Provider {
+	out := make([]Provider, len(list))
+	for i, p := range list {
+		p.SubscriptionExpiresAt = ""
+		out[i] = p
+	}
+	return out
 }
 
 // SameDialTarget reports whether both entries log in to the same server as the
@@ -387,7 +419,8 @@ func RuntimeIndexers(list []IndexerConfig) []IndexerConfig {
 	return out
 }
 
-// SubscriptionDateLayout is the date-only format of IndexerConfig.SubscriptionExpiresAt.
+// SubscriptionDateLayout is the date-only format of the SubscriptionExpiresAt
+// fields on IndexerConfig and Provider.
 const SubscriptionDateLayout = "2006-01-02"
 
 // ValidateSubscriptionExpiresAt returns nil if raw is empty or a YYYY-MM-DD date.
@@ -922,6 +955,12 @@ type Config struct {
 	// (tv, movies, anime, sonarr, radarr) has to be declared here, or have
 	// been seen on an earlier job. Env only (SABNZBD_CATEGORIES).
 	SabnzbdCategories string `json:"sabnzbd_categories,omitempty"`
+	// ArrNotify lists Radarr and Sonarr instances to tell when a release
+	// they imported goes bad, as "url|apikey" entries separated by commas
+	// (http://sonarr:8989|abc,http://radarr:7878|def). Each is asked to
+	// rescan its files, so it notices the missing one and searches again.
+	// Env only (ARR_NOTIFY).
+	ArrNotify string `json:"arr_notify,omitempty"`
 
 	AvailNZBURL    string `json:"-"`
 	AvailNZBAPIKey string `json:"-"`
@@ -1002,6 +1041,10 @@ type Config struct {
 
 	// NZBHistoryRetentionDays controls how many days NZB attempt history is kept. Default 90.
 	NZBHistoryRetentionDays int `json:"nzb_history_retention_days,omitempty"`
+	// MetricsRetentionDays is how many days of dashboard metric samples
+	// (provider, indexer and performance tables) are kept. 0 follows
+	// NZBHistoryRetentionDays. Config file or METRICS_RETENTION_DAYS.
+	MetricsRetentionDays int `json:"metrics_retention_days,omitempty"`
 
 	// FFprobePath specifies an optional custom path to the ffprobe binary.
 	FFprobePath string `json:"ffprobe_path,omitempty"`
@@ -1927,6 +1970,8 @@ var envFieldCopiers = map[string]func(dst, src *Config){
 	env.KeySabnzbdEnabled:             func(d, s *Config) { d.SabnzbdEnabled = s.SabnzbdEnabled },
 	env.KeySabnzbdCompleteDir:         func(d, s *Config) { d.SabnzbdCompleteDir = s.SabnzbdCompleteDir },
 	env.KeySabnzbdCategories:          func(d, s *Config) { d.SabnzbdCategories = s.SabnzbdCategories },
+	env.KeyMetricsRetentionDays:       func(d, s *Config) { d.MetricsRetentionDays = s.MetricsRetentionDays },
+	env.KeyArrNotify:                  func(d, s *Config) { d.ArrNotify = s.ArrNotify },
 	env.KeyAdminUsername:              func(d, s *Config) { d.AdminUsername = s.AdminUsername },
 	env.KeyAdminMustChangePwd:         func(d, s *Config) { d.AdminMustChangePassword = s.AdminMustChangePassword },
 	env.KeyTrustedProxyAuthHeader:     func(d, s *Config) { d.TrustedProxyAuthHeader = s.TrustedProxyAuthHeader },
@@ -2020,6 +2065,8 @@ func envOverridesAsConfig(o env.ConfigOverrides) *Config {
 		SabnzbdEnabled:             o.SabnzbdEnabled,
 		SabnzbdCompleteDir:         o.SabnzbdCompleteDir,
 		SabnzbdCategories:          o.SabnzbdCategories,
+		MetricsRetentionDays:       o.MetricsRetentionDays,
+		ArrNotify:                  o.ArrNotify,
 		AdminUsername:              o.AdminUsername,
 		AdminMustChangePassword:    o.AdminMustChangePwd,
 		TrustedProxyAuthHeader:     o.TrustedProxyAuthHeader,
@@ -2043,6 +2090,8 @@ func envOverridesAsConfig(o env.ConfigOverrides) *Config {
 			Enabled:       p.Enabled,
 			Backup:        p.Backup,
 			PipelineDepth: p.PipelineDepth,
+
+			SubscriptionExpiresAt: p.SubscriptionExpiresAt,
 		}
 	}
 	cfg.Indexers = make([]IndexerConfig, len(o.Indexers))

@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import { CheckCircle2, Clock, Gauge, Search, Sparkles, Zap } from "lucide-react"
+import { Select } from "@/components/ui/select"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { selectClass } from "@/lib/utils"
 import { formatCount, formatMs, formatPercent, sortRows } from "@/lib/statistics"
 import { MeterCell, NoSamples, SortableTable, StatGrid, StatTile } from "./parts"
 
@@ -126,14 +126,14 @@ export function IndexersTab({ rows, summary, actions }) {
             <CardDescription>Best performer on top for the selected metric.</CardDescription>
           </div>
           <div className="sm:max-w-[60%]">
-            <select
+            <Select
               value={metric}
               onChange={(e) => e.target.value && setMetric(e.target.value)}
-              className={`${selectClass} xl:hidden`}
+              className="w-auto xl:hidden"
               aria-label="Metric"
             >
               {Object.entries(CHART_METRICS).map(([key, opt]) => <option key={key} value={key}>{opt.label}</option>)}
-            </select>
+            </Select>
             <ToggleGroup
               type="single"
               value={metric}

@@ -271,7 +271,7 @@ func ConfigChanged(old, new_ *config.Config) ReloadScope {
 		// a restart, so changing it counts as an indexer change.
 		Indexers: !reflect.DeepEqual(config.RuntimeIndexers(old.Indexers), config.RuntimeIndexers(new_.Indexers)) ||
 			old.IndexerProxyURL != new_.IndexerProxyURL,
-		Providers: !reflect.DeepEqual(old.Providers, new_.Providers),
+		Providers: !reflect.DeepEqual(config.RuntimeProviders(old.Providers), config.RuntimeProviders(new_.Providers)),
 		Proxy: old.ProxyHost != new_.ProxyHost ||
 			old.ProxyPort != new_.ProxyPort ||
 			old.ProxyEnabled != new_.ProxyEnabled ||

@@ -1,85 +1,19 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import React, { useEffect, useRef, useState } from 'react'
+
+import { Select } from "@/components/ui/select"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
-import { ConfirmDialog } from "@/components/ConfirmDialog"
-import { EntityDialog } from "@/components/EntityDialog"
-import { useEntityDialog } from "@/hooks/useEntityDialog"
-import { UsageChips } from "@/components/UsageChips"
-import { apiFetch } from "@/api"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+
 import { normalizeSearchTitleLanguage, normalizeSearchTitleLanguages } from "@/lib/config"
-import {
-  ADDRESS_ID,
-  ADDRESS_OPTIONS,
-  ADDRESS_TITLE,
-  ORDER_ADAPTIVE_SEASON,
-  ORDER_OPTIONS,
-  STOP_ALL,
-  STOP_ENOUGH_HITS,
-  STOP_OPTIONS,
-  TARGET_ABSOLUTE,
-  TARGET_AIR_DATE,
-  TARGET_EPISODE,
-  TARGET_OPTIONS,
-  TV_GENRE_OPTIONS,
-  airDateGenres,
-  attemptKey,
-  attemptLabel,
-  attemptsInRunOrder,
-  duplicateAttemptSources,
-  genreLabel,
-  isSeriesKind,
-  nextAttempt,
-  normalizeAddress,
-  normalizeAttempt,
-  normalizeAttempts,
-  normalizeMinHits,
-  normalizeOrder,
-  normalizeStop,
-  normalizeTarget,
-  planPresets,
-  presetPlan,
-  settleAttempts,
-} from "@/lib/searchPlan"
+import { ADDRESS_ID, ADDRESS_OPTIONS, ADDRESS_TITLE, ORDER_ADAPTIVE_SEASON, ORDER_OPTIONS, STOP_ALL, STOP_ENOUGH_HITS, STOP_OPTIONS, TARGET_ABSOLUTE, TARGET_AIR_DATE, TARGET_EPISODE, TARGET_OPTIONS, TV_GENRE_OPTIONS, airDateGenres, attemptKey, attemptLabel, attemptsInRunOrder, duplicateAttemptSources, genreLabel, isSeriesKind, nextAttempt, normalizeAddress, normalizeAttempt, normalizeMinHits, normalizeOrder, normalizeStop, normalizeTarget, planPresets, presetPlan, settleAttempts, TITLE_LANGUAGE_OPTIONS, normalizeAccept, titleLanguageLabel } from "@/lib/searchPlan"
 import { SortableList, SortableRow } from "@/components/SortableList"
 import { moveItem } from "@/lib/lists"
-import { assignedStreams } from "@/lib/usage"
-import { mapStreamsByUsername } from "@/lib/streams"
-import { ArrowRight, CircleHelp, Copy, Plus, Settings, Sparkles, Trash2, X } from "lucide-react"
 
-const CACHE_CLEARED_SUFFIX = ' Search cache cleared.'
-
-const TITLE_LANGUAGE_OPTIONS = [
-  { value: '', label: 'Original' },
-  { value: 'en-US', label: 'English' },
-  { value: 'de-DE', label: 'German' },
-  { value: 'fr-FR', label: 'French' },
-  { value: 'es-ES', label: 'Spanish' },
-  { value: 'it-IT', label: 'Italian' },
-  { value: 'nl-NL', label: 'Dutch' },
-  { value: 'pl-PL', label: 'Polish' },
-  { value: 'pt-BR', label: 'Portuguese (Brazil)' },
-  { value: 'pt-PT', label: 'Portuguese (Portugal)' },
-  { value: 'sv-SE', label: 'Swedish' },
-  { value: 'no-NO', label: 'Norwegian' },
-  { value: 'da-DK', label: 'Danish' },
-  { value: 'fi-FI', label: 'Finnish' },
-  { value: 'cs-CZ', label: 'Czech' },
-  { value: 'sk-SK', label: 'Slovak' },
-  { value: 'hu-HU', label: 'Hungarian' },
-  { value: 'ro-RO', label: 'Romanian' },
-  { value: 'tr-TR', label: 'Turkish' },
-  { value: 'ru-RU', label: 'Russian' },
-  { value: 'uk-UA', label: 'Ukrainian' },
-  { value: 'ja-JP', label: 'Japanese' },
-  { value: 'ko-KR', label: 'Korean' },
-  { value: 'zh-CN', label: 'Chinese (Simplified)' },
-  { value: 'zh-TW', label: 'Chinese (Traditional)' },
-]
+import { ArrowRight, CircleHelp, Plus, Sparkles, Trash2, X } from "lucide-react"
 
 const ATTEMPTS_HINT_ITEMS = [
   {
@@ -199,142 +133,9 @@ const SEARCH_LIMIT_HINT_ITEMS = [
     text: 'Any explicit value is sent as-is.',
   },
 ]
-const EXTRA_TERMS_HINT_ITEMS = [
-  {
-    label: 'Usage',
-    text: 'Optional terms for text and ID searches.',
-  },
-  {
-    label: 'Syntax',
-    text: 'Use quotes for exact phrases, `!term` to exclude words, `*` as wildcard, `|` or `OR` for alternatives, and parentheses for groups like `(1080p|720p)`.',
-  },
-]
-
-function normalizeName(value) {
-  return (value || '').trim().toLowerCase()
-}
-
 function remainingTitleLanguageOptions(selectedLanguages) {
   const selected = new Set(normalizeSearchTitleLanguages(selectedLanguages).map((value) => value.toLowerCase()))
   return TITLE_LANGUAGE_OPTIONS.filter((option) => !selected.has(normalizeSearchTitleLanguage(option.value).toLowerCase()))
-}
-
-function titleLanguageLabel(value) {
-  return TITLE_LANGUAGE_OPTIONS.find((option) => option.value === normalizeSearchTitleLanguage(value))?.label || 'Original'
-}
-
-function assignedStreamsForQuery(streamsByName, kind, queryName) {
-  const field = kind === 'movie' ? 'movie_search_queries' : 'series_search_queries'
-  return assignedStreams(streamsByName, field, queryName)
-}
-
-function emptyDraft(kind) {
-  return { name: kind === 'movie' ? 'MovieQuery01' : 'TVQuery01', ...presetPlan(kind, 'balanced'), search_result_limit: 0, categories: '' }
-}
-
-function normalizeAccept(kind, accept) {
-  const value = accept || {}
-  const next = {
-    titles: normalizeSearchTitleLanguages(value.titles),
-    year: value.year === true,
-  }
-  if (isSeriesKind(kind)) {
-    next.packs = value.packs !== false
-  }
-  return next
-}
-
-function normalizeDraft(kind, draft) {
-  const value = draft || {}
-  return {
-    name: (value.name || '').trim(),
-    // Settled but not deduped: the editor has to be able to show a row that
-    // repeats another one, or an edit that produces one looks like the row
-    // being deleted.
-    attempts: settleAttempts(value.attempts, kind),
-    stop: normalizeStop(value.stop),
-    min_hits: normalizeMinHits(value.stop, value.min_hits),
-    order: isSeriesKind(kind) ? normalizeOrder(value.order) : undefined,
-    accept: normalizeAccept(kind, value.accept),
-    search_result_limit: value.search_result_limit ?? 0,
-    categories: String(value.categories ?? '').trim(),
-  }
-}
-
-function persistableDraft(kind, draft) {
-  const next = normalizeDraft(kind, draft)
-  // Two attempts asking the same question are one wasted round trip; saving
-  // one of each matches what the backend would keep anyway.
-  next.attempts = normalizeAttempts(next.attempts, kind)
-  return next
-}
-
-function comparableQuerySignature(kind, draft) {
-  const value = persistableDraft(kind, draft)
-  return JSON.stringify({
-    attempts: value.attempts,
-    stop: value.stop,
-    min_hits: value.min_hits,
-    order: value.order,
-    accept: value.accept,
-    search_result_limit: Number(value.search_result_limit || 0),
-    categories: value.categories,
-  })
-}
-
-function findDuplicateQueryName(kind, draft, queries) {
-  const signature = comparableQuerySignature(kind, draft)
-  const match = (Array.isArray(queries) ? queries : []).find((query) => comparableQuerySignature(kind, query) === signature)
-  return match?.name || ''
-}
-
-function extractScopedQueryFieldErrors(fieldErrors, kind, index) {
-  if (!fieldErrors || typeof fieldErrors !== 'object') return {}
-  const prefix = `${kind === 'movie' ? 'movie_search_queries' : 'series_search_queries'}.${index}.`
-  return Object.entries(fieldErrors).reduce((acc, [path, message]) => {
-    if (!path.startsWith(prefix) || typeof message !== 'string' || message.trim() === '') {
-      return acc
-    }
-    const field = path.slice(prefix.length)
-    if (field) {
-      acc[field] = message
-    }
-    return acc
-  }, {})
-}
-
-function summarizeQuery(query, kind) {
-  const value = normalizeDraft(kind, query)
-  const primary = value.attempts.map((attempt) => attemptLabel(attempt, kind))
-  const validation = []
-  if (value.stop === STOP_ALL) {
-    validation.push('Runs every attempt')
-  } else if (value.stop === STOP_ENOUGH_HITS) {
-    validation.push(`Stops after ${value.min_hits} hits`)
-  } else {
-    validation.push('Stops at first hit')
-  }
-  if (value.order === ORDER_ADAPTIVE_SEASON) validation.push('Season first once aired')
-  validation.push(`Titles: ${value.accept.titles.length === 0 ? 'attempt language' : value.accept.titles.map(titleLanguageLabel).join(', ')}`)
-  validation.push(`Year: ${value.accept.year ? 'Must match' : 'Ignored'}`)
-  if (isSeriesKind(kind)) validation.push(`Packs: ${value.accept.packs ? 'Accepted' : 'Rejected'}`)
-
-  const extra = []
-  extra.push(`Limit: ${Number(value.search_result_limit || 0) === 0 ? 'Max' : value.search_result_limit}`)
-  if (value.categories) extra.push(`Categories: ${value.categories}`)
-
-  return { primary, validation, extra }
-}
-
-function CompactRow({ items = [] }) {
-  if (!Array.isArray(items) || items.length === 0) return null
-  return (
-    <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-      {items.map((part) => (
-        <span key={part} className="rounded-full border border-border px-2 py-1">{part}</span>
-      ))}
-    </div>
-  )
 }
 
 function LabelWithHelp({ label, items = [] }) {
@@ -478,14 +279,14 @@ function ToggleRow({ label, items, value, onChange, onLabel = 'On', offLabel = '
         <LabelWithHelp label={label} items={items} />
       </div>
       <div className={className}>
-        <select
-          className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2"
+        <Select
+          
           value={value ? 'on' : 'off'}
           onChange={(event) => onChange(event.target.value === 'on')}
         >
           <option value="on">{onLabel}</option>
           <option value="off">{offLabel}</option>
-        </select>
+        </Select>
       </div>
     </div>
   )
@@ -535,8 +336,6 @@ function AirDateGenresPicker({ index, attempt, onChange }) {
   )
 }
 
-const attemptSelectClass = "h-8 rounded-md border border-input bg-background px-2 text-xs ring-offset-background focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-1"
-
 // AttemptRow is one question in the plan. Everything it needs is on the row —
 // address, target, and for a title attempt the language it queries under and
 // whether the year rides along — because that is exactly what gets dispatched.
@@ -561,8 +360,8 @@ function AttemptRow({ kind, index, attempt, onChange, onRemove, canRemove, dupli
       <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold text-muted-foreground">
         {index + 1}
       </span>
-      <select
-        className={attemptSelectClass}
+      <Select
+        size="sm"
         value={address}
         onChange={(event) => update({ address: event.target.value })}
         aria-label={`Attempt ${index + 1} address`}
@@ -570,10 +369,10 @@ function AttemptRow({ kind, index, attempt, onChange, onRemove, canRemove, dupli
         {ADDRESS_OPTIONS.map((option) => (
           <option key={option.value} value={option.value}>{option.label}</option>
         ))}
-      </select>
+      </Select>
       {isSeries ? (
-        <select
-          className={attemptSelectClass}
+        <Select
+          size="sm"
           value={target}
           onChange={(event) => update({ target: event.target.value })}
           aria-label={`Attempt ${index + 1} target`}
@@ -583,11 +382,11 @@ function AttemptRow({ kind, index, attempt, onChange, onRemove, canRemove, dupli
               {option.label}
             </option>
           ))}
-        </select>
+        </Select>
       ) : null}
       {isTitle ? (
-        <select
-          className={attemptSelectClass}
+        <Select
+          size="sm"
           value={normalizeSearchTitleLanguage(attempt.title ?? '')}
           onChange={(event) => update({ title: event.target.value })}
           aria-label={`Attempt ${index + 1} title language`}
@@ -595,7 +394,7 @@ function AttemptRow({ kind, index, attempt, onChange, onRemove, canRemove, dupli
           {TITLE_LANGUAGE_OPTIONS.map((option) => (
             <option key={option.value || 'original'} value={option.value}>{option.label}</option>
           ))}
-        </select>
+        </Select>
       ) : null}
       {isTitle ? (
         <Button
@@ -663,9 +462,10 @@ function AttemptChain({ kind, attempts, order, seasonCompleted = false }) {
   )
 }
 
-// Exported for the editor tests, which drive the attempt rows directly rather
-// than through the dialog chrome around them.
-export function QueryDraftFields({ kind, draft, setDraft, editing = false, fieldErrors = {} }) {
+// Exported for the Search plans page, which edits a plan inline, and for the
+// editor tests, which drive the attempt rows directly. showName=false drops the
+// Name row for a host that edits the name elsewhere (the page's title input).
+export function QueryDraftFields({ kind, draft, setDraft, editing = false, fieldErrors = {}, showName = true }) {
   const isSeries = isSeriesKind(kind)
   const attempts = settleAttempts(draft.attempts, kind)
   const duplicates = duplicateAttemptSources(attempts, kind)
@@ -691,18 +491,20 @@ export function QueryDraftFields({ kind, draft, setDraft, editing = false, field
 
   return (
     <div className="space-y-5">
-      <div className={`${sectionCardClass} p-3`}>
-        <div className={rowClass}>
-          <div className={inlineRowClass}>
-            <div className={inlineLabelClass}>
-              <Label className="text-sm font-medium">Name</Label>
-            </div>
-            <div className={controlWideClass}>
-              <Input className={`h-9 ${fieldClass('name')}`} value={draft.name || ''} onChange={(event) => update({ name: event.target.value })} placeholder={kind === 'movie' ? 'MovieQuery01' : 'TVQuery01'} disabled={editing} />
+      {showName ? (
+        <div className={`${sectionCardClass} p-3`}>
+          <div className={rowClass}>
+            <div className={inlineRowClass}>
+              <div className={inlineLabelClass}>
+                <Label className="text-sm font-medium">Name</Label>
+              </div>
+              <div className={controlWideClass}>
+                <Input className={`h-9 ${fieldClass('name')}`} value={draft.name || ''} onChange={(event) => update({ name: event.target.value })} placeholder={kind === 'movie' ? 'MovieQuery01' : 'TVQuery01'} disabled={editing} />
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      ) : null}
 
       <div className={sectionCardClass}>
         <div className="space-y-3 p-3">
@@ -781,8 +583,8 @@ export function QueryDraftFields({ kind, draft, setDraft, editing = false, field
                 <LabelWithHelp label="When to stop" items={STOP_HINT_ITEMS} />
               </div>
               <div className={controlMediumClass}>
-                <select
-                  className={`flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2 ${fieldClass('stop')}`}
+                <Select
+                  className={fieldClass('stop')}
                   value={stop}
                   onChange={(event) => {
                     // Switching to a threshold rule starts from the default
@@ -794,7 +596,7 @@ export function QueryDraftFields({ kind, draft, setDraft, editing = false, field
                   {STOP_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>{option.label}</option>
                   ))}
-                </select>
+                </Select>
               </div>
             </div>
           </div>
@@ -833,15 +635,15 @@ export function QueryDraftFields({ kind, draft, setDraft, editing = false, field
                   <LabelWithHelp label="Ordering" items={ORDER_HINT_ITEMS} />
                 </div>
                 <div className={controlWideClass}>
-                  <select
-                    className={`flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2 ${fieldClass('order')}`}
+                  <Select
+                    className={fieldClass('order')}
                     value={order}
                     onChange={(event) => update({ order: event.target.value })}
                   >
                     {ORDER_OPTIONS.map((option) => (
                       <option key={option.value} value={option.value}>{option.label}</option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               </div>
             </div>
@@ -948,419 +750,3 @@ export function QueryDraftFields({ kind, draft, setDraft, editing = false, field
     </div>
   )
 }
-
-function dialogTitle(kind, editing) {
-  if (editing) return kind === 'movie' ? 'Change Movie Request' : 'Change TV Request'
-  return kind === 'movie' ? 'Add Movie Request' : 'Add TV Request'
-}
-
-function dialogDescription(kind) {
-  return kind === 'movie'
-    ? 'The questions this request asks indexers for a movie, in order.'
-    : 'The questions this request asks indexers for an episode, in order.'
-}
-
-function defaultQueryName(kind, index) {
-  return kind === 'movie' ? `MovieQuery${String(index + 1).padStart(2, '0')}` : `TVQuery${String(index + 1).padStart(2, '0')}`
-}
-
-function QueryDialog({ open, onOpenChange, kind, initialValue, existingNames = [], existingQueries = [], onSave, saveLabel, editing = false, nextIndex = 0, onClearStatus }) {
-  const dialog = useEntityDialog({
-    open,
-    onOpenChange,
-    initialValue,
-    makeDraft: () => {
-      const nextDraft = normalizeDraft(kind, initialValue)
-      if (!editing && (!nextDraft.name || nextDraft.name === 'MovieQuery01' || nextDraft.name === 'TVQuery01')) {
-        nextDraft.name = defaultQueryName(kind, nextIndex)
-      }
-      return nextDraft
-    },
-    normalize: (value) => normalizeDraft(kind, value),
-    onClearStatus,
-  })
-  const { draft, setDraft, fieldErrors } = dialog
-
-  const duplicateName = existingNames.some((name) => normalizeName(name) === normalizeName(draft.name))
-  const duplicateQueryName = findDuplicateQueryName(kind, draft, existingQueries)
-  const duplicateQuery = Boolean(duplicateQueryName)
-
-  const handleSave = () => {
-    const next = persistableDraft(kind, draft)
-    const duplicateAttempts = duplicateAttemptSources(draft.attempts, kind)
-    const limit = Number(next.search_result_limit)
-    return dialog.runSave({
-      validate: () => {
-        const nextFieldErrors = {}
-        if (!next.name) nextFieldErrors.name = 'Name is required.'
-        if (duplicateName) nextFieldErrors.name = 'Name already exists.'
-        if (duplicateQuery) nextFieldErrors.name = `An identical search request already exists: "${duplicateQueryName}".`
-        if (next.attempts.length === 0) {
-          nextFieldErrors.attempts = 'Add at least one attempt.'
-        } else if (duplicateAttempts.size > 0) {
-          const [index, source] = duplicateAttempts.entries().next().value
-          nextFieldErrors.attempts = `Attempt ${index + 1} asks exactly what attempt ${source + 1} asks. Change or remove it.`
-        }
-        if (Number.isNaN(limit) || limit < 0) {
-          nextFieldErrors.search_result_limit = 'Limit must be 0 or greater.'
-        }
-        if (next.stop === STOP_ENOUGH_HITS) {
-          const minHits = Number(draft.min_hits)
-          if (!Number.isInteger(minHits) || minHits < 1) {
-            nextFieldErrors.min_hits = 'Minimum hits must be a whole number of at least 1.'
-          }
-        }
-        return nextFieldErrors
-      },
-      commit: () => {
-        next.search_result_limit = limit
-        return onSave(next)
-      },
-      mapError: (error) => extractScopedQueryFieldErrors(error?.fieldErrors, kind, nextIndex),
-    })
-  }
-
-  return (
-    <EntityDialog
-      dialog={dialog}
-      open={open}
-      onOpenChange={onOpenChange}
-      title={dialogTitle(kind, editing)}
-      description={dialogDescription(kind)}
-      saveLabel={saveLabel}
-      savingLabel="Saving..."
-      onSave={handleSave}
-      discardDescription="Your unsaved search request changes will be lost."
-      bannerError={dialog.saveError}
-    >
-      <QueryDraftFields kind={kind} draft={draft} setDraft={setDraft} editing={editing} fieldErrors={fieldErrors} />
-    </EntityDialog>
-  )
-}
-
-function QuerySection({ title, description, kind, items, names, update, remove, watch, streamsByName, onPersist, onCreate, onStatus, onClearStatus }) {
-  const [editingId, setEditingId] = useState(null)
-  const [copyDraft, setCopyDraft] = useState(null)
-  const [deleteTarget, setDeleteTarget] = useState(null)
-  const [deleteBlockedName, setDeleteBlockedName] = useState('')
-  const existingQueries = items.map((item) => normalizeDraft(kind, watch(item.prefix) || item.field))
-  const buildPersistPayload = (nextQueries) => (
-    kind === 'movie'
-      ? { movie_search_queries: nextQueries.map((query) => persistableDraft(kind, query)) }
-      : { series_search_queries: nextQueries.map((query) => persistableDraft(kind, query)) }
-  )
-
-  const handleDelete = async (queryName, index) => {
-    let assignedStreams = []
-    try {
-      const liveStreams = await apiFetch('/api/streams')
-      assignedStreams = assignedStreamsForQuery(mapStreamsByUsername(liveStreams), kind, queryName)
-    } catch {
-      assignedStreams = assignedStreamsForQuery(streamsByName, kind, queryName)
-    }
-
-    if (assignedStreams.length > 0) {
-      setDeleteBlockedName(queryName || '')
-      onStatus?.({
-        type: 'error',
-        message: `Query "${queryName}" cannot be deleted while assigned to stream(s): ${assignedStreams.join(', ')}`
-      })
-      return
-    }
-
-    setDeleteBlockedName('')
-    const nextQueries = items
-      .filter((_, currentIndex) => currentIndex !== index)
-      .map((item) => normalizeDraft(kind, watch(item.prefix) || item.field))
-    try {
-      await onPersist?.(buildPersistPayload(nextQueries))
-      remove(index)
-      onStatus?.({
-        type: 'success',
-        message: `${kind === 'movie' ? 'Movie' : 'Show'} query "${queryName}" deleted successfully.${CACHE_CLEARED_SUFFIX}`
-      })
-    } catch (error) {
-      onStatus?.({
-        type: 'error',
-        message: error?.message || `Failed to delete query "${queryName}".`,
-      })
-    }
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
-          <div className="min-w-0 space-y-0.5">
-            <CardTitle>{title}</CardTitle>
-            <CardDescription className="wrap-break-word">{description}</CardDescription>
-          </div>
-          <AddQueryButton
-            kind={kind}
-            title={kind === 'movie' ? 'Add Movie Query' : 'Add Show Query'}
-            existingNames={names}
-            existingQueries={existingQueries}
-            onCreate={onCreate}
-            onPersist={onPersist}
-            onStatus={onStatus}
-            onClearStatus={onClearStatus}
-          />
-        </div>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {items.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No queries configured yet.</p>
-        ) : (
-          items.map(({ field, index, prefix }) => {
-            const query = normalizeDraft(kind, watch(prefix) || field)
-            const summary = summarizeQuery(query, kind)
-            const editNames = names.filter((name, nameIndex) => nameIndex !== index)
-            const editQueries = items
-              .filter((item) => item.field.id !== field.id)
-              .map((item) => normalizeDraft(kind, watch(item.prefix) || item.field))
-            return (
-              <Card className={deleteBlockedName && deleteBlockedName === query.name ? 'border-destructive/60 ring-1 ring-destructive/30' : ''} key={field.id}>
-                <CardContent className="pt-6">
-                  <div className="space-y-3">
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="flex items-center gap-2 self-end sm:order-2">
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button type="button" variant="outline" size="icon" className="h-9 w-9" onClick={() => {
-                              setDeleteBlockedName('')
-                              onClearStatus?.()
-                              setEditingId(field.id)
-                            }}>
-                              <Settings className="h-4 w-4" />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>Edit query</TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="icon"
-                              className="h-9 w-9"
-                              onClick={() => setCopyDraft({
-                                ...query,
-                                name: defaultQueryName(kind, names.length),
-                              })}
-                            >
-                              <Copy className="h-4 w-4" />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>Copy query</TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button type="button" variant="destructive" size="icon" className="h-9 w-9" onClick={() => setDeleteTarget({ name: query.name, index })}>
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>Delete query</TooltipContent>
-                        </Tooltip>
-                      </div>
-                      <div className="min-w-0 font-semibold sm:order-1">{query.name || defaultQueryName(kind, index)}</div>
-                    </div>
-                    {!summary.primary.length && !summary.validation.length && !summary.extra.length ? (
-                      <p className="text-sm text-muted-foreground">No values set.</p>
-                    ) : (
-                      <div className="space-y-3">
-                        <CompactRow items={summary.primary} />
-                        <CompactRow items={summary.validation} />
-                        <CompactRow items={summary.extra} />
-                      </div>
-                    )}
-                    <UsageChips labels={assignedStreamsForQuery(streamsByName, kind, query.name)} />
-                  </div>
-                </CardContent>
-                <QueryDialog
-                  open={editingId === field.id}
-                  onOpenChange={(nextOpen) => {
-                    if (!nextOpen) {
-                      setDeleteBlockedName('')
-                    }
-                    setEditingId(nextOpen ? field.id : null)
-                  }}
-                  kind={kind}
-                  initialValue={query}
-                  existingNames={editNames}
-                  existingQueries={editQueries}
-                  saveLabel="Save"
-                  editing
-                  nextIndex={index}
-                  onClearStatus={onClearStatus}
-                  onSave={async (next) => {
-                    const nextQueries = items.map((item, currentIndex) => (
-                      currentIndex === index
-                        ? normalizeDraft(kind, next)
-                        : normalizeDraft(kind, watch(item.prefix) || item.field)
-                    ))
-                    await onPersist?.(buildPersistPayload(nextQueries))
-                    update(index, next)
-                    setDeleteBlockedName('')
-                    onStatus?.({
-                      type: 'success',
-                      message: `${kind === 'movie' ? 'Movie' : 'Show'} query "${next.name}" saved successfully.${CACHE_CLEARED_SUFFIX}`
-                    })
-                  }}
-                />
-              </Card>
-            )
-          })
-        )}
-      </CardContent>
-      <QueryDialog
-        open={copyDraft !== null}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) {
-            setCopyDraft(null)
-          }
-        }}
-        kind={kind}
-        initialValue={copyDraft || emptyDraft(kind)}
-        existingNames={names}
-        existingQueries={existingQueries}
-        saveLabel="Save"
-        nextIndex={names.length}
-        onClearStatus={onClearStatus}
-        onSave={async (next) => {
-          const nextQueries = [...existingQueries, normalizeDraft(kind, next)]
-          await onPersist?.(buildPersistPayload(nextQueries))
-          onCreate(next)
-          setDeleteBlockedName('')
-          onStatus?.({
-            type: 'success',
-            message: `${kind === 'movie' ? 'Movie' : 'Show'} query "${next.name}" created successfully.${CACHE_CLEARED_SUFFIX}`
-          })
-          setCopyDraft(null)
-        }}
-      />
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) setDeleteTarget(null)
-        }}
-        title="Delete search request?"
-        description={deleteTarget ? `Are you sure you want to delete query "${deleteTarget.name}"?` : ''}
-        confirmLabel="Delete"
-        onConfirm={() => {
-          const target = deleteTarget
-          setDeleteTarget(null)
-          if (target) {
-            void handleDelete(target.name, target.index)
-          }
-        }}
-      />
-    </Card>
-  )
-}
-
-function AddQueryButton({ kind, title, existingNames, existingQueries, onCreate, onPersist, onStatus, onClearStatus }) {
-  const [open, setOpen] = useState(false)
-
-  return (
-    <>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button type="button" variant="destructive" size="icon" className="h-9 w-9 shrink-0" onClick={() => setOpen(true)}>
-            <Plus className="h-4 w-4" />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>{title}</TooltipContent>
-      </Tooltip>
-      <QueryDialog
-        open={open}
-        onOpenChange={(nextOpen) => {
-          setOpen(nextOpen)
-        }}
-        kind={kind}
-        initialValue={emptyDraft(kind)}
-        existingNames={existingNames}
-        existingQueries={existingQueries}
-        saveLabel="Save"
-        nextIndex={existingNames.length}
-        onClearStatus={onClearStatus}
-        onSave={async (next) => {
-          const nextQueries = [...existingQueries, normalizeDraft(kind, next)]
-          await onPersist?.(
-            kind === 'movie'
-              ? { movie_search_queries: nextQueries }
-              : { series_search_queries: nextQueries }
-          )
-          onCreate(next)
-          onStatus?.({
-            type: 'success',
-            message: `${kind === 'movie' ? 'Movie' : 'Show'} query "${next.name}" created successfully.${CACHE_CLEARED_SUFFIX}`
-          })
-        }}
-      />
-    </>
-  )
-}
-
-export const SearchQuerySettings = React.memo(function SearchQuerySettings({
-  watch,
-  movieFields,
-  seriesFields,
-  appendMovie,
-  appendSeries,
-  updateMovie,
-  updateSeries,
-  removeMovie,
-  removeSeries,
-  streamsByName = {},
-  onPersist,
-  onStatus,
-  onClearStatus,
-}) {
-  const movieItems = useMemo(() => movieFields.map((field, index) => ({ field, index, prefix: `movie_search_queries.${index}` })), [movieFields])
-  const seriesItems = useMemo(() => seriesFields.map((field, index) => ({ field, index, prefix: `series_search_queries.${index}` })), [seriesFields])
-  const movieNames = useMemo(() => movieFields.map((field, index) => (watch(`movie_search_queries.${index}.name`) || field.name || '')).filter(Boolean), [movieFields, watch])
-  const seriesNames = useMemo(() => seriesFields.map((field, index) => (watch(`series_search_queries.${index}.name`) || field.name || '')).filter(Boolean), [seriesFields, watch])
-
-  useEffect(() => () => {
-    onClearStatus?.()
-  }, [onClearStatus])
-
-  return (
-    <TooltipProvider delayDuration={100}>
-    <div className="space-y-4">
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <QuerySection
-          title="Movie"
-          description="Build your search requests for movies."
-          kind="movie"
-          items={movieItems}
-          names={movieNames}
-          update={updateMovie}
-          remove={removeMovie}
-          watch={watch}
-          streamsByName={streamsByName}
-          onPersist={onPersist}
-          onCreate={(query) => appendMovie(query)}
-          onStatus={onStatus}
-          onClearStatus={onClearStatus}
-        />
-        <QuerySection
-          title="TV"
-          description="Build your search requests for TV."
-          kind="series"
-          items={seriesItems}
-          names={seriesNames}
-          update={updateSeries}
-          remove={removeSeries}
-          watch={watch}
-          streamsByName={streamsByName}
-          onPersist={onPersist}
-          onCreate={(query) => appendSeries(query)}
-          onStatus={onStatus}
-          onClearStatus={onClearStatus}
-        />
-      </div>
-    </div>
-    </TooltipProvider>
-  )
-})

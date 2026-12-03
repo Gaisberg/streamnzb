@@ -46,7 +46,7 @@ export function SortableList({ ids, onMove, disabled, children }) {
 
 // SortableRow renders one row with a grip handle (drag listeners live on the
 // handle only, so the rest of the row scrolls and clicks normally on touch).
-export function SortableRow({ id, disabled, className, children }) {
+export function SortableRow({ id, disabled, className, handleClassName, children }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id, disabled })
 
   return (
@@ -63,7 +63,8 @@ export function SortableRow({ id, disabled, className, children }) {
         type="button"
         className={cn(
           "flex h-9 w-9 shrink-0 touch-none items-center justify-center rounded-md border border-dashed border-border/80 bg-muted/30 text-muted-foreground transition hover:bg-muted/50",
-          disabled ? "cursor-default opacity-40" : "cursor-grab active:cursor-grabbing"
+          disabled ? "cursor-default opacity-40" : "cursor-grab active:cursor-grabbing",
+          handleClassName
         )}
         aria-label="Reorder"
         {...attributes}

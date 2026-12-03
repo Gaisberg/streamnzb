@@ -224,3 +224,27 @@ func TestExportStoreRemoveTree(t *testing.T) {
 		t.Fatalf("downloads must stay: %v", err)
 	}
 }
+
+func TestRemoveAliasesOfBad(t *testing.T) {
+	m := openTestManager(t)
+	es, ls := m.ExportStore(), m.LibraryStore()
+	_ = es.EnsureRoots()
+	for _, id := range []string{"movie:a:x", "movie:b:x"} {
+		_ = ls.StoreItem(&LibraryItem{ID: id, ContentType: "movie", ContentID: id, ReleaseTitle: id, NZBData: []byte("<nzb/>"), Status: LibraryStatusGood})
+	}
+	downloads, _, _ := es.Child(0, ExportRootDownloads)
+	job, _ := es.Mkdir(downloads.ID, "job")
+	_, _ = es.AddFile(job.ID, "a.mkv", "movie:a:x")
+	_, _ = es.AddFile(job.ID, "b.mkv", "movie:b:x")
+	ls.MarkStatus("movie:a:x", LibraryStatusBad, "expired")
+	n, err := es.RemoveAliasesOfBad()
+	if err != nil || n != 1 {
+		t.Fatalf("removed %d, err %v", n, err)
+	}
+	if _, ok, _ := es.Child(job.ID, "a.mkv"); ok {
+		t.Fatal("bad row's alias must be gone")
+	}
+	if _, ok, _ := es.Child(job.ID, "b.mkv"); !ok {
+		t.Fatal("good row's alias must stay")
+	}
+}

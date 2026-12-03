@@ -39,6 +39,48 @@ type loginAttemptState struct {
 	failures    int
 	nextAllowed time.Time
 	lastSeen    time.Time
+	// inFlight marks an attempt whose password check has not finished. A
+	// failure is only recorded once the check returns, so without this a
+	// burst of parallel requests all passed the penalty check before the
+	// first failure counted — thousands of guesses per window instead of four.
+	inFlight bool
+}
+
+// begin admits one login attempt from addr, or reports how long to wait: the
+// remaining penalty, or a second while another attempt from addr is still
+// being checked. A browser never sends two logins at once, so serialising
+// per address costs a person nothing. Every admitted attempt must be closed
+// with finish.
+func (t *loginThrottle) begin(addr string, now time.Time) time.Duration {
+	if wait := t.retryAfter(addr, now); wait > 0 {
+		return wait
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.attempts == nil {
+		t.attempts = make(map[string]*loginAttemptState)
+	}
+	t.pruneLocked(now)
+	state, ok := t.attempts[addr]
+	if !ok {
+		state = &loginAttemptState{}
+		t.attempts[addr] = state
+	}
+	if state.inFlight {
+		return time.Second
+	}
+	state.inFlight = true
+	state.lastSeen = now
+	return 0
+}
+
+// finish closes an attempt admitted by begin.
+func (t *loginThrottle) finish(addr string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if state, ok := t.attempts[addr]; ok {
+		state.inFlight = false
+	}
 }
 
 // retryAfter reports how long addr must wait before its next attempt is
@@ -101,7 +143,7 @@ func (t *loginThrottle) recordSuccess(addr string) {
 // attacker could clear their own backoff by flooding the map with addresses.
 func (t *loginThrottle) pruneLocked(now time.Time) {
 	for addr, state := range t.attempts {
-		if now.Sub(state.lastSeen) > loginAttemptTTL {
+		if now.Sub(state.lastSeen) > loginAttemptTTL && !state.inFlight {
 			delete(t.attempts, addr)
 		}
 	}
@@ -109,7 +151,7 @@ func (t *loginThrottle) pruneLocked(now time.Time) {
 		return
 	}
 	for addr, state := range t.attempts {
-		if !now.Before(state.nextAllowed) {
+		if !now.Before(state.nextAllowed) && !state.inFlight {
 			delete(t.attempts, addr)
 		}
 	}

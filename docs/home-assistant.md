@@ -11,9 +11,9 @@ Send a token as `Authorization: Bearer <token>`, or as `?token=<token>` for tool
 | Token | Sees |
 |---|---|
 | Admin token, returned as `token` by `POST /api/login` | Every session, every stream, connection counts, per-provider and per-indexer rows |
-| A stream's token, from its card under **Settings → Streams** | That stream's own sessions and speed only. Asking for another stream returns `403`. |
+| A stream's token, from its card under **Streams** | On `/api/stats/current`, that stream's own sessions and speed only; asking for another stream returns `403`. |
 
-For a household dashboard, use a stream's token when one stream is all you want to track. It can't read anything else, and rotating it only affects that stream. The admin token unlocks the whole API, configuration included, so give it to Home Assistant only if you want the full view.
+For a household dashboard, use a stream's token when one stream is all you want to track. It can't change settings or read the configuration, and rotating it only affects that stream. The statistics routes are readable with any token, though: `/api/stats/history`, `/api/stats/persisted` and `/api/stats/performance` return the server-wide provider and indexer counters and recent request timings for every stream, the same figures the **Overview → Statistics** page shows. The admin token unlocks the whole API, configuration included, so give it to Home Assistant only if you want the full view.
 
 ## The response
 
@@ -44,7 +44,7 @@ For a household dashboard, use a stream's token when one stream is all you want 
 }
 ```
 
-- `active_streams` is the number of entries in `sessions`. A session counts as active while a client has read from it in the last 60 seconds.
+- `active_streams` is the number of entries in `sessions`. A session counts as active while a client has a stream open on it, even one paused with a full buffer, and for 60 seconds after its last read.
 - `streams` lists **every configured stream**, idle ones at zero, so a sensor bound to a stream reads `0` instead of going unavailable.
 - NNTP proxy clients appear in `sessions` with an empty `stream` and no `started_at`, and only in the admin's unfiltered view.
 - `active_connections`, `total_connections`, `providers` and `indexers` are admin-only and are left out of narrowed views. Empty provider and indexer lists are omitted.
@@ -143,5 +143,5 @@ content: >
 
 ## Notes
 
-- Keep `scan_interval` at 10 seconds or more. The snapshot updates every second, but a session only drops out once its client has gone quiet for 60 seconds, so faster polling doesn't make the session count any more accurate.
+- Keep `scan_interval` at 10 seconds or more. The snapshot updates every second, but a session only drops out 60 seconds after its last stream closes, so faster polling doesn't make the session count any more accurate.
 - If Home Assistant reaches StreamNZB through a reverse proxy with SSO, the bearer token is still checked on its own, so the proxy's login screen doesn't apply to it. See [Remote access](remote-access.md).

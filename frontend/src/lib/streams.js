@@ -247,9 +247,22 @@ export function applyFilterSortingMode(current, nextMode, profileName = '') {
 
 
 const tabFieldErrorKeys = {
+  general: ['filter_profile_name', 'filter_profile_by_type', 'metadata_profile_name', 'format_profile_name', 'result_name_template'],
   providers: ['providers'],
   indexers: ['indexers'],
   search: ['movie_search_queries', 'series_search_queries'],
+}
+
+// streamFieldErrors picks one stream's refusals out of a stream-configs save
+// response, which keys them "streams.<name>.<field>", and keys them by field
+// for tabHasError.
+export function streamFieldErrors(fieldErrors, username) {
+  const prefix = `streams.${username}.`
+  const out = {}
+  for (const [path, message] of Object.entries(fieldErrors || {})) {
+    if (path.startsWith(prefix)) out[path.slice(prefix.length)] = message
+  }
+  return out
 }
 
 export function tabHasError(tabId, fieldErrors) {

@@ -275,3 +275,22 @@ func TestCreateStreamSelectsConfiguredSearchRequests(t *testing.T) {
 		t.Fatalf("SeriesSearchQueries = %v, want %v", got, want)
 	}
 }
+
+// CreateStream used to check far less than RenameStream: an empty name, the
+// admin's name in another case, and a case-only duplicate (which login's
+// case-insensitive lookup then resolves to either one) were all created.
+func TestCreateStreamAppliesTheRenameRules(t *testing.T) {
+	dm := newTestStreamManager(t, "alice")
+	for _, name := range []string{"", "   ", "Admin", "ALICE"} {
+		if _, err := dm.CreateStream(name, "", "admin"); err == nil {
+			t.Errorf("CreateStream(%q) should be refused", name)
+		}
+	}
+	stream, err := dm.CreateStream("  bob  ", "", "admin")
+	if err != nil {
+		t.Fatalf("CreateStream(bob): %v", err)
+	}
+	if stream.Username != "bob" {
+		t.Fatalf("name should be trimmed, got %q", stream.Username)
+	}
+}

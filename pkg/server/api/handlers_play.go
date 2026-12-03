@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"streamnzb/pkg/auth"
+	"streamnzb/pkg/core/logger"
 	"streamnzb/pkg/server/stremio"
 )
 
@@ -84,7 +85,16 @@ func (s *Server) handleDirectPlayNZB(w http.ResponseWriter, r *http.Request) {
 		sessionID, err = s.strmServer.CreateDirectPlaySessionFromURL(r.Context(), sourceURL, stream)
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		switch {
+		case errors.Is(err, stremio.ErrDirectPlayUnavailable):
+			// The server's own failure: the details are for the log.
+			logger.Error("Direct play session failed", "err", err)
+			http.Error(w, "Direct play is unavailable right now. Check the server log.", http.StatusInternalServerError)
+		case errors.Is(err, stremio.ErrDirectPlayDownload):
+			http.Error(w, err.Error(), http.StatusBadGateway)
+		default:
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		}
 		return
 	}
 
@@ -128,7 +138,8 @@ func parseDirectPlayRequest(w http.ResponseWriter, r *http.Request) (sourceURL s
 			URL       string `json:"url"`
 			LibraryID string `json:"library_id"`
 		}
-		if decodeErr := json.NewDecoder(r.Body).Decode(&payload); decodeErr != nil {
+		// A URL or a library id: a few hundred bytes, so bound what is read.
+		if decodeErr := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&payload); decodeErr != nil {
 			return "", "", "", nil, fmt.Errorf("invalid JSON payload")
 		}
 		sourceURL = strings.TrimSpace(payload.URL)

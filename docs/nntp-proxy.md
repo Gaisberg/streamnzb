@@ -18,6 +18,7 @@ Notes on the settings:
 - **Set both credentials or neither.** With both blank, no authentication is required. A username without a password is a lock with no key — no client will be able to authenticate.
 - The credential fields read back as blank after a reload — they are redacted from API responses, not lost.
 - **The default port is 1119, not the standard 119.** Ports below 1024 are privileged on Linux and macOS, so a container that drops root — or any non-root install — cannot bind 119. Setting the proxy to 119 anyway is supported: run as root, grant `CAP_NET_BIND_SERVICE`, or map the port in Docker (`"119:1119"`) and leave the listener itself unprivileged.
+- **Saving checks the listener first.** With the proxy enabled, a Bind Host that is not an address of this machine (or a name resolving to one) and a port outside 1–65535 are refused with the reason. When the proxy is switched on or moved to another port, StreamNZB also test-binds the new port, so "address already in use" or "permission denied" is refused at save time instead of leaving the proxy enabled but not listening. A disabled proxy's settings are checked when you switch it on.
 - **A listener that cannot bind does not stop the rest of StreamNZB.** The addon, dashboard and playback all start regardless; the failure is logged as a warning and the **NNTP Proxy Server** card shows why the proxy is enabled but not listening.
 - Upgrading does not move your port. The new defaults apply to fresh installs only — an existing `config.json` keeps whatever it already has.
 

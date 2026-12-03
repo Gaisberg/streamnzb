@@ -1,6 +1,6 @@
 # Provider speed test
 
-Each provider card in **Settings → Providers** has a speed test (the gauge icon). It measures two things:
+Each provider card in **Sources → Providers** has a speed test (the gauge icon). It measures two things:
 
 - **Test connection** — dials, authenticates, then times a single `DATE` round-trip. The timer starts only once the connection is established, so the number is server responsiveness, not handshake overhead.
 - **Speed test** — downloads real articles at 1, 2, 4, 8 … up to your configured connection count and reports throughput plus time-to-first-byte at each step. The point is the *knee*: the smallest connection count that already reaches peak speed, which you can apply back to the provider with one click. Results also translate into playback terms — the cheapest connection count that sustains 720p, 1080p and 4K (remux-class bitrates, plus 25% headroom for peaks and seeks), and how many concurrent streams the peak covers.
@@ -41,7 +41,7 @@ The speed test works this out for you. Its one-connection step measures both hal
 
 Two things it will not do. It stays silent when the run had no usable one-connection step (a quick test, or a step the byte ceiling cut short) rather than guessing from a noisy measurement. And the gain it predicts is **per connection** — it is what this provider is worth once read-ahead has run out of connections, not a promise about a stream that still has spare ones.
 
-Because the useful depth follows the round-trip time to one particular server, it is set **per provider** — a nearby primary and an overseas backup rarely want the same number. Each provider card in **Settings → Providers** has **Articles per request** next to the connection count:
+Because the useful depth follows the round-trip time to one particular server, it is set **per provider** — a nearby primary and an overseas backup rarely want the same number. Each provider card in **Sources → Providers** has **Articles per request** next to the connection count:
 
 - **Default** — inherit the deployment default. Leave it here unless this provider's latency differs from your others.
 - **Off** — never pipeline against this provider. The escape hatch for a server that mishandles more than one outstanding command; the symptom is stalled or corrupt playback that clears up once it is off.

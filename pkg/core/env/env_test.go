@@ -270,7 +270,7 @@ func TestSpeedTestCeilingsFallBackOnJunkAndNonPositiveValues(t *testing.T) {
 func clearNumberedBlocks(t *testing.T) {
 	t.Helper()
 	for i := 1; i <= 11; i++ {
-		for _, suffix := range []string{"HOST", "NAME", "PORT", "USERNAME", "PASSWORD", "CONNECTIONS", "SSL", "PRIORITY", "ENABLED", "BACKUP", "PIPELINE_DEPTH"} {
+		for _, suffix := range []string{"HOST", "NAME", "PORT", "USERNAME", "PASSWORD", "CONNECTIONS", "SSL", "PRIORITY", "ENABLED", "BACKUP", "PIPELINE_DEPTH", "SUBSCRIPTION_EXPIRES_AT"} {
 			t.Setenv(ProviderPrefix+strconv.Itoa(i)+"_"+suffix, "")
 		}
 		for _, suffix := range []string{"URL", "NAME", "API_KEY", "ENABLED"} {
@@ -352,6 +352,14 @@ func TestProviderBlockDefaults(t *testing.T) {
 	t.Setenv(ProviderPrefix+"1_PIPELINE_DEPTH", "1")
 	if d := readProvidersFromEnv()[0].PipelineDepth; d == nil || *d != 1 {
 		t.Fatalf("PipelineDepth = %v, want 1", d)
+	}
+
+	if got := p.SubscriptionExpiresAt; got != "" {
+		t.Fatalf("SubscriptionExpiresAt = %q, want empty when unset", got)
+	}
+	t.Setenv(ProviderPrefix+"1_SUBSCRIPTION_EXPIRES_AT", " 2027-03-15 ")
+	if got := readProvidersFromEnv()[0].SubscriptionExpiresAt; got != "2027-03-15" {
+		t.Fatalf("SubscriptionExpiresAt = %q, want 2027-03-15", got)
 	}
 }
 

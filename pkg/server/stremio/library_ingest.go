@@ -12,6 +12,7 @@ import (
 	"path"
 	"regexp"
 	"strconv"
+	"streamnzb/pkg/media/unpack"
 	"strings"
 	"sync"
 	"time"
@@ -116,6 +117,11 @@ func (s *Server) IngestLibraryRelease(ctx context.Context, stream *auth.Stream, 
 		return nil, fmt.Errorf("%w: parse NZB: %v", ErrIngestRejected, err)
 	}
 
+	if release.IsFullDiscRelease(name) {
+		// A BDMV or ISO cannot be served as one file; the *arr needs a
+		// remux or an encode, and a clear refusal makes it pick one.
+		return nil, fmt.Errorf("%w: full-disc release (BDMV/ISO) cannot be imported as a file; a remux or encode is needed", ErrIngestRejected)
+	}
 	parsed := parser.ParseReleaseTitle(name)
 	contentType, season, episode := ingestContentType(req.ContentType, parsed)
 	airDate := releaseAirDate(name)
@@ -171,7 +177,7 @@ func (s *Server) IngestLibraryRelease(ctx context.Context, stream *auth.Stream, 
 	// A pack's sets validate side by side, bounded by the stream's
 	// connection budget: each is its own deferred session drawing on the one
 	// lease, so the cap holds however many run. Results keep NZB order.
-	results := make([]*persistence.LibraryItem, len(sets))
+	results := make([][]*persistence.LibraryItem, len(sets))
 	errs := make([]error, len(sets))
 	var (
 		wg       sync.WaitGroup
@@ -231,12 +237,16 @@ func (s *Server) IngestLibraryRelease(ctx context.Context, stream *auth.Stream, 
 		go func(i int, setRel release.Release, meta *session.AvailReportMeta, sessionID, rowTitle, file string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			item, err := s.ingestOne(ctx, stream, sessionID, parsedNZB, req.NZBData, &setRel, meta, contentType, contentID, title, rowTitle,
-				func(f float64) { report(i, f, false) })
+			item, entries, err := s.ingestOne(ctx, stream, sessionID, parsedNZB, req.NZBData, &setRel, meta, contentType, contentID, title, rowTitle,
+				func(f float64) { report(i, f, false) }, len(sets) == 1 && contentType == "series")
 			if err != nil && ctx.Err() == nil {
 				logger.Warn("Library ingest rejected a file set", "title", name, "file", file, "err", err)
 			}
-			results[i], errs[i] = item, err
+			if item != nil {
+				results[i] = append(results[i], item)
+				results[i] = append(results[i], s.ingestArchiveSiblings(ctx, stream, sessionID, parsedNZB, req.NZBData, &setRel, meta, item.MediaFileName, entries, contentType, contentID, title, name)...)
+			}
+			errs[i] = err
 			// A set counts as done whichever way it went: the job's work on
 			// it is over, and a rejected set must not hold the bar back.
 			report(i, 1, true)
@@ -247,8 +257,8 @@ func (s *Server) IngestLibraryRelease(ctx context.Context, stream *auth.Stream, 
 	var stored []*persistence.LibraryItem
 	var firstErr error
 	for i := range sets {
-		if results[i] != nil {
-			stored = append(stored, results[i])
+		if len(results[i]) > 0 {
+			stored = append(stored, results[i]...)
 		} else if errs[i] != nil && firstErr == nil {
 			firstErr = errs[i]
 		}
@@ -272,7 +282,55 @@ func (s *Server) IngestLibraryRelease(ctx context.Context, stream *auth.Stream, 
 		logger.Warn("Library ingest stored a partial release", "title", name, "stored", len(stored), "sets", len(sets))
 	}
 	stored = s.restoreFileNames(ctx, stream, parsedNZB, stored, contentType, season)
+	stored = s.numberFromFileNames(stored, contentType, season)
 	return stored, nil
+}
+
+// numberFromFileNames gives a series row with no episode number the one its
+// media file name carries. A set's metadata comes from the set's lead file,
+// which for an archive is a volume name that says nothing; the video inside
+// it does, and Stremio finds library hits by these numbers.
+func (s *Server) numberFromFileNames(stored []*persistence.LibraryItem, contentType string, packSeason int) []*persistence.LibraryItem {
+	if contentType != "series" {
+		return stored
+	}
+	libStore := s.attemptRecorder.LibraryStore()
+	for i, item := range stored {
+		if item == nil || item.Episode != 0 || item.MediaFileName == "" || looksObfuscated(item.MediaFileName) {
+			continue
+		}
+		parsed := parser.ParseReleaseTitle(path.Base(strings.ReplaceAll(item.MediaFileName, "\\", "/")))
+		if parsed == nil || len(parsed.Episodes) != 1 {
+			continue
+		}
+		season, episode := packSeason, parsed.Episodes[0]
+		if len(parsed.Seasons) == 1 {
+			season = parsed.Seasons[0]
+		}
+		if season == item.Season && episode == item.Episode {
+			continue
+		}
+		full, err := libStore.GetItem(item.ID)
+		if err != nil || full == nil {
+			continue
+		}
+		oldID := full.ID
+		full.Season, full.Episode = season, episode
+		full.ID = ""
+		if err := libStore.StoreItem(full); err != nil {
+			logger.Debug("Library ingest could not renumber a row", "id", oldID, "err", err)
+			continue
+		}
+		if full.ID != oldID {
+			// Re-key, not delete: a file already exported keeps its alias.
+			if err := libStore.RekeyItem(oldID, full.ID); err != nil {
+				logger.Warn("Library ingest could not retire the old row", "id", oldID, "err", err)
+			}
+		}
+		logger.Info("Library ingest numbered a row from its file name", "file", item.MediaFileName, "season", season, "episode", episode)
+		stored[i] = full
+	}
+	return stored
 }
 
 // ingestParallelism is how many of a release's sets validate at once: the
@@ -434,7 +492,10 @@ func (s *Server) restoreFileNames(ctx context.Context, stream *auth.Stream, pars
 			continue
 		}
 		if full.ID != oldID {
-			_ = libStore.DeleteItem(oldID)
+			// Re-key, not delete: a file already exported keeps its alias.
+			if err := libStore.RekeyItem(oldID, full.ID); err != nil {
+				logger.Warn("Library ingest could not retire the old row", "id", oldID, "err", err)
+			}
 		}
 		logger.Info("Library ingest restored file name", "source", source, "was", item.MediaFileName, "now", realName, "season", season, "episode", episode)
 		stored[i] = full
@@ -544,9 +605,81 @@ func (b *bytesNZBSource) Ping(context.Context) error                          { 
 func (b *bytesNZBSource) Name() string                                        { return b.name }
 func (b *bytesNZBSource) GetUsage() indexer.Usage                             { return indexer.Usage{} }
 
+// ingestArchiveSiblings stores a row for every other video inside an archive
+// that holds several — a season pack packed as one RAR set — so the download
+// client's folder shows every episode rather than the one the selector
+// picked. Each row pins its entry by name. Only for a job with one content
+// set: in a pack of sets the pin would fall back to set selection.
+func (s *Server) ingestArchiveSiblings(ctx context.Context, stream *auth.Stream, sessionID string, parsedNZB *nzb.NZB, nzbData []byte, rel *release.Release, meta *session.AvailReportMeta, mainFile string, entries []string, contentType, contentID, title, name string) []*persistence.LibraryItem {
+	// Only a series pack has siblings worth a row each. A film's archive
+	// holding several videos is a disc structure or extras, neither of
+	// which the *arr wants as separate downloads.
+	if contentType != "series" || len(entries) < 2 || isDiscEntry(mainFile) {
+		return nil
+	}
+	var videos []string
+	for _, e := range entries {
+		if !isDiscEntry(e) {
+			videos = append(videos, e)
+		}
+	}
+	entries = videos
+	if len(entries) < 2 {
+		return nil
+	}
+	logger.Info("Library ingest found several videos in one archive; storing each", "title", name, "videos", len(entries))
+	mainBase := path.Base(strings.ReplaceAll(mainFile, "\\", "/"))
+	var out []*persistence.LibraryItem
+	for i, entry := range entries {
+		base := path.Base(strings.ReplaceAll(entry, "\\", "/"))
+		if base == mainBase || ctx.Err() != nil {
+			continue
+		}
+		sibling := *meta
+		sibling.File = base
+		if contentType == "series" {
+			sibling.Season, sibling.Episode = meta.Season, 0
+			if parsed := parser.ParseReleaseTitle(base); parsed != nil && len(parsed.Episodes) == 1 {
+				sibling.Episode = parsed.Episodes[0]
+				if len(parsed.Seasons) == 1 {
+					sibling.Season = parsed.Seasons[0]
+				}
+			}
+			sibling.Seasonless = sibling.Season == 0 && sibling.Episode == 0
+		}
+		rowRel := *rel
+		rowRel.Title = fmt.Sprintf("%s [%s]", name, base)
+		item, _, err := s.ingestOne(ctx, stream, fmt.Sprintf("%s/e%d", sessionID, i), parsedNZB, nzbData, &rowRel, &sibling, contentType, contentID, title, rowRel.Title, nil, false)
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Warn("Library ingest rejected a video inside the archive", "title", name, "entry", base, "err", err)
+			}
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// isDiscEntry reports an archive entry that belongs to a disc structure
+// (Blu-ray BDMV, DVD VIDEO_TS) rather than being a video file of its own.
+func isDiscEntry(name string) bool {
+	n := strings.ToLower(strings.ReplaceAll(name, "\\", "/"))
+	if strings.Contains(n, "bdmv/") || strings.Contains(n, "video_ts/") || strings.Contains(n, "/certificate/") {
+		return true
+	}
+	switch path.Ext(n) {
+	case ".m2ts", ".vob", ".ifo", ".bup", ".mpls", ".clpi", ".bdmv":
+		return true
+	}
+	return false
+}
+
 // ingestOne validates and stores one file set (or the whole of a movie) and
-// returns its row.
-func (s *Server) ingestOne(ctx context.Context, stream *auth.Stream, sessionID string, parsedNZB *nzb.NZB, nzbData []byte, rel *release.Release, meta *session.AvailReportMeta, contentType, contentID, title, name string, progress func(fraction float64)) (*persistence.LibraryItem, error) {
+// returns its row. With enumerate set and the set a RAR archive, it also
+// lists every media entry the archive holds, read from all volumes' headers
+// while the session's files are still open.
+func (s *Server) ingestOne(ctx context.Context, stream *auth.Stream, sessionID string, parsedNZB *nzb.NZB, nzbData []byte, rel *release.Release, meta *session.AvailReportMeta, contentType, contentID, title, name string, progress func(fraction float64), enumerate bool) (*persistence.LibraryItem, []string, error) {
 	// A deferred session, not one built from the parsed NZB: a session that
 	// already holds its NZB counts as warm and preloading returns at once,
 	// validating nothing. The bytes are handed over for the lazy load to
@@ -554,7 +687,7 @@ func (s *Server) ingestOne(ctx context.Context, stream *auth.Stream, sessionID s
 	sess, _, err := s.sessionManager.CreateDeferredSessionWithFetcherOutcome(sessionID, "ingest:"+sessionID, rel, &bytesNZBSource{data: nzbData, name: rel.Indexer}, meta,
 		contentType, contentID, title, streamID(stream), s.segmentFetcherForStream(stream), s.providerHostsForStream(stream))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrIngestRejected, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrIngestRejected, err)
 	}
 	sess.NZBBytes = nzbData
 	_ = parsedNZB
@@ -572,22 +705,39 @@ func (s *Server) ingestOne(ctx context.Context, stream *auth.Stream, sessionID s
 			err = errors.New("validation did not complete")
 		}
 		if ctx.Err() != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return nil, fmt.Errorf("%w: %v", ErrIngestRejected, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrIngestRejected, err)
 	}
-	item, err := s.ingestedLibraryItem(contentType, contentID, meta.Season, meta.Episode, name)
+	item, err := s.ingestedLibraryItem(contentType, contentID, meta.Season, meta.Episode, meta.AirDate, name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	logger.Info("Library ingest stored release", "title", name, "id", item.ID, "file", item.MediaFileName, "size", item.MediaFileSize)
-	return item, nil
+	var entries []string
+	if _, isArchive := sess.Blueprint().(*unpack.ArchiveBlueprint); enumerate && isArchive {
+		files := sess.Files()
+		unpackFiles := make([]unpack.UnpackableFile, len(files))
+		for i := range files {
+			unpackFiles[i] = files[i]
+		}
+		password := ""
+		if n := sess.NZB(); n != nil {
+			password = n.Password()
+		}
+		if names, err := unpack.EnumerateArchiveMedia(ctx, unpackFiles, password); err != nil {
+			logger.Debug("Library ingest could not enumerate the archive's media", "title", name, "err", err)
+		} else {
+			entries = names
+		}
+	}
+	return item, entries, nil
 }
 
 // ingestedLibraryItem finds the row the preload just stored.
-func (s *Server) ingestedLibraryItem(contentType, contentID string, season, episode int, name string) (*persistence.LibraryItem, error) {
+func (s *Server) ingestedLibraryItem(contentType, contentID string, season, episode int, airDate, name string) (*persistence.LibraryItem, error) {
 	libStore := s.attemptRecorder.LibraryStore()
-	items, err := libStore.GetCandidates(contentType, contentID, season, episode)
+	items, err := libStore.GetCandidates(contentType, contentID, season, episode, airDate)
 	if err != nil {
 		return nil, fmt.Errorf("read stored release: %w", err)
 	}
@@ -638,6 +788,14 @@ func (s *Server) episodeByAirDate(tvdbID, date string) (season, episode int, ok 
 		}
 	}
 	return 0, 0, false
+}
+
+// requestAirDate is the air date a request carries, "" when none.
+func requestAirDate(ids *session.AvailReportMeta) string {
+	if ids == nil {
+		return ""
+	}
+	return strings.TrimSpace(ids.AirDate)
 }
 
 // ingestContentType decides movie or series, and the episode a series

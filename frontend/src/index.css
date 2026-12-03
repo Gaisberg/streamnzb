@@ -96,6 +96,22 @@
   font-family: 'Inter', sans-serif;
 }
 
+/* Height of the mobile section bar (AppRail), which is gone from md up. Page
+   padding and fixed toasts read it so nothing ends up under the bar. */
+:root {
+  --mobile-nav-offset: calc(3.5rem + env(safe-area-inset-bottom));
+}
+@media (min-width: 48rem) {
+  :root {
+    --mobile-nav-offset: 0px;
+  }
+}
+
+/* A fixed toast's bottom edge: clear of the mobile section bar. */
+@utility bottom-toast {
+  bottom: calc(var(--mobile-nav-offset) + 1rem);
+}
+
 @layer base {
   :root {
     --background: 0 0% 100%;

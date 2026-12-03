@@ -1,15 +1,18 @@
-import { Fragment, useState, useEffect, useCallback, useMemo, useRef, memo } from 'react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { useState, useEffect, useCallback, useMemo, useRef, memo } from 'react'
+import { Select } from "@/components/ui/select"
+import { Card, CardContent } from '@/components/ui/card'
+import { PageToolbar } from '@/components/ui/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, focusDialogCloseButton } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { History, Loader2, ExternalLink, RefreshCw, Copy, Check, ChevronDown, ChevronRight, Info, Search as SearchIcon, SlidersHorizontal, Eraser } from 'lucide-react'
+import { Loader2, ExternalLink, RefreshCw, Copy, Check, ChevronDown, ChevronRight, Info, Search as SearchIcon, SlidersHorizontal, Eraser } from 'lucide-react'
 import { apiFetch } from '@/api'
 import { cn } from '@/lib/utils'
 import { parseDiagnosticPayload, turnedAwayReleases } from '@/lib/searchDiagnostics'
+import { attemptsPath, diagnosticsPath, mergeAttempts, mergeDiagnostics, pageHasMore, withinTimeframe } from '@/lib/historyPaging'
 
 function formatSize(bytes) {
   if (bytes <= 0) return '—'
@@ -136,21 +139,6 @@ function buildBadMatchReport(attempt) {
     'Metadata:',
     ...details,
   ].join('\n')
-}
-
-function withinTimeframe(attempt, timeframe) {
-  if (timeframe === 'all') return true
-  const triedAt = new Date(attempt.tried_at).getTime()
-  const now = Date.now()
-  const dayMs = 24 * 60 * 60 * 1000
-  if (timeframe === 'today') {
-    const start = new Date()
-    start.setHours(0, 0, 0, 0)
-    return triedAt >= start.getTime()
-  }
-  if (timeframe === '7d') return triedAt >= now - 7 * dayMs
-  if (timeframe === '30d') return triedAt >= now - 30 * dayMs
-  return true
 }
 
 function matchesResult(attempt, result) {
@@ -705,7 +693,7 @@ function formatResultFilterLabel(value) {
   return 'All'
 }
 
-export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger }) {
+export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, views }) {
   const [attempts, setAttempts] = useState([])
   const [diagnostics, setDiagnostics] = useState([])
   const [loading, setLoading] = useState(true)
@@ -723,42 +711,103 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger }) {
   const [clearOpen, setClearOpen] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [clearSelection, setClearSelection] = useState(() => new Set())
+  const [attemptsHaveMore, setAttemptsHaveMore] = useState(false)
+  const [diagnosticsHaveMore, setDiagnosticsHaveMore] = useState(false)
+  const hasMore = attemptsHaveMore || diagnosticsHaveMore
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [loadMoreError, setLoadMoreError] = useState(null)
   const attemptDetailScrollRef = useRef(null)
+  // Bumped whenever the list is replaced (timeframe change, refresh, clear), so
+  // a page still in flight for the old list is dropped instead of merged in.
+  const listGeneration = useRef(0)
 
-
-
-  const fetchAttempts = useCallback((showLoadingSpinner = true) => {
-    if (showLoadingSpinner) setLoading(true)
+  // replace swaps the list for the newest page of the timeframe; otherwise the
+  // newest page is merged over what is loaded, keeping older pages in place.
+  const fetchAttempts = useCallback(({ spinner = false, replace = true } = {}) => {
+    if (spinner) setLoading(true)
     else setRefreshing(true)
     setError(null)
+    if (replace) {
+      listGeneration.current += 1
+      setLoadMoreError(null)
+    }
+    const generation = listGeneration.current
     // Diagnostics are decoration on the groups: their failure must never take
     // the history page down, so that fetch swallows its own errors.
-    apiFetch('/api/search-diagnostics?limit=200')
+    apiFetch(diagnosticsPath(timeframe))
       .then((data) => {
-        if (Array.isArray(data)) setDiagnostics(data)
+        if (generation !== listGeneration.current || !Array.isArray(data)) return
+        if (replace) {
+          setDiagnostics(data)
+          setDiagnosticsHaveMore(pageHasMore(data))
+        } else {
+          setDiagnostics((prev) => mergeDiagnostics(prev, data))
+        }
       })
       .catch(() => {})
-    apiFetch('/api/nzb-attempts?limit=200')
+    apiFetch(attemptsPath(timeframe))
       .then((data) => {
-        if (Array.isArray(data)) setAttempts(data)
+        if (generation !== listGeneration.current || !Array.isArray(data)) return
+        if (replace) {
+          setAttempts(data)
+          setAttemptsHaveMore(pageHasMore(data))
+        } else {
+          setAttempts((prev) => mergeAttempts(prev, data))
+        }
       })
       .catch((err) => {
+        if (generation !== listGeneration.current) return
         setError(err.message || 'Failed to load NZB history')
       })
       .finally(() => {
         setLoading(false)
         setRefreshing(false)
       })
-  }, [])
+  }, [timeframe])
 
+  const loadMore = useCallback(() => {
+    const generation = listGeneration.current
+    setLoadingMore(true)
+    setLoadMoreError(null)
+    const pages = []
+    if (attemptsHaveMore) {
+      pages.push(apiFetch(attemptsPath(timeframe, attempts.length)).then((data) => {
+        if (generation !== listGeneration.current || !Array.isArray(data)) return
+        setAttempts((prev) => mergeAttempts(prev, data))
+        setAttemptsHaveMore(pageHasMore(data))
+      }))
+    }
+    if (diagnosticsHaveMore) {
+      pages.push(apiFetch(diagnosticsPath(timeframe, diagnostics.length)).then((data) => {
+        if (generation !== listGeneration.current || !Array.isArray(data)) return
+        setDiagnostics((prev) => mergeDiagnostics(prev, data))
+        setDiagnosticsHaveMore(pageHasMore(data))
+      }))
+    }
+    Promise.all(pages)
+      .catch((err) => {
+        if (generation !== listGeneration.current) return
+        setLoadMoreError(err.message || 'Failed to load older history')
+      })
+      .finally(() => setLoadingMore(false))
+  }, [timeframe, attempts.length, diagnostics.length, attemptsHaveMore, diagnosticsHaveMore])
+
+  // First load, and a fresh first page whenever the timeframe changes.
   useEffect(() => {
-    fetchAttempts(true)
+    fetchAttempts({ spinner: true })
   }, [fetchAttempts])
 
+  // A play elsewhere only adds or updates the newest rows: merge them without
+  // dropping the pages already loaded. Through a ref so a timeframe change
+  // (a new fetchAttempts) does not refetch a second time here.
+  const fetchAttemptsRef = useRef(fetchAttempts)
+  useEffect(() => {
+    fetchAttemptsRef.current = fetchAttempts
+  }, [fetchAttempts])
   useEffect(() => {
     if (refreshTrigger == null || refreshTrigger === 0) return
-    fetchAttempts(false)
-  }, [refreshTrigger, fetchAttempts])
+    fetchAttemptsRef.current({ replace: false })
+  }, [refreshTrigger])
 
   const streamOptions = useMemo(() => {
     return Array.from(new Set(attempts.map((attempt) => attempt.stream_name || 'default'))).sort((a, b) => a.localeCompare(b))
@@ -871,7 +920,7 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger }) {
 
       const data = await apiFetch(`/api/nzb-attempts/clear?${params.toString()}`, { method: 'DELETE' })
       if (data) {
-        fetchAttempts(false)
+        fetchAttempts()
       }
     } catch (err) {
       setError(err.message || 'Failed to clear history')
@@ -905,43 +954,36 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger }) {
   }, [])
 
   return (
-    <div className={cn('flex min-w-0 flex-1 min-h-0 flex-col gap-4 overflow-x-hidden px-4 py-4 md:gap-6 md:py-6 lg:px-6')}>
+    <>
+      <PageToolbar
+        actions={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => fetchAttempts()}
+              disabled={refreshing || loading}
+            >
+              {refreshing ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
+              Refresh
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={openClearDialog}
+              disabled={clearing || loading || attempts.length === 0}
+              title="Choose which streams to clear history for"
+            >
+              {clearing ? <Loader2 className="size-4 animate-spin" /> : <Eraser className="size-4" />}
+              Clear History
+            </Button>
+          </>
+        }
+      >
+        {views}
+      </PageToolbar>
       <Card className="flex min-w-0 flex-1 min-h-0 flex-col overflow-hidden">
-        <CardHeader>
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0 flex-1 max-w-2xl space-y-0.5">
-              <CardTitle className="flex items-center gap-2">
-                <History className="size-5" />
-                History
-              </CardTitle>
-              <CardDescription>
-                Browse recent searches and play attempts grouped by requested movie or episode — including searches nothing was played from. Filters and summary reflect the currently visible set.
-              </CardDescription>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => fetchAttempts(false)}
-                disabled={refreshing || loading}
-              >
-                {refreshing ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
-                Refresh
-              </Button>
-              <Button
-                variant="destructive"
-                size="sm"
-                onClick={openClearDialog}
-                disabled={clearing || loading || attempts.length === 0}
-                title="Choose which streams to clear history for"
-              >
-                {clearing ? <Loader2 className="size-4 animate-spin" /> : <Eraser className="size-4" />}
-                Clear History
-              </Button>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent className="flex min-w-0 flex-1 min-h-0 flex-col gap-4 overflow-hidden">
+        <CardContent className="flex min-w-0 flex-1 min-h-0 flex-col gap-4 overflow-hidden pt-4 md:pt-6">
           <div className="grid grid-cols-2 gap-3 rounded-lg border border-border/60 bg-muted/20 p-3 md:grid-cols-4">
             <SummaryCard label="Requests" value={summary.requests} />
             <SummaryCard label="Attempts" value={summary.attempts} />
@@ -1149,6 +1191,28 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger }) {
             )
           )}
 
+          {/* The server pages the timeframe; filters and search apply to the
+              rows loaded so far, so older matches arrive with the next page. */}
+          {!loading && !error && (hasMore || loadMoreError) && (
+            <div className="flex flex-col items-center justify-between gap-2 text-xs text-muted-foreground sm:flex-row">
+              <div>
+                {loadMoreError
+                  ? <span className="text-destructive">{loadMoreError}</span>
+                  : `Showing the newest ${attempts.length} attempts (${formatTimeframeLabel(timeframe)})`}
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={loadMore}
+                disabled={loadingMore}
+                className="h-8"
+              >
+                {loadingMore ? <Loader2 className="size-4 animate-spin" /> : null}
+                Load more
+              </Button>
+            </div>
+          )}
+
           <Dialog open={Boolean(selectedAttempt)} onOpenChange={(open) => {
             if (!open) setSelectedAttemptId(null)
           }}>
@@ -1269,7 +1333,7 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger }) {
                 <div className="p-4">
                   <div className="flex items-center justify-between gap-4">
                     <div className="text-sm font-medium">Timeframe</div>
-                    <select
+                    <Select
                       aria-label="Timeframe"
                       value={timeframe}
                       onChange={(event) => setTimeframe(event.target.value)}
@@ -1279,14 +1343,14 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger }) {
                       <option value="7d">7 days</option>
                       <option value="30d">30 days</option>
                       <option value="all">All</option>
-                    </select>
+                    </Select>
                   </div>
                 </div>
                 <div className="relative p-4">
                   <div className="absolute left-4 right-4 top-0 border-t border-border/60" />
                   <div className="flex items-center justify-between gap-4">
                     <div className="text-sm font-medium">Stream</div>
-                    <select
+                    <Select
                       aria-label="Stream"
                       value={streamFilter}
                       onChange={(event) => setStreamFilter(event.target.value)}
@@ -1296,14 +1360,14 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger }) {
                       {streamOptions.map((streamName) => (
                         <option key={streamName} value={streamName}>{streamName}</option>
                       ))}
-                    </select>
+                    </Select>
                   </div>
                 </div>
                 <div className="relative p-4">
                   <div className="absolute left-4 right-4 top-0 border-t border-border/60" />
                   <div className="flex items-center justify-between gap-4">
                     <div className="text-sm font-medium">Status</div>
-                    <select
+                    <Select
                       aria-label="Status"
                       value={resultFilter}
                       onChange={(event) => setResultFilter(event.target.value)}
@@ -1314,7 +1378,7 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger }) {
                       <option value="failed">Failed</option>
                       <option value="short_play">Short play</option>
                       <option value="preload">Pending</option>
-                    </select>
+                    </Select>
                   </div>
                 </div>
               </div>
@@ -1385,6 +1449,6 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger }) {
           </Dialog>
         </CardContent>
       </Card>
-    </div>
+    </>
   )
 })

@@ -483,6 +483,24 @@ func (es *ExportStore) RemoveTree(id int64) error {
 	})
 }
 
+// RemoveAliasesOfBad deletes every file alias whose library row is marked
+// bad, so a release whose articles expired disappears from the download
+// client's folder instead of serving zero-filled reads forever. Returns how
+// many aliases went.
+func (es *ExportStore) RemoveAliasesOfBad() (int64, error) {
+	if es == nil || es.db == nil {
+		return 0, errors.New("export store unavailable")
+	}
+	es.mu.Lock()
+	defer es.mu.Unlock()
+	res, err := es.wdb.Exec(`DELETE FROM export_nodes WHERE kind = ? AND item_id IN (SELECT id FROM library_nzbs WHERE status = 'bad')`, ExportKindFile)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // Remove deletes a file alias or an empty directory. The library row an
 // alias pointed at is untouched: the *arr's view of its files and the
 // library's record of validated releases are different things.

@@ -461,6 +461,14 @@ func main() {
 		Version: Version,
 	})
 	sabnzbdServer.Start()
+	apiServer.SetDownloadClientStats(func() *api.DownloadClientStats {
+		if !apiServer.Config().SabnzbdEnabled {
+			return nil
+		}
+		st := sabnzbdServer.Stats()
+		return &api.DownloadClientStats{Queued: st.Queued, Validating: st.Validating, Completed: st.Completed, Failed: st.Failed,
+			Reasons: st.Reasons, LastCompletedAt: st.LastCompletedAt, LastFailedAt: st.LastFailedAt}
+	})
 	mux.Handle(sabnzbd.Mount, sabnzbdServer.Handler())
 	if comp.Config.SabnzbdEnabled {
 		logger.Info("SABnzbd-compatible download client API enabled", "path", sabnzbd.APIPath)

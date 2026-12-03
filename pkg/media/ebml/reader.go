@@ -213,13 +213,7 @@ func (h *HoleFillReader) repair(buf []byte, window Range) {
 		return
 	}
 	for _, hole := range holes {
-		// The repair can write a Void header at the start of the element whose
-		// own header the hole ate, which is up to one header before the hole.
-		// A read that stops in there owes those bytes as much as the read that
-		// crosses the hole does — otherwise one response carries half a Void
-		// header and the next carries the rest.
-		reach := Range{Start: hole.Start - maxHeaderLen, End: hole.End}
-		if !reach.Overlaps(window) {
+		if !editReach(hole).Overlaps(window) {
 			continue
 		}
 		edits := h.editsFor(h.cache.entryFor(hole), hole, holes)
@@ -232,6 +226,16 @@ func (h *HoleFillReader) repair(buf []byte, window Range) {
 				"read_start", window.Start, "bytes", applied)
 		}
 	}
+}
+
+// editReach is every byte a hole's repair can write. Each edit starts within
+// one header before the hole or inside it, and is itself at most one header
+// long, so the header that starts on the hole's last byte ends maxHeaderLen-1
+// bytes past it. A read that touches any of these owes them as much as the read
+// that crosses the hole does — otherwise one response carries half a Void
+// header and the next carries the rest, or the original bytes.
+func editReach(hole Range) Range {
+	return Range{Start: hole.Start - maxHeaderLen, End: hole.End + maxHeaderLen - 1}
 }
 
 // editsFor runs the analysis for a hole once and remembers the answer,

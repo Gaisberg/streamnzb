@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -59,6 +60,9 @@ type LibraryItem struct {
 	// report with nothing to match against a Warden list.
 	Poster     string `json:"poster,omitempty"`
 	UsenetDate string `json:"usenet_date,omitempty"`
+	// AirDate is the episode's air date (YYYY-MM-DD) for a release named by
+	// it, "" otherwise. See the schema note on library_nzbs.air_date.
+	AirDate string `json:"air_date,omitempty"`
 
 	// Indexed capability fields (informational / filtering / ranking only).
 	VideoCodec  string `json:"video_codec,omitempty"`
@@ -67,6 +71,10 @@ type LibraryItem struct {
 	HDR         string `json:"hdr,omitempty"`
 	DolbyVision bool   `json:"dolby_vision,omitempty"`
 	AudioCodec  string `json:"audio_codec,omitempty"`
+
+	// Exported is set by listings: a file on the NFS export (a download
+	// client's folder or an *arr's) aliases this row. Never stored.
+	Exported bool `json:"exported,omitempty"`
 }
 
 type LibraryStats struct {
@@ -78,7 +86,13 @@ type LibraryStats struct {
 	GoodItems       int64 `json:"good_items"`
 	PendingItems    int64 `json:"pending_items"`
 	BadItems        int64 `json:"bad_items"`
+	ExportedItems   int64 `json:"exported_items"`
 }
+
+// ErrLibraryItemExported refuses an unforced delete of a row a file on the
+// NFS export still aliases: the *arr imported that file, and deleting the row
+// makes it vanish from the *arr's library.
+var ErrLibraryItemExported = errors.New("library item is exported over NFS")
 
 type LibraryStore struct {
 	db  *connRef // shared read handle
@@ -172,8 +186,8 @@ func (ls *LibraryStore) StoreItem(item *LibraryItem) error {
 	}
 	res, err := tx.Exec(`
 		INSERT INTO library_nzbs (
-			id, content_type, content_id, imdb_id, tmdb_id, tvdb_id, kitsu_id, season, episode, release_title, details_url, indexer_name, size_bytes, nzb_data, created_at, last_accessed_at, last_verified_at, pinned, status, status_reason, poster, usenet_date
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			id, content_type, content_id, imdb_id, tmdb_id, tvdb_id, kitsu_id, season, episode, release_title, details_url, indexer_name, size_bytes, nzb_data, created_at, last_accessed_at, last_verified_at, pinned, status, status_reason, poster, usenet_date, air_date
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			imdb_id = CASE WHEN excluded.imdb_id != '' THEN excluded.imdb_id ELSE library_nzbs.imdb_id END,
 			tmdb_id = CASE WHEN excluded.tmdb_id != '' THEN excluded.tmdb_id ELSE library_nzbs.tmdb_id END,
@@ -190,12 +204,13 @@ func (ls *LibraryStore) StoreItem(item *LibraryItem) error {
 			status = CASE WHEN excluded.status IN ('good','bad') THEN excluded.status ELSE library_nzbs.status END,
 			status_reason = CASE WHEN excluded.status IN ('good','bad') THEN excluded.status_reason ELSE library_nzbs.status_reason END,
 			poster = CASE WHEN excluded.poster != '' AND excluded.usenet_date != '' THEN excluded.poster ELSE library_nzbs.poster END,
-			usenet_date = CASE WHEN excluded.poster != '' AND excluded.usenet_date != '' THEN excluded.usenet_date ELSE library_nzbs.usenet_date END
+			usenet_date = CASE WHEN excluded.poster != '' AND excluded.usenet_date != '' THEN excluded.usenet_date ELSE library_nzbs.usenet_date END,
+			air_date = CASE WHEN excluded.air_date != '' THEN excluded.air_date ELSE library_nzbs.air_date END
 	`,
 		item.ID, item.ContentType, item.ContentID, item.ImdbID, item.TmdbID, item.TvdbID, item.KitsuID,
 		item.Season, item.Episode, item.ReleaseTitle, item.DetailsURL, item.IndexerName, item.SizeBytes,
 		compressedNZB, item.CreatedAt.Unix(), item.LastAccessedAt.Unix(), now, pinnedInt, status, item.StatusReason,
-		item.Poster, item.UsenetDate,
+		item.Poster, item.UsenetDate, item.AirDate,
 	)
 	if err != nil {
 		return fmt.Errorf("insert library_nzbs: %w", err)
@@ -239,7 +254,7 @@ const candidatesSelectSQL = `
 	SELECT n.id, n.content_type, n.content_id, n.imdb_id, n.tmdb_id, n.tvdb_id, n.kitsu_id,
 	       n.season, n.episode, n.release_title, n.details_url, n.indexer_name, n.size_bytes,
 	       n.nzb_data, n.created_at, n.last_accessed_at, n.last_verified_at, n.pinned,
-	       n.status, n.status_reason, n.poster, n.usenet_date,
+	       n.status, n.status_reason, n.poster, n.usenet_date, COALESCE(n.air_date, ''),
 	       b.blueprint_json, b.media_file_name, b.media_file_size, b.media_caps_json,
 	       b.video_codec, b.height, b.bit_depth, b.hdr, b.dolby_vision, b.audio_codec
 	FROM library_nzbs n
@@ -247,19 +262,19 @@ const candidatesSelectSQL = `
 	WHERE `
 
 // GetCandidates returns cached releases for a single content id (back-compat).
-func (ls *LibraryStore) GetCandidates(contentType, contentID string, season, episode int) ([]*LibraryItem, error) {
+func (ls *LibraryStore) GetCandidates(contentType, contentID string, season, episode int, airDate string) ([]*LibraryItem, error) {
 	contentID = strings.ToLower(strings.TrimSpace(contentID))
 	if contentID == "" {
 		return nil, nil
 	}
-	return ls.queryCandidates(contentType, "n.content_id = ?", []any{contentID}, season, episode)
+	return ls.queryCandidates(contentType, "n.content_id = ?", []any{contentID}, season, episode, airDate)
 }
 
 // GetCandidatesByIDs returns cached releases reachable by ANY of the supplied
 // per-scheme content ids, so a request addressed by a different id scheme than
 // the one under which the item was originally stored still hits. Rows written
 // before the multi-id migration carry only content_id, which is also matched.
-func (ls *LibraryStore) GetCandidatesByIDs(contentType, imdb, tmdb, tvdb, kitsu string, season, episode int) ([]*LibraryItem, error) {
+func (ls *LibraryStore) GetCandidatesByIDs(contentType, imdb, tmdb, tvdb, kitsu string, season, episode int, airDate string) ([]*LibraryItem, error) {
 	var ors []string
 	var args []any
 	addCol := func(col, val string) {
@@ -286,10 +301,10 @@ func (ls *LibraryStore) GetCandidatesByIDs(contentType, imdb, tmdb, tvdb, kitsu 
 	if len(ors) == 0 {
 		return nil, nil
 	}
-	return ls.queryCandidates(contentType, strings.Join(ors, " OR "), args, season, episode)
+	return ls.queryCandidates(contentType, strings.Join(ors, " OR "), args, season, episode, airDate)
 }
 
-func (ls *LibraryStore) queryCandidates(contentType, idWhere string, idArgs []any, season, episode int) ([]*LibraryItem, error) {
+func (ls *LibraryStore) queryCandidates(contentType, idWhere string, idArgs []any, season, episode int, airDate string) ([]*LibraryItem, error) {
 	if ls == nil || ls.db == nil {
 		return nil, nil
 	}
@@ -301,7 +316,23 @@ func (ls *LibraryStore) queryCandidates(contentType, idWhere string, idArgs []an
 	// as playback candidates.
 	query := candidatesSelectSQL + "n.status != 'bad' AND n.content_type = ? AND (" + idWhere + ")"
 	args := append([]any{contentType}, idArgs...)
-	if contentType == "series" && (season > 0 || episode > 0) {
+	if contentType == "series" {
+		if airDate = strings.TrimSpace(airDate); airDate != "" && (season > 0 || episode > 0) {
+			// A request for an air date that also knows its episode: rows
+			// filed under that date, plus rows with no date that the
+			// episode rules below admit.
+			query += " AND (n.air_date = ? OR COALESCE(n.air_date, '') = '')"
+			args = append(args, airDate)
+		} else if airDate != "" {
+			// A date and nothing else: only rows filed under that date. A
+			// numbered row of the same show says nothing about the day.
+			query += " AND n.air_date = ?"
+			args = append(args, airDate)
+		} else {
+			// A row filed only by air date says nothing about an episode
+			// asked for by number; without this it would match every one.
+			query += " AND NOT (COALESCE(n.air_date, '') <> '' AND n.episode = 0)"
+		}
 		if season > 0 {
 			query += " AND (n.season = ? OR n.season = 0)"
 			args = append(args, season)
@@ -337,6 +368,7 @@ func scanCandidateRow(rows *sql.Rows) (*LibraryItem, error) {
 	var compressedNZB []byte
 	var imdbID, tmdbID, tvdbID, kitsuID, statusStr, statusReason sql.NullString
 	var poster, usenetDate sql.NullString
+	var airDate string
 	var bpJSON, mediaName, capsJSON, videoCodec, hdr, audioCodec sql.NullString
 	var mediaSize, height, bitDepth sql.NullInt64
 	var dolbyVision sql.NullInt64
@@ -345,7 +377,7 @@ func scanCandidateRow(rows *sql.Rows) (*LibraryItem, error) {
 		&item.ID, &item.ContentType, &item.ContentID, &imdbID, &tmdbID, &tvdbID, &kitsuID,
 		&item.Season, &item.Episode, &item.ReleaseTitle, &item.DetailsURL, &item.IndexerName, &item.SizeBytes,
 		&compressedNZB, &createdUnix, &accessedUnix, &verifiedUnix, &pinnedInt,
-		&statusStr, &statusReason, &poster, &usenetDate,
+		&statusStr, &statusReason, &poster, &usenetDate, &airDate,
 		&bpJSON, &mediaName, &mediaSize, &capsJSON,
 		&videoCodec, &height, &bitDepth, &hdr, &dolbyVision, &audioCodec,
 	); err != nil {
@@ -355,6 +387,7 @@ func scanCandidateRow(rows *sql.Rows) (*LibraryItem, error) {
 	item.StatusReason = statusReason.String
 	item.Poster = poster.String
 	item.UsenetDate = usenetDate.String
+	item.AirDate = airDate
 	item.CreatedAt = time.Unix(createdUnix, 0)
 	item.LastAccessedAt = time.Unix(accessedUnix, 0)
 	if verifiedUnix > 0 {
@@ -525,6 +558,28 @@ func (ls *LibraryStore) TouchItem(id string) {
 	_, _ = ls.wdb.Exec(`UPDATE library_nzbs SET last_accessed_at = ? WHERE id = ?`, time.Now().Unix(), id)
 }
 
+// Library listing page bounds: a limit of zero or less means the default,
+// anything above the maximum is cut to it.
+const (
+	LibraryPageDefault = 50
+	LibraryPageMax     = 200
+)
+
+// ClampLibraryPage returns the offset and limit GetFilteredItems actually
+// uses for the requested ones, so a caller can report the page it got.
+func ClampLibraryPage(offset, limit int) (int, int) {
+	if limit <= 0 {
+		limit = LibraryPageDefault
+	}
+	if limit > LibraryPageMax {
+		limit = LibraryPageMax
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return offset, limit
+}
+
 func (ls *LibraryStore) GetFilteredItems(search, contentType string, pinnedOnly bool, statusFilter string, offset, limit int) ([]*LibraryItem, int, error) {
 	if ls == nil || ls.db == nil {
 		return nil, 0, nil
@@ -567,15 +622,7 @@ func (ls *LibraryStore) GetFilteredItems(search, contentType string, pinnedOnly 
 		return nil, 0, err
 	}
 
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	offset, limit = ClampLibraryPage(offset, limit)
 
 	query := `
 		SELECT n.id, n.content_type, n.content_id, n.season, n.episode, n.release_title,
@@ -583,7 +630,8 @@ func (ls *LibraryStore) GetFilteredItems(search, contentType string, pinnedOnly 
 		       n.last_accessed_at, n.last_verified_at, n.pinned, n.status, n.status_reason,
 		       b.blueprint_json, b.media_file_name, b.media_file_size,
 		       b.video_codec, b.height, b.bit_depth, b.hdr, b.dolby_vision, b.audio_codec,
-		       COALESCE(n.imdb_id, ''), COALESCE(n.tmdb_id, ''), COALESCE(n.tvdb_id, ''), COALESCE(n.kitsu_id, '')
+		       COALESCE(n.imdb_id, ''), COALESCE(n.tmdb_id, ''), COALESCE(n.tvdb_id, ''), COALESCE(n.kitsu_id, ''),
+		       CASE WHEN EXISTS (SELECT 1 FROM export_nodes e WHERE e.item_id = n.id) THEN 1 ELSE 0 END
 		FROM library_nzbs n
 		LEFT JOIN library_blueprints b ON n.id = b.nzb_id
 		WHERE ` + whereSQL + `
@@ -602,7 +650,7 @@ func (ls *LibraryStore) GetFilteredItems(search, contentType string, pinnedOnly 
 	for rows.Next() {
 		var item LibraryItem
 		var createdUnix, accessedUnix, verifiedUnix int64
-		var pinnedInt int
+		var pinnedInt, exportedInt int
 		var statusStr, statusReason sql.NullString
 		var bpJSON, mediaName, videoCodec, hdr, audioCodec sql.NullString
 		var mediaSize, height, bitDepth, dolbyVision sql.NullInt64
@@ -613,11 +661,12 @@ func (ls *LibraryStore) GetFilteredItems(search, contentType string, pinnedOnly 
 			&createdUnix, &accessedUnix, &verifiedUnix, &pinnedInt, &statusStr, &statusReason,
 			&bpJSON, &mediaName, &mediaSize,
 			&videoCodec, &height, &bitDepth, &hdr, &dolbyVision, &audioCodec,
-			&item.ImdbID, &item.TmdbID, &item.TvdbID, &item.KitsuID,
+			&item.ImdbID, &item.TmdbID, &item.TvdbID, &item.KitsuID, &exportedInt,
 		)
 		if err != nil {
 			return nil, 0, err
 		}
+		item.Exported = exportedInt == 1
 		item.CreatedAt = time.Unix(createdUnix, 0)
 		item.LastAccessedAt = time.Unix(accessedUnix, 0)
 		if verifiedUnix > 0 {
@@ -658,37 +707,98 @@ func (ls *LibraryStore) SetPinned(id string, pinned bool) error {
 	return err
 }
 
+// DeleteItem removes a row and its blueprint whether or not the export
+// aliases it. It is for re-keying a row that was just stored again under a
+// new id; an admin delete goes through DeleteItemChecked.
 func (ls *LibraryStore) DeleteItem(id string) error {
+	return ls.DeleteItemChecked(id, true)
+}
+
+// DeleteItemChecked removes a row and its blueprint in one transaction. A row
+// a file on the NFS export aliases is refused with ErrLibraryItemExported
+// unless includeExported is set. Deleting an id that does not exist is not an
+// error. The aliases themselves are left alone: they stop being listed once
+// their row is gone, and come back if the same release is stored again.
+func (ls *LibraryStore) DeleteItemChecked(id string, includeExported bool) error {
 	if ls == nil || ls.db == nil || id == "" {
 		return nil
 	}
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	_, _ = ls.wdb.Exec(`DELETE FROM library_blueprints WHERE nzb_id = ?`, id)
-	_, err := ls.wdb.Exec(`DELETE FROM library_nzbs WHERE id = ?`, id)
-	return err
+	return ls.wdb.withTx(func(tx *txn) error {
+		if !includeExported {
+			var aliases int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM export_nodes WHERE item_id = ?`, id).Scan(&aliases); err != nil {
+				return err
+			}
+			if aliases > 0 {
+				return ErrLibraryItemExported
+			}
+		}
+		if _, err := tx.Exec(`DELETE FROM library_blueprints WHERE nzb_id = ?`, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM library_nzbs WHERE id = ?`, id)
+		return err
+	})
 }
 
-// DeleteAll empties the library, pinned rows included: it is only reached from
-// an explicit admin "clear everything" action, where pinning (an LRU-eviction
-// guard) should not veto the request. Returns the number of rows removed.
-func (ls *LibraryStore) DeleteAll() (int, error) {
+// RekeyItem retires oldID after its row was stored again under newID (a
+// renumbered or renamed file): the NFS aliases pointing at oldID move to
+// newID, then the old row and its blueprint go, in one transaction. Deleting
+// the old row alone left the aliases pointing at nothing, so a file a
+// download client had already imported vanished from the share.
+func (ls *LibraryStore) RekeyItem(oldID, newID string) error {
+	if ls == nil || ls.db == nil || oldID == "" || newID == "" || oldID == newID {
+		return nil
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return ls.wdb.withTx(func(tx *txn) error {
+		if _, err := tx.Exec(`UPDATE export_nodes SET item_id = ? WHERE item_id = ?`, newID, oldID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM library_blueprints WHERE nzb_id = ?`, oldID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM library_nzbs WHERE id = ?`, oldID)
+		return err
+	})
+}
+
+// DeleteAll empties the library in one transaction and returns the number of
+// rows removed. Pinned rows go too: it is only reached from an explicit admin
+// "clear" action, where pinning (an LRU-eviction guard) should not veto the
+// request. With includeExported false, rows a file on the NFS export aliases
+// are kept, the same rows EnforceQuota never evicts.
+func (ls *LibraryStore) DeleteAll(includeExported bool) (int, error) {
 	if ls == nil || ls.db == nil {
 		return 0, nil
 	}
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 
-	var count int
-	_ = ls.db.QueryRow(`SELECT COUNT(*) FROM library_nzbs`).Scan(&count)
-
-	if _, err := ls.wdb.Exec(`DELETE FROM library_blueprints`); err != nil {
+	var deleted int64
+	err := ls.wdb.withTx(func(tx *txn) error {
+		blueprints, rows := `DELETE FROM library_blueprints`, `DELETE FROM library_nzbs`
+		if !includeExported {
+			blueprints += ` WHERE nzb_id IN (SELECT id FROM library_nzbs WHERE ` + notExportedSQL + `)`
+			rows += ` WHERE ` + notExportedSQL
+		}
+		if _, err := tx.Exec(blueprints); err != nil {
+			return err
+		}
+		res, err := tx.Exec(rows)
+		if err != nil {
+			return err
+		}
+		deleted, err = res.RowsAffected()
+		return err
+	})
+	if err != nil {
 		return 0, err
 	}
-	if _, err := ls.wdb.Exec(`DELETE FROM library_nzbs`); err != nil {
-		return 0, err
-	}
-	return count, nil
+	return int(deleted), nil
 }
 
 func (ls *LibraryStore) DeleteByDetailsURL(detailsURL string) error {
@@ -723,30 +833,44 @@ func (ls *LibraryStore) GetStats() (LibraryStats, error) {
 
 	// SUM over a 64-bit column yields numeric on Postgres, which will not scan
 	// into an int64; the CAST pins it to an integer on both backends.
-	_ = ls.db.QueryRow(`
+	if err := ls.db.QueryRow(`
 		SELECT COUNT(*),
 		       COALESCE(CAST(SUM(length(nzb_data)) AS BIGINT), 0),
 		       COALESCE(CAST(SUM(size_bytes) AS BIGINT), 0)
 		FROM library_nzbs
-	`).Scan(&stats.TotalItems, &stats.TotalNZBBytes, &stats.TotalSizeBytes)
+	`).Scan(&stats.TotalItems, &stats.TotalNZBBytes, &stats.TotalSizeBytes); err != nil {
+		return LibraryStats{}, fmt.Errorf("library totals: %w", err)
+	}
 
-	_ = ls.db.QueryRow(`
-		SELECT COALESCE(CAST(SUM(media_file_size) AS BIGINT), 0) FROM library_blueprints
-	`).Scan(&stats.TotalMediaBytes)
-
-	_ = ls.db.QueryRow(`SELECT COUNT(*) FROM library_nzbs WHERE pinned = 1`).Scan(&stats.PinnedItems)
-	_ = ls.db.QueryRow(`SELECT COUNT(*) FROM library_nzbs WHERE status = 'good'`).Scan(&stats.GoodItems)
-	_ = ls.db.QueryRow(`SELECT COUNT(*) FROM library_nzbs WHERE status = 'pending'`).Scan(&stats.PendingItems)
-	_ = ls.db.QueryRow(`SELECT COUNT(*) FROM library_nzbs WHERE status = 'bad'`).Scan(&stats.BadItems)
+	for _, q := range []struct {
+		dst   *int64
+		label string
+		query string
+	}{
+		{&stats.TotalMediaBytes, "media bytes", `SELECT COALESCE(CAST(SUM(media_file_size) AS BIGINT), 0) FROM library_blueprints`},
+		{&stats.PinnedItems, "pinned", `SELECT COUNT(*) FROM library_nzbs WHERE pinned = 1`},
+		{&stats.GoodItems, "good", `SELECT COUNT(*) FROM library_nzbs WHERE status = 'good'`},
+		{&stats.PendingItems, "pending", `SELECT COUNT(*) FROM library_nzbs WHERE status = 'pending'`},
+		{&stats.BadItems, "bad", `SELECT COUNT(*) FROM library_nzbs WHERE status = 'bad'`},
+		{&stats.ExportedItems, "exported", `SELECT COUNT(*) FROM library_nzbs WHERE id IN (` + exportedIDsSQL + `)`},
+	} {
+		if err := ls.db.QueryRow(q.query).Scan(q.dst); err != nil {
+			return LibraryStats{}, fmt.Errorf("library %s count: %w", q.label, err)
+		}
+	}
 	return stats, nil
 }
 
-// notExportedSQL keeps the quota away from rows a download client's folder
-// on the NFS export still points at. An *arr imported those as files; the
-// quota evicting one would make the file vanish from its library with no
-// word to anyone. Rows the generated library/ tree shows are not aliases
-// and stay subject to the quota.
-const notExportedSQL = `id NOT IN (SELECT item_id FROM export_nodes WHERE item_id IS NOT NULL AND item_id <> '')`
+// notExportedSQL keeps the quota away from rows any file on the NFS export
+// still aliases — in a download client's folder, or wherever an *arr renamed
+// it to on import. The *arr holds those as files; the quota evicting one
+// would make the file vanish from its library with no word to anyone. Rows
+// the generated library/ tree shows are not aliases and stay subject to the
+// quota.
+const notExportedSQL = `id NOT IN (` + exportedIDsSQL + `)`
+
+// exportedIDsSQL lists the library ids a file on the export aliases.
+const exportedIDsSQL = `SELECT item_id FROM export_nodes WHERE item_id IS NOT NULL AND item_id <> ''`
 
 func (ls *LibraryStore) EnforceQuota(maxItems int, maxSizeMB int) error {
 	if ls == nil || ls.db == nil {

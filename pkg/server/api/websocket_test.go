@@ -395,6 +395,110 @@ func TestValidateConfigWithPlanIgnoresUnchangedInvalidProviderDuringEdit(t *test
 	}
 }
 
+// Reordering providers rewrites their priority and nothing else. Every entry
+// still points at a server it pointed at before, so none may be dialed: one
+// provider that is down would otherwise refuse the whole reorder. The enabled
+// provider has no host, so a dial attempt surfaces as a host error.
+func TestValidateConfigProviderReorderDoesNotDial(t *testing.T) {
+	enabled := true
+	disabled := false
+	s := &Server{}
+
+	broken := config.Provider{Enabled: &enabled, Name: "Broken"}
+	other := config.Provider{Enabled: &disabled, Name: "Other", Host: "provider.example"}
+	current := &config.Config{Providers: []config.Provider{broken, other}}
+	next := &config.Config{Providers: []config.Provider{other, broken}}
+
+	body, err := json.Marshal(map[string]interface{}{"providers": next.Providers})
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	errs := s.validateConfigWithPlan(next, validationPlanFromPatch(body, current, next))
+	for key, msg := range errs {
+		t.Errorf("reorder must not validate unchanged providers, got %s: %q", key, msg)
+	}
+}
+
+// A disabled provider is never dialed, so one saved while disabled was never
+// checked; switching it on must be, or a provider whose credentials are
+// already rejected is "enabled successfully". The provider has no host, so a
+// dial attempt surfaces as a host error.
+func TestValidateConfigProviderEnableDials(t *testing.T) {
+	enabled, disabled := true, false
+	s := &Server{}
+	current := &config.Config{Providers: []config.Provider{{Enabled: &disabled, Name: "Broken", Connections: 10}}}
+	next := &config.Config{Providers: []config.Provider{{Enabled: &enabled, Name: "Broken", Connections: 10}}}
+
+	body, err := json.Marshal(map[string]interface{}{"providers": next.Providers})
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	errs := s.validateConfigWithPlan(next, validationPlanFromPatch(body, current, next))
+	if errs["providers.0.host"] == "" {
+		t.Fatalf("enabling a provider must validate it, got %v", errs)
+	}
+
+	// Switching it off again needs no dial.
+	body, _ = json.Marshal(map[string]interface{}{"providers": current.Providers})
+	if errs := s.validateConfigWithPlan(current, validationPlanFromPatch(body, next, current)); len(errs) != 0 {
+		t.Fatalf("disabling must not validate, got %v", errs)
+	}
+}
+
+// Same for indexers: a reorder changes no indexer, so none is pinged and one
+// that is down cannot refuse it. The URL is unroutable, so a ping would fail.
+func TestValidateConfigIndexerReorderDoesNotPing(t *testing.T) {
+	s := &Server{}
+	broken := config.IndexerConfig{Name: "Broken", URL: "http://127.0.0.1:1", APIKey: "k", TimeoutSeconds: 1}
+	other := config.IndexerConfig{Name: "Other", URL: "http://127.0.0.1:2", APIKey: "k", TimeoutSeconds: 1}
+	current := &config.Config{Indexers: []config.IndexerConfig{broken, other}}
+	next := &config.Config{Indexers: []config.IndexerConfig{other, broken}}
+
+	body, err := json.Marshal(map[string]interface{}{"indexers": next.Indexers})
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	errs := s.validateConfigWithPlan(next, validationPlanFromPatch(body, current, next))
+	for key, msg := range errs {
+		t.Errorf("reorder must not validate unchanged indexers, got %s: %q", key, msg)
+	}
+}
+
+// The provider expiry is a note for the UI. Editing only it must not dial the
+// provider (a connection counted against the account, and a failed save while
+// the server is down), but a malformed date is still refused. The provider has
+// no host, so any dial attempt would surface as providers.0.host.
+func TestValidateConfigProviderSubscriptionExpiryEditDoesNotDial(t *testing.T) {
+	enabled := true
+	s := &Server{}
+	provider := func(expiry string) config.Provider {
+		return config.Provider{Enabled: &enabled, Name: "Paid", SubscriptionExpiresAt: expiry}
+	}
+	current := &config.Config{Providers: []config.Provider{provider("2027-03-15")}}
+
+	for _, tc := range []struct {
+		expiry  string
+		wantErr bool
+	}{
+		{"2028-03-15", false},
+		{"", false},
+		{"15/03/2028", true},
+	} {
+		next := &config.Config{Providers: []config.Provider{provider(tc.expiry)}}
+		body, err := json.Marshal(map[string]interface{}{"providers": next.Providers})
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		errs := s.validateConfigWithPlan(next, validationPlanFromPatch(body, current, next))
+		if got := errs["providers.0.subscription_expires_at"]; (got != "") != tc.wantErr {
+			t.Fatalf("expiry %q: error = %q, want error %v", tc.expiry, got, tc.wantErr)
+		}
+		if got := errs["providers.0.host"]; got != "" {
+			t.Fatalf("expiry %q: provider was validated by dial: %q", tc.expiry, got)
+		}
+	}
+}
+
 func TestValidateConfigWithPlanAllowsProviderDeleteDespiteOtherInvalidProvider(t *testing.T) {
 	enabled := true
 	disabled := false

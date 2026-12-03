@@ -105,6 +105,10 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		s.writeSaveStatus(w, "error", "Validation failed", fieldErrors)
 		return
 	}
+	if errMessage == errConfigWriteFailed {
+		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"status": "error", "message": errMessage})
+		return
+	}
 	if errMessage != "" {
 		s.writeSaveStatus(w, "error", errMessage, nil)
 		return

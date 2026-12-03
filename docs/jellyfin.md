@@ -20,7 +20,7 @@ https://your-streamnzb-host/jellyfin
 
 ## Signing in
 
-A login is a stream. Every stream card under **Settings → Streams** has a
+A login is a stream. Every stream card under **Streams** has a
 **Jellyfin** panel next to the Stremio manifest, with the three things a
 client asks for:
 
