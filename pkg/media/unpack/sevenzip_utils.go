@@ -34,7 +34,12 @@ func Identify7zSplitPartsBySignature(ctx context.Context, files []UnpackableFile
 	// The first segment needs no segment map; a bare ReadAt(0) would build one
 	// first, and on a file context without the skip-gap flag that means probing
 	// every article of the volume to answer a six-byte question.
-	header, err := readFileHeader(ctx, parts[0])
+	// The header window is far larger than the magic. A deadline that comes after
+	// the magic's bytes has not hidden the answer, so this read settles its own
+	// evidence once it has them; anything shorter stays open.
+	readCtx, read := beginStage(ctx)
+	header, err := readFileHeader(readCtx, parts[0])
+	read.end(err == nil && len(header) >= len(sevenZipMagic))
 	if err != nil || len(header) < len(sevenZipMagic) {
 		return nil, ErrNo7zFiles
 	}

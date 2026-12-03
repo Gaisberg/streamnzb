@@ -392,6 +392,8 @@ func resolveNamesFromYenc(ctx context.Context, entries []*fileEntry, names map[i
 		}
 		raw, err := namer.YencFileName(ctx)
 		if err != nil {
+			// The name that could not be read may have routed this file differently.
+			noteInterrupt(ctx, err)
 			logger.Debug("Deobfuscation could not read a yEnc filename", "subject", e.subject, "err", err)
 			continue
 		}
@@ -646,10 +648,5 @@ func (f *renamedFile) ReadFirstSegment(ctx context.Context) ([]byte, error) {
 	if r, ok := f.UnpackableFile.(firstSegmentReader); ok {
 		return r.ReadFirstSegment(ctx)
 	}
-	buf := make([]byte, contentSignatureBytes)
-	n, err := f.UnpackableFile.ReadAt(buf, 0)
-	if n > 0 {
-		return buf[:n], nil
-	}
-	return nil, err
+	return readHeaderAt(ctx, f.UnpackableFile)
 }

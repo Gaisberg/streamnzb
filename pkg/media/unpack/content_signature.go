@@ -232,7 +232,8 @@ func readFileHeader(ctx context.Context, f UnpackableFile) ([]byte, error) {
 	if r, ok := f.(firstSegmentReader); ok {
 		data, err := r.ReadFirstSegment(ctx)
 		if err != nil {
-			return nil, err
+			// Callers translate a failed header read into "not that kind of file".
+			return nil, noteInterrupt(ctx, err)
 		}
 		if len(data) == 0 {
 			return nil, io.EOF
@@ -242,8 +243,21 @@ func readFileHeader(ctx context.Context, f UnpackableFile) ([]byte, error) {
 		}
 		return data, nil
 	}
+	return readHeaderAt(ctx, f)
+}
+
+// readHeaderAt is the generic header read: the first contentSignatureBytes through
+// ReadAt. Bytes that arrive with an error are kept, because a short header is
+// still a header, but a cancel or deadline that cut the read short is noted
+// first: the nil error returned with the bytes would otherwise hide it.
+func readHeaderAt(ctx context.Context, f UnpackableFile) ([]byte, error) {
 	buf := make([]byte, contentSignatureBytes)
 	n, err := f.ReadAt(buf, 0)
+	// A deadline that comes with the whole window, or the whole file when it is
+	// shorter, lost nothing.
+	if n < len(buf) && int64(n) < f.Size() {
+		noteInterrupt(ctx, err)
+	}
 	if n > 0 {
 		return buf[:n], nil
 	}

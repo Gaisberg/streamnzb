@@ -226,10 +226,13 @@ func parsePAR2Metadata(ctx context.Context, par2Files []UnpackableFile) (*par2Se
 		}
 		stream, err := f.OpenStreamCtx(ctx)
 		if err != nil {
+			noteInterrupt(ctx, err)
 			continue
 		}
 		raw, err := io.ReadAll(io.LimitReader(stream, maxPar2ReadBytes))
 		stream.Close()
+		// A deadline can arrive with bytes in hand; note it before the partial read is accepted.
+		noteInterrupt(ctx, err)
 		if err != nil && len(raw) == 0 {
 			continue
 		}
@@ -407,6 +410,11 @@ func reconstructVolumeSlices(ctx context.Context, presentFiles []UnpackableFile,
 			fileOffset := int64(s) * sliceSize
 
 			n, err := pf.ReadAt(buf, fileOffset)
+			// A deadline that arrives with every byte the repair uses lost nothing; a
+			// short read is zero-filled into the repair below, which is the loss.
+			if want := min(int64(len(buf)), pf.Size()-fileOffset); int64(n) < want {
+				noteInterrupt(ctx, err)
+			}
 			if err != nil && n == 0 {
 				return nil, fmt.Errorf("failed to read slice %d from %s: %w", s, fm.name, err)
 			}
