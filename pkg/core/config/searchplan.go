@@ -265,8 +265,9 @@ func (a SearchAttempt) Label() string {
 
 // NormalizeSearchAttempts settles every attempt and drops exact duplicates —
 // two identical attempts would be one wasted indexer round trip, never a
-// fallback. Air-date rows asking for different genres are not duplicates:
-// each runs for series the other skips.
+// fallback. Air-date rows for different genres are not duplicates: the
+// genres decide which series a row runs for, not what it asks, and the
+// second row is the only one to run for series outside the first's genres.
 func NormalizeSearchAttempts(attempts []SearchAttempt, isSeries bool) []SearchAttempt {
 	if len(attempts) == 0 {
 		return nil

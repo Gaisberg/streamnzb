@@ -1263,9 +1263,9 @@ func TestNormalizeSearchAttemptsDropsTwins(t *testing.T) {
 	}
 }
 
-// Air-date rows asking for different genres each run for series the other
-// skips, so neither is a twin; the same genres in another order, or the
-// default spelled out, are.
+// Air-date rows for different genres are not twins: each may run for series
+// the other skips. The same genres in another order, or the default spelled
+// out, are.
 func TestNormalizeSearchAttemptsKeepsAirDateRowsForOtherGenres(t *testing.T) {
 	genres := func(ids ...int) *[]int { return &ids }
 	attempts := NormalizeSearchAttempts([]SearchAttempt{
