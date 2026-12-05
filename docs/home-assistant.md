@@ -44,7 +44,7 @@ For a household dashboard, use a stream's token when one stream is all you want 
 }
 ```
 
-- `active_streams` is the number of entries in `sessions`. A session counts as active while a client has a stream open on it, even one paused with a full buffer, and for 60 seconds after its last read.
+- `active_streams` is the number of entries in `sessions`. A session counts as active once the play has read 8 MiB, and from then on while a client has a stream open on it, even one paused with a full buffer, and for 60 seconds after its last read. Opening a file is not enough: a media server scanning the [NFS export](nfs.md) opens files and reads a header or nothing, and is not counted. Reads over NFS count toward the 8 MiB the same as reads over HTTP.
 - `streams` lists **every configured stream**, idle ones at zero, so a sensor bound to a stream reads `0` instead of going unavailable.
 - NNTP proxy clients appear in `sessions` with an empty `stream` and no `started_at`, and only in the admin's unfiltered view.
 - `active_connections`, `total_connections`, `providers` and `indexers` are admin-only and are left out of narrowed views. Empty provider and indexer lists are omitted.

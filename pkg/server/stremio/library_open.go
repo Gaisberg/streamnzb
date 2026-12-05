@@ -33,6 +33,19 @@ type LibraryFile struct {
 
 	closeOnce sync.Once
 	end       func()
+	// sess is charged with every byte read, as an HTTP serve's monitor
+	// charges it: what makes a play count as an active stream.
+	sess *session.Session
+}
+
+// Read reads from the byte stream and counts what was read toward the
+// session's playback.
+func (f *LibraryFile) Read(p []byte) (int, error) {
+	n, err := f.ReadSeekCloser.Read(p)
+	if f.sess != nil {
+		f.sess.AddBytesRead(int64(n))
+	}
+	return n, err
 }
 
 // Close closes the byte stream and ends the playback it was counted as.
@@ -192,6 +205,7 @@ func (s *Server) OpenLibraryFile(ctx context.Context, stream *auth.Stream, item 
 		Name:           prepared.Spec.Name,
 		Size:           prepared.Spec.Size,
 		end:            func() { s.sessionManager.EndPlayback(sess, clientAddr) },
+		sess:           sess,
 	}, nil
 }
 

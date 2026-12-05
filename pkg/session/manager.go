@@ -135,7 +135,11 @@ type Session struct {
 	servedFor    time.Duration
 
 	bytesRead atomic.Int64 // bytes read during playback; used for AvailNZB good-report threshold
-	playback  *playbackStreamState
+	// playBytesBase is bytesRead when the current play began: a play counts
+	// as an active stream once it has read activeStreamMinBytes past it.
+	// Guarded by mu.
+	playBytesBase int64
+	playback      *playbackStreamState
 
 	// Watched-progress bookkeeping for the layers above (scrobbling):
 	// the highest byte offset a real (non-probe) serve delivered, the size of
@@ -829,6 +833,11 @@ const PostPlaybackEvictTTL = 15 * time.Minute
 // clientStaleTTL is how long a client is still counted after it was last
 // seen, unless it has a serve open (see pruneStaleClients).
 const clientStaleTTL = 60 * time.Second
+
+// activeStreamMinBytes is how much a play must read before it counts as an
+// active stream. Opening a file is not watching it: a media scanner or a
+// probe opens, reads a header or nothing at all, and goes.
+const activeStreamMinBytes = 8 << 20
 
 // deferredSessionReplaceGrace is a short protection window after a session was last touched.
 // It avoids replacing a slot that was just handed to playback while startup bookkeeping is still catching up.
@@ -2428,6 +2437,17 @@ func (s *Session) noteClient(ip string, now time.Time) {
 	}
 }
 
+// hasRecentClientLocked reports a client seen within clientStaleTTL of now.
+// Caller holds s.mu.
+func (s *Session) hasRecentClientLocked(now time.Time) bool {
+	for _, lastSeen := range s.clients {
+		if now.Sub(lastSeen) <= clientStaleTTL {
+			return true
+		}
+	}
+	return false
+}
+
 // pruneStaleClients drops clients not seen within clientStaleTTL of now,
 // except those with a serve still open. Caller holds s.mu.
 func (s *Session) pruneStaleClients(now time.Time) {
@@ -2443,6 +2463,11 @@ func (m *Manager) StartPlayback(sess *Session, ip string) {
 		now := time.Now()
 		if s.ActivePlays == 0 {
 			s.PlaybackStartedAt = now
+			// A new play reads from zero; a player reopening after a seek
+			// (a client seen within the stale window) is the same play.
+			if !s.hasRecentClientLocked(now) {
+				s.playBytesBase = s.bytesRead.Load()
+			}
 		}
 		s.ActivePlays++
 		s.noteClient(ip, now)
@@ -2595,7 +2620,7 @@ func (m *Manager) GetActiveSessions() []ActiveSessionInfo {
 		}
 
 		s.pruneStaleClients(now)
-		isActive := len(s.clients) > 0
+		isActive := len(s.clients) > 0 && s.bytesRead.Load()-s.playBytesBase >= activeStreamMinBytes
 		if isActive {
 			clients := make([]string, 0, len(s.clients))
 			for ip := range s.clients {
