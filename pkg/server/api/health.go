@@ -182,6 +182,13 @@ func (s *Server) healthProbeLoop() {
 				return
 			default:
 			}
+			// A verdict recorded before the component was disabled (or by a
+			// version that kept them) has nothing left to heal: drop it rather
+			// than dial something the user switched off.
+			if !s.componentEnabled(record.Kind, record.Name) {
+				health.Global().Forget(record.Kind, record.Name)
+				continue
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), healthProbeTimeout)
 			err := s.probeComponent(ctx, record.Kind, record.Name)
 			cancel()
@@ -192,6 +199,38 @@ func (s *Server) healthProbeLoop() {
 		}
 	}
 }
+
+// componentEnabled reports whether the current config has the component
+// switched on. Unknown kinds count as enabled, leaving probeComponent to say so.
+func (s *Server) componentEnabled(kind health.Kind, name string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.config == nil {
+		return true
+	}
+	switch kind {
+	case health.KindProvider:
+		for _, p := range s.config.Providers {
+			if strings.EqualFold(strings.TrimSpace(p.Name), name) {
+				return providerEnabled(p)
+			}
+		}
+		return false
+	case health.KindIndexer:
+		for _, i := range s.config.Indexers {
+			if strings.EqualFold(strings.TrimSpace(i.Name), name) {
+				return indexerEnabled(i)
+			}
+		}
+		return false
+	}
+	return true
+}
+
+// providerEnabled and indexerEnabled read the enabled switch. Loading a config
+// fills an unset one in as on, so unset counts as on here too.
+func providerEnabled(p config.Provider) bool     { return p.Enabled == nil || *p.Enabled }
+func indexerEnabled(i config.IndexerConfig) bool { return i.Enabled == nil || *i.Enabled }
 
 // broadcastComponentHealth pushes one changed record to every connected admin
 // browser, so a subscription that lapses mid-session shows up where the user is
@@ -211,8 +250,8 @@ func (s *Server) broadcastComponentHealth(record health.Record) {
 // Changed credentials retire the old verdict outright: the user telling us the
 // password is different is better evidence than anything we recorded before
 // they did, and making them wait out a retry window to see that would be
-// absurd. Components that no longer exist are dropped so a deleted indexer
-// cannot leave a warning nobody can act on.
+// absurd. Components that no longer exist or were switched off are dropped so
+// a deleted or disabled indexer cannot leave a warning nobody can act on.
 func syncComponentHealth(oldCfg, newCfg *config.Config) {
 	reg := health.Global()
 	if reg == nil || newCfg == nil {
@@ -231,7 +270,9 @@ func syncComponentHealth(oldCfg, newCfg *config.Config) {
 	}
 	providerNames := make([]string, 0, len(newCfg.Providers))
 	for _, p := range newCfg.Providers {
-		providerNames = append(providerNames, p.Name)
+		if providerEnabled(p) {
+			providerNames = append(providerNames, p.Name)
+		}
 		prev, existed := oldProviders[p.Name]
 		if !existed || !prev.SameDialTarget(p) {
 			reg.Forget(health.KindProvider, p.Name)
@@ -241,7 +282,9 @@ func syncComponentHealth(oldCfg, newCfg *config.Config) {
 
 	indexerNames := make([]string, 0, len(newCfg.Indexers))
 	for _, i := range newCfg.Indexers {
-		indexerNames = append(indexerNames, i.Name)
+		if indexerEnabled(i) {
+			indexerNames = append(indexerNames, i.Name)
+		}
 		prev, existed := oldIndexers[i.Name]
 		if !existed || indexerCredentialsChanged(prev, i) {
 			reg.Forget(health.KindIndexer, i.Name)
