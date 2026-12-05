@@ -118,14 +118,10 @@ func (z *zeroSeeker) Seek(offset int64, whence int) (int64, error) {
 }
 
 // ffmpeg's http seek opens the new connection BEFORE closing the old one. A
-// handler blocked writing to the abandoned connection must not hold the seeker
-// past the stall budget, or the seek deadlocks until ffprobe's exec timeout —
-// the validate_ms=15002 regression this reproduces.
+// handler blocked writing to the abandoned connection must not hold the
+// seeker, or the seek deadlocks until ffprobe's exec timeout — the
+// validate_ms=15002 regression this reproduces.
 func TestProbeStreamServerSurvivesAbandonedConnection(t *testing.T) {
-	oldBudget := probeWriteStallBudget
-	probeWriteStallBudget = 300 * time.Millisecond
-	defer func() { probeWriteStallBudget = oldBudget }()
-
 	srv, err := newProbeStreamServer(&zeroSeeker{size: 512 << 20})
 	if err != nil {
 		t.Fatal(err)
@@ -160,15 +156,17 @@ func TestProbeStreamServerSurvivesAbandonedConnection(t *testing.T) {
 	if len(body) == 0 {
 		t.Fatal("seek returned no bytes")
 	}
-	if took := time.Since(start); took > 3*time.Second {
-		t.Fatalf("seek took %v; the stall budget did not free the seeker", took)
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("seek took %v; the abandoned connection held the seeker", took)
 	}
 }
 
-// Open-ended ranges are answered in bounded chunks so an abandoning client
-// leaves less stalled work behind; the 206 must still be correct.
-func TestProbeStreamServerBoundsOpenEndedRanges(t *testing.T) {
-	srv, err := newProbeStreamServer(&zeroSeeker{size: 64 << 20})
+// ffmpeg reads the end of a 206 as the end of the file, so an open-ended
+// range must be answered to the end of the stream. Capping it at a chunk
+// truncated every thorough probe at that many bytes past its last seek.
+func TestProbeStreamServerAnswersOpenEndedRangesToTheEnd(t *testing.T) {
+	const size = int64(64 << 20)
+	srv, err := newProbeStreamServer(&zeroSeeker{size: size})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,15 +178,44 @@ func TestProbeStreamServerBoundsOpenEndedRanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ := io.ReadAll(resp.Body)
+	n, _ := io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusPartialContent {
 		t.Fatalf("status %d, want 206", resp.StatusCode)
 	}
-	if int64(len(body)) != probeOpenRangeChunk {
-		t.Fatalf("open-ended range served %d bytes, want the %d chunk", len(body), probeOpenRangeChunk)
+	if n != size-1000 {
+		t.Fatalf("open-ended range served %d bytes, want the remaining %d", n, size-1000)
 	}
-	if cr := resp.Header.Get("Content-Range"); cr != fmt.Sprintf("bytes 1000-%d/%d", 1000+probeOpenRangeChunk-1, int64(64<<20)) {
+	if cr := resp.Header.Get("Content-Range"); cr != fmt.Sprintf("bytes 1000-%d/%d", size-1, size) {
 		t.Fatalf("Content-Range = %q", cr)
+	}
+}
+
+// A handler whose connection is gone must not touch the stream once Close
+// returns: the caller rewinds it straight after the probe.
+func TestProbeStreamServerRefusesReadsAfterClose(t *testing.T) {
+	srv, err := newProbeStreamServer(bytes.NewReader(make([]byte, 128)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.ReadAt(make([]byte, 16), 0); !errors.Is(err, errProbeServerClosed) {
+		t.Fatalf("ReadAt after Close = %v, want errProbeServerClosed", err)
+	}
+}
+
+// The listener-failure fallback reads the stream over a pipe from where it
+// is, so construction must leave it at the start.
+func TestNewProbeStreamServerLeavesStreamAtStart(t *testing.T) {
+	r := bytes.NewReader(make([]byte, 128))
+	srv, err := newProbeStreamServer(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	if pos, _ := r.Seek(0, io.SeekCurrent); pos != 0 {
+		t.Fatalf("stream left at %d, want 0", pos)
 	}
 }
