@@ -27,7 +27,7 @@ require (
 	github.com/javi11/sevenzip v1.6.2-0.20251026160715-ca961b7f1239
 	golang.org/x/crypto v0.59.0
 	golang.org/x/sync v0.25.0
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
