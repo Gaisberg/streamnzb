@@ -363,6 +363,12 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 		if streamErr != nil {
 			return nil, fmt.Errorf("ffprobe execution failed (%v): %s: %w", runErr, strings.TrimSpace(stderr), streamErr)
 		}
+		// A probe killed by its timeout or the caller's cancellation says so,
+		// so callers can tell a probe that ran out of time from one that
+		// failed on the file.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("ffprobe execution failed (%v): %s: %w", runErr, strings.TrimSpace(stderr), ctxErr)
+		}
 		return nil, fmt.Errorf("ffprobe execution failed (%v): %s", runErr, strings.TrimSpace(stderr))
 	}
 

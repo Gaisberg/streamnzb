@@ -58,7 +58,17 @@ const (
 	jobTimeout = 30 * time.Minute
 
 	addURLTimeout = 60 * time.Second
+
+	// publishTimeout bounds publishing the rows of a job whose own deadline
+	// has already passed.
+	publishTimeout = 30 * time.Second
 )
+
+// retryDelays are the waits before each new attempt at a job whose
+// validation reached no verdict: a provider erroring, a census or probe out
+// of time, volume headers unread, the job out of time. One entry per retry;
+// when they run out the job finishes with what it verified, or fails.
+var retryDelays = []time.Duration{5 * time.Minute, 15 * time.Minute, 45 * time.Minute}
 
 // Streams is the slice of the stream manager the endpoint needs.
 type Streams interface {
@@ -128,6 +138,8 @@ type job struct {
 	// Storage is the completed path the client imports from.
 	Storage string   `json:"storage,omitempty"`
 	ItemIDs []string `json:"item_ids,omitempty"`
+	// Attempts counts validations started, retries included.
+	Attempts int `json:"attempts,omitempty"`
 
 	nzb           []byte
 	stream        *auth.Stream
@@ -139,6 +151,8 @@ type job struct {
 	// until the ingest has parsed the NZB.
 	setsDone  float64
 	setsTotal int
+	// notBefore holds a retried job back until its delay has passed.
+	notBefore time.Time
 }
 
 // progress is the job's completed fraction in [0, 1). A job with no sets
@@ -806,6 +820,8 @@ func failureBucket(msg string) string {
 		return "missing articles"
 	case strings.Contains(m, "could not all be verified"):
 		return "unverified articles"
+	case strings.Contains(m, "could not be verified"):
+		return "unverified"
 	case strings.Contains(m, "no content files") || strings.Contains(m, "no suitable media") || strings.Contains(m, "compressed"):
 		return "no playable media"
 	case strings.Contains(m, "ffprobe"):
@@ -823,33 +839,63 @@ func failureBucket(msg string) string {
 func (s *Server) worker() {
 	defer s.wg.Done()
 	for {
-		j := s.nextJob()
+		j, wait := s.nextJob(time.Now())
 		if j == nil {
+			var retry <-chan time.Time
+			var timer *time.Timer
+			if wait > 0 {
+				timer = time.NewTimer(wait)
+				retry = timer.C
+			}
 			select {
 			case <-s.stopCh:
+				if timer != nil {
+					timer.Stop()
+				}
 				return
 			case <-s.wake:
-				continue
+			case <-retry:
 			}
+			if timer != nil {
+				timer.Stop()
+			}
+			continue
 		}
 		s.process(j)
 	}
 }
 
-// nextJob marks the first waiting job active and returns it, or nil.
-func (s *Server) nextJob() *job {
+// nextJob marks the first job that may run now active, moving it to the
+// head of the queue, and returns it. With none ready it returns nil and how
+// long until the earliest held-back job may run (zero for an empty queue).
+func (s *Server) nextJob(now time.Time) (*job, time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.queue) == 0 {
-		return nil
+	ready := -1
+	var wait time.Duration
+	for i, j := range s.queue {
+		if !j.notBefore.After(now) {
+			ready = i
+			break
+		}
+		if d := j.notBefore.Sub(now); wait == 0 || d < wait {
+			wait = d
+		}
 	}
-	j := s.queue[0]
+	if ready < 0 {
+		return nil, wait
+	}
+	j := s.queue[ready]
+	copy(s.queue[1:ready+1], s.queue[:ready])
+	s.queue[0] = j
+	j.notBefore = time.Time{}
+	j.Attempts++
 	j.Started = time.Now()
 	j.Status = statusDownloading
 	ctx, cancel := context.WithTimeout(s.ctx, jobTimeout)
 	j.cancel = cancel
 	j.ctxForProcess = ctx
-	return j
+	return j, 0
 }
 
 func (s *Server) process(j *job) {
@@ -872,12 +918,36 @@ func (s *Server) process(j *job) {
 				j.setsDone, j.setsTotal = done, total
 				s.mu.Unlock()
 			},
+			// A retry resumes: files an earlier attempt of this job
+			// validated are not validated again.
+			ReuseValidatedSince: j.Added,
 		})
+	}
+
+	// No verdict: try again later while retries remain. A cancellation is
+	// a queue delete or a shutdown, never retried.
+	inconclusive := errors.Is(err, stremio.ErrIngestInconclusive) && !errors.Is(ctx.Err(), context.Canceled)
+	if inconclusive && j.Attempts <= len(retryDelays) && s.requeue(j, err) {
+		return
+	}
+	if inconclusive && len(items) > 0 {
+		// Out of retries with part of a pack verified: every file stored is
+		// whole, so the client gets those, and searches the rest itself.
+		logger.Warn("SABnzbd API job finished with part of the release; the rest could not be verified", "title", j.Name, "stored", len(items), "attempts", j.Attempts, "err", err)
+		err = nil
 	}
 
 	var storage string
 	if err == nil {
-		storage, err = s.storagePath(ctx, j.Name, items)
+		publishCtx := ctx
+		if ctx.Err() != nil {
+			// The job ran out of time validating; publishing what it
+			// verified still gets its own short window.
+			var cancel context.CancelFunc
+			publishCtx, cancel = context.WithTimeout(s.ctx, publishTimeout)
+			defer cancel()
+		}
+		storage, err = s.storagePath(publishCtx, j.Name, items)
 	}
 	s.mu.Lock()
 	// Removed while running (a queue delete): say nothing further about it.
@@ -890,7 +960,7 @@ func (s *Server) process(j *job) {
 	switch {
 	case err != nil:
 		j.Status = statusFailed
-		j.FailMessage = failMessage(err, ctx)
+		j.FailMessage = failMessage(err, ctx, j.Attempts)
 	default:
 		j.Status = statusCompleted
 		var total int64
@@ -922,12 +992,38 @@ func (s *Server) process(j *job) {
 	}
 }
 
-func failMessage(err error, ctx context.Context) string {
+// requeue puts a job whose validation reached no verdict back at the end of
+// the queue, held back by its next retry delay. False when the job is no
+// longer in the queue (deleted while it ran).
+func (s *Server) requeue(j *job, cause error) bool {
+	delay := retryDelays[len(retryDelays)-1]
+	if n := j.Attempts - 1; n < len(retryDelays) {
+		delay = retryDelays[n]
+	}
+	s.mu.Lock()
+	if len(s.queue) == 0 || s.queue[0] != j {
+		s.mu.Unlock()
+		return false
+	}
+	s.queue = append(s.queue[1:], j)
+	j.Status = statusQueued
+	j.Started = time.Time{}
+	j.setsDone, j.setsTotal = 0, 0
+	j.notBefore = time.Now().Add(delay)
+	s.mu.Unlock()
+	logger.Info("SABnzbd API job could not be verified; retrying later", "title", j.Name, "attempt", j.Attempts, "retry_in", delay, "err", cause)
+	return true
+}
+
+func failMessage(err error, ctx context.Context, attempts int) string {
 	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return "validation timed out"
 	case errors.Is(ctx.Err(), context.Canceled):
 		return "cancelled"
+	case errors.Is(err, stremio.ErrIngestInconclusive):
+		return fmt.Sprintf("Release could not be verified after %d attempts: %s", attempts,
+			strings.TrimPrefix(err.Error(), stremio.ErrIngestInconclusive.Error()+": "))
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return "validation timed out"
 	case errors.Is(err, stremio.ErrIngestRejected):
 		return "Release unusable: " + strings.TrimPrefix(err.Error(), stremio.ErrIngestRejected.Error()+": ")
 	}

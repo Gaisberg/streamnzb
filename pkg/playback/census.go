@@ -58,7 +58,17 @@ const (
 	censusIngestMinWidth = 8
 	censusIngestMaxWidth = 32
 	censusIngestSharers  = 6
+	// censusRetryMinWidth is the narrowest a retry pass of an ingest census
+	// runs; each pass halves the width before it.
+	censusRetryMinWidth = 2
 )
+
+// censusRetryBackoff is the pause before each retry pass of an ingest census,
+// one entry per pass.
+var censusRetryBackoff = []time.Duration{2 * time.Second, 8 * time.Second, 30 * time.Second}
+
+// censusSleep is time.After, swappable so tests do not wait out the backoff.
+var censusSleep = time.After
 
 // statCapableFile (dense_stat.go) is the slice of loader.File the census
 // needs too.
@@ -432,7 +442,8 @@ var ErrArticlesUnverified = errors.New("articles could not all be verified")
 // article of the selected file, RAR volumes or a bare file alike, and the
 // verdict fails closed. A definitive miss rejects as a bad release; a census
 // that could not finish rejects as unverified. Transient answers are asked
-// once more before they count against the file.
+// again, up to len(censusRetryBackoff) times, before they count against the
+// file.
 func VerifyAllArticles(ctx context.Context, bp unpack.Blueprint, files []unpack.UnpackableFile) error {
 	return VerifyAllArticlesWithProgress(ctx, bp, files, nil)
 }
@@ -464,9 +475,22 @@ func VerifyAllArticlesWithProgress(ctx context.Context, bp unpack.Blueprint, fil
 
 	width := ingestCensusWidth(vols)
 	report, firstMiss, transients := runCensusWithProgress(censusCtx, vols, order, width, progress)
-	if report.Missing == 0 && report.Complete && len(transients) > 0 {
-		// Ask the unanswered ones again; a provider hiccup is not a hole.
-		again, miss, left := runCensus(censusCtx, vols, transients, width)
+	// Ask the unanswered ones again, after a pause and narrower each time: a
+	// provider hiccup is not a hole, and an error under load is most often
+	// the load — the other sets' censuses share the same connections.
+	for pass, retryWidth := 0, width; pass < len(censusRetryBackoff) && report.Missing == 0 && report.Complete && len(transients) > 0; pass++ {
+		select {
+		case <-censusCtx.Done():
+			report.Complete = false
+		case <-censusSleep(censusRetryBackoff[pass]):
+		}
+		if !report.Complete {
+			break
+		}
+		if retryWidth = retryWidth / 2; retryWidth < censusRetryMinWidth {
+			retryWidth = censusRetryMinWidth
+		}
+		again, miss, left := runCensus(censusCtx, vols, transients, retryWidth)
 		report.Checked += again.Checked
 		report.Missing += again.Missing
 		report.Transient = len(left)
@@ -497,7 +521,7 @@ func VerifyAllArticlesWithProgress(ctx context.Context, bp unpack.Blueprint, fil
 	case !report.Complete:
 		return fmt.Errorf("%w: budget ended with %d of %d articles asked", ErrArticlesUnverified, report.Checked, report.Planned)
 	case len(transients) > 0:
-		return fmt.Errorf("%w: %d articles answered with errors twice", ErrArticlesUnverified, len(transients))
+		return fmt.Errorf("%w: %d articles answered with errors on every attempt", ErrArticlesUnverified, len(transients))
 	}
 	return nil
 }

@@ -85,7 +85,10 @@ The admin token is refused: it binds no providers.
    is left out and the rest are published; the *arr then grabs just the
    missing one. A single archive holding several episodes inside it — a
    season pack packed as one RAR set — is stored as one row per video, each
-   pinned to its entry, so the folder shows every episode. Full-disc
+   pinned to its entry, so the folder shows every episode. Its listing reads
+   every volume's header; a header that cannot be read is asked for once
+   more, and if it still cannot be, the job is retried (step 7) rather than
+   completed without the episodes in that volume. Full-disc
    releases (BDMV, ISO) are refused outright with a reason the *arr shows,
    since a disc folder cannot be served as one file; the *arr then takes a
    remux or an encode instead.
@@ -100,10 +103,13 @@ The admin token is refused: it binds no providers.
    queue reports the job's progress as files validated out of files in the
    release. Every file is checked in full: a census asks the providers for
    every article of it, RAR volumes or a bare file alike, and the job fails
-   on the first article missing from all of them. A census that cannot
-   finish — a stalled provider, the job's time running out — fails the job
-   as well, since a client that is told a download completed will treat the
-   file as whole. The probe then reads the container header for codecs and
+   on the first article missing from all of them. Articles a provider
+   answered with an error rather than a yes or no are asked again, up to
+   three more times, after a pause of 2, 8 and 30 seconds and at half the
+   width each time, since an error under load is most often the load. A
+   census that still cannot account for every article does not complete the
+   job, since a client that is told a download completed will treat the file
+   as whole; the job is retried (step 7). The probe then reads the container header for codecs and
    title; frames are not decoded, the census having already asked about
    every byte's article. When the index's names
    are hashes as well, each file's own container title tag is tried next,
@@ -114,9 +120,21 @@ The admin token is refused: it binds no providers.
    decoder refuses — is **not** stored, and the job moves to the history as
    *Failed* with the reason. The *arr sees a failed download and does what it
    does with those: blocklists the release and grabs the next one.
+7. A validation that reaches **no verdict** is not a failure: providers
+   erroring rather than answering, a census or probe out of time, volume
+   headers that could not be read, the job's thirty minutes running out.
+   Nothing was found wrong with the release, so the job goes back to the
+   queue as *Queued* and runs again after 5, 15 and then 45 minutes. A retry
+   resumes: files an earlier attempt of the same job validated are kept and
+   not validated again, so a large pack finishes across attempts. Once the
+   retries are spent, a job that verified some files of a pack completes
+   with those (each is whole; the *arr searches the rest), and one that
+   verified nothing fails with "Release could not be verified after 4
+   attempts".
 
-Jobs run one at a time, in the order they arrived. The queue shows each as
-*Queued* until its turn. The history is kept across restarts (the last 500
+Jobs run one at a time, in the order they arrived; a job waiting out a
+retry delay lets the ones behind it run. The queue shows each as *Queued*
+until its turn. The history is kept across restarts (the last 500
 jobs); a job in flight when StreamNZB stops is recorded as failed so the
 *arr is told rather than left waiting.
 
@@ -189,8 +207,13 @@ a client off.
   releases. The message says why (missing articles, no media, decode
   failure); `streamnzb.log` has the detail under `Library ingest`.
 - **Jobs sit in Queued** — one validation runs at a time and each can take a
-  minute on a large release. A stuck job times out after thirty minutes and
-  is recorded as failed.
+  minute on a large release. A job can also be waiting out a retry delay
+  after an attempt that reached no verdict; the log says `retrying later`
+  with the reason. A job out of time is retried, resuming where it stopped.
+- **Jobs fail with "could not be verified"** — every attempt ended without a
+  verdict, usually a provider answering with errors or too slow for the
+  census. The log's `Ingest article census finished` lines show how many
+  articles stayed unanswered.
 
 ## Daily shows
 

@@ -51,6 +51,11 @@ type IngestRequest struct {
 	// its articles the census has answered for, out of total sets. Called
 	// from several goroutines, never after IngestLibraryRelease returns.
 	Progress func(done float64, total int)
+	// ReuseValidatedSince, when set, takes a row of this release that was
+	// validated good at or after it as already done instead of validating
+	// it again: a job retried after an inconclusive attempt resumes where
+	// the last one stopped.
+	ReuseValidatedSince time.Time
 }
 
 // ingestSetConnections is the connections one file set's validation is
@@ -66,6 +71,45 @@ const maxIngestParallel = 6
 // missing, no playable media, or a file ffprobe could not decode. The
 // library keeps nothing of it.
 var ErrIngestRejected = errors.New("release rejected")
+
+// ErrIngestInconclusive reports a validation that reached no verdict: a
+// census a provider kept erroring on, a probe that ran out of time, volume
+// headers that could not be read, a job that ran out of time. Nothing was
+// found wrong with the release, so the client is to wait for another
+// attempt rather than be told the release is unusable. Rows validated before
+// it happened are returned with it.
+var ErrIngestInconclusive = errors.New("release could not be verified")
+
+// ingestFailureInconclusive reports whether a validation failure is no
+// verdict on the release. Definitive evidence on the chain (an article
+// missing on every provider, corrupt data, a compressed archive) decides
+// it, whatever else the error carries.
+func ingestFailureInconclusive(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, playback.ErrFirstSegmentUnavailable) ||
+		errors.Is(err, unpack.ErrTooManyZeroFills) ||
+		errors.Is(err, unpack.ErrCompressedArchive) ||
+		isSegmentUnavailableErr(err) || isDataCorruptErr(err) {
+		return false
+	}
+	return errors.Is(err, playback.ErrArticlesUnverified) ||
+		errors.Is(err, playback.ErrStatInconclusive) ||
+		errors.Is(err, unpack.ErrArchiveFastProbe) ||
+		errors.Is(err, unpack.ErrArchiveListingIncomplete) ||
+		errors.Is(err, unpack.ErrNestedSetIncomplete) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
+// ingestFailure wraps a validation failure in the sentinel the client is
+// told by: ErrIngestInconclusive for no verdict, ErrIngestRejected for one.
+func ingestFailure(err error) error {
+	if ingestFailureInconclusive(err) {
+		return fmt.Errorf("%w: %w", ErrIngestInconclusive, err)
+	}
+	return fmt.Errorf("%w: %w", ErrIngestRejected, err)
+}
 
 const ingestSessionPrefix = "ingest/"
 
@@ -238,13 +282,17 @@ func (s *Server) IngestLibraryRelease(ctx context.Context, stream *auth.Stream, 
 			defer wg.Done()
 			defer func() { <-sem }()
 			item, entries, err := s.ingestOne(ctx, stream, sessionID, parsedNZB, req.NZBData, &setRel, meta, contentType, contentID, title, rowTitle,
-				func(f float64) { report(i, f, false) }, len(sets) == 1 && contentType == "series")
+				func(f float64) { report(i, f, false) }, len(sets) == 1 && contentType == "series", req.ReuseValidatedSince)
 			if err != nil && ctx.Err() == nil {
-				logger.Warn("Library ingest rejected a file set", "title", name, "file", file, "err", err)
+				logger.Warn("Library ingest could not store a file set", "title", name, "file", file, "err", err)
 			}
 			if item != nil {
 				results[i] = append(results[i], item)
-				results[i] = append(results[i], s.ingestArchiveSiblings(ctx, stream, sessionID, parsedNZB, req.NZBData, &setRel, meta, item.MediaFileName, entries, contentType, contentID, title, name)...)
+				siblings, siblingErr := s.ingestArchiveSiblings(ctx, stream, sessionID, parsedNZB, req.NZBData, &setRel, meta, item.MediaFileName, entries, contentType, contentID, title, name, req.ReuseValidatedSince)
+				results[i] = append(results[i], siblings...)
+				if err == nil {
+					err = siblingErr
+				}
 			}
 			errs[i] = err
 			// A set counts as done whichever way it went: the job's work on
@@ -255,8 +303,13 @@ func (s *Server) IngestLibraryRelease(ctx context.Context, stream *auth.Stream, 
 	wg.Wait()
 
 	var stored []*persistence.LibraryItem
-	var firstErr error
+	var firstErr, inconclusive error
 	for i := range sets {
+		if errors.Is(errs[i], ErrIngestInconclusive) && inconclusive == nil {
+			// Even a set that stored rows: an incomplete listing or an
+			// unverified episode means the release is not all there yet.
+			inconclusive = errs[i]
+		}
 		if len(results[i]) > 0 {
 			stored = append(stored, results[i]...)
 		} else if errs[i] != nil && firstErr == nil {
@@ -264,10 +317,16 @@ func (s *Server) IngestLibraryRelease(ctx context.Context, stream *auth.Stream, 
 		}
 	}
 	if ctx.Err() != nil {
-		if firstErr == nil {
-			firstErr = ctx.Err()
+		// Out of time or cancelled: what was validated stays stored, and a
+		// retry picks up the rest.
+		if inconclusive == nil {
+			inconclusive = fmt.Errorf("%w: %w", ErrIngestInconclusive, ctx.Err())
 		}
-		return stored, firstErr
+		return stored, inconclusive
+	}
+	if inconclusive != nil {
+		logger.Info("Library ingest could not verify the whole release; a retry will finish it", "title", name, "stored", len(stored), "sets", len(sets), "err", inconclusive)
+		return s.finishIngestRows(ctx, stream, parsedNZB, stored, contentType, season), inconclusive
 	}
 	if len(stored) == 0 {
 		if firstErr == nil {
@@ -281,9 +340,16 @@ func (s *Server) IngestLibraryRelease(ctx context.Context, stream *auth.Stream, 
 	if firstErr != nil {
 		logger.Warn("Library ingest stored a partial release", "title", name, "stored", len(stored), "sets", len(sets))
 	}
+	return s.finishIngestRows(ctx, stream, parsedNZB, stored, contentType, season), nil
+}
+
+// finishIngestRows names and numbers the stored rows from their media files.
+func (s *Server) finishIngestRows(ctx context.Context, stream *auth.Stream, parsedNZB *nzb.NZB, stored []*persistence.LibraryItem, contentType string, season int) []*persistence.LibraryItem {
+	if len(stored) == 0 {
+		return stored
+	}
 	stored = s.restoreFileNames(ctx, stream, parsedNZB, stored, contentType, season)
-	stored = s.numberFromFileNames(stored, contentType, season)
-	return stored, nil
+	return s.numberFromFileNames(stored, contentType, season)
 }
 
 // numberFromFileNames gives a series row with no episode number the one its
@@ -610,12 +676,16 @@ func (b *bytesNZBSource) GetUsage() indexer.Usage                             { 
 // client's folder shows every episode rather than the one the selector
 // picked. Each row pins its entry by name. Only for a job with one content
 // set: in a pack of sets the pin would fall back to set selection.
-func (s *Server) ingestArchiveSiblings(ctx context.Context, stream *auth.Stream, sessionID string, parsedNZB *nzb.NZB, nzbData []byte, rel *release.Release, meta *session.AvailReportMeta, mainFile string, entries []string, contentType, contentID, title, name string) []*persistence.LibraryItem {
+//
+// A video that could not be verified (ErrIngestInconclusive) is skipped and
+// the first such error returned, so the job is retried for it; one found bad
+// is skipped for good, as a bad set of a pack is.
+func (s *Server) ingestArchiveSiblings(ctx context.Context, stream *auth.Stream, sessionID string, parsedNZB *nzb.NZB, nzbData []byte, rel *release.Release, meta *session.AvailReportMeta, mainFile string, entries []string, contentType, contentID, title, name string, reuseSince time.Time) ([]*persistence.LibraryItem, error) {
 	// Only a series pack has siblings worth a row each. A film's archive
 	// holding several videos is a disc structure or extras, neither of
 	// which the *arr wants as separate downloads.
 	if contentType != "series" || len(entries) < 2 || isDiscEntry(mainFile) {
-		return nil
+		return nil, nil
 	}
 	var videos []string
 	for _, e := range entries {
@@ -625,11 +695,12 @@ func (s *Server) ingestArchiveSiblings(ctx context.Context, stream *auth.Stream,
 	}
 	entries = videos
 	if len(entries) < 2 {
-		return nil
+		return nil, nil
 	}
 	logger.Info("Library ingest found several videos in one archive; storing each", "title", name, "videos", len(entries))
 	mainBase := path.Base(strings.ReplaceAll(mainFile, "\\", "/"))
 	var out []*persistence.LibraryItem
+	var inconclusive error
 	for i, entry := range entries {
 		base := path.Base(strings.ReplaceAll(entry, "\\", "/"))
 		if base == mainBase || ctx.Err() != nil {
@@ -649,16 +720,19 @@ func (s *Server) ingestArchiveSiblings(ctx context.Context, stream *auth.Stream,
 		}
 		rowRel := *rel
 		rowRel.Title = fmt.Sprintf("%s [%s]", name, base)
-		item, _, err := s.ingestOne(ctx, stream, fmt.Sprintf("%s/e%d", sessionID, i), parsedNZB, nzbData, &rowRel, &sibling, contentType, contentID, title, rowRel.Title, nil, false)
+		item, _, err := s.ingestOne(ctx, stream, fmt.Sprintf("%s/e%d", sessionID, i), parsedNZB, nzbData, &rowRel, &sibling, contentType, contentID, title, rowRel.Title, nil, false, reuseSince)
 		if err != nil {
 			if ctx.Err() == nil {
-				logger.Warn("Library ingest rejected a video inside the archive", "title", name, "entry", base, "err", err)
+				logger.Warn("Library ingest could not store a video inside the archive", "title", name, "entry", base, "err", err)
+			}
+			if errors.Is(err, ErrIngestInconclusive) && inconclusive == nil {
+				inconclusive = err
 			}
 			continue
 		}
 		out = append(out, item)
 	}
-	return out
+	return out, inconclusive
 }
 
 // isDiscEntry reports an archive entry that belongs to a disc structure
@@ -679,7 +753,24 @@ func isDiscEntry(name string) bool {
 // returns its row. With enumerate set and the set a RAR archive, it also
 // lists every media entry the archive holds, read from all volumes' headers
 // while the session's files are still open.
-func (s *Server) ingestOne(ctx context.Context, stream *auth.Stream, sessionID string, parsedNZB *nzb.NZB, nzbData []byte, rel *release.Release, meta *session.AvailReportMeta, contentType, contentID, title, name string, progress func(fraction float64), enumerate bool) (*persistence.LibraryItem, []string, error) {
+//
+// A row of this file validated good at or after reuseSince is returned as it
+// is, without validating again (a retried job resumes). A failure comes back
+// as ErrIngestInconclusive or ErrIngestRejected, except one caused by ctx
+// ending, which comes back bare for the caller to read ctx by. A listing that
+// could not read every volume returns the row and the names it found with
+// ErrIngestInconclusive, since the archive may hold more.
+func (s *Server) ingestOne(ctx context.Context, stream *auth.Stream, sessionID string, parsedNZB *nzb.NZB, nzbData []byte, rel *release.Release, meta *session.AvailReportMeta, contentType, contentID, title, name string, progress func(fraction float64), enumerate bool, reuseSince time.Time) (*persistence.LibraryItem, []string, error) {
+	item := s.reusableIngestRow(reuseSince, contentType, contentID, meta.Season, meta.Episode, meta.AirDate, name)
+	if item != nil {
+		logger.Info("Library ingest reusing a file validated by an earlier attempt", "title", name, "id", item.ID)
+		if progress != nil {
+			progress(1)
+		}
+		if !enumerate {
+			return item, nil, nil
+		}
+	}
 	// A deferred session, not one built from the parsed NZB: a session that
 	// already holds its NZB counts as warm and preloading returns at once,
 	// validating nothing. The bytes are handed over for the lazy load to
@@ -695,43 +786,87 @@ func (s *Server) ingestOne(ctx context.Context, stream *auth.Stream, sessionID s
 	// when this returns, loader files and all.
 	defer s.sessionManager.DeleteSession(sessionID)
 
-	hold := s.sessionManager.BeginSessionStartup(sess)
-	// Download-client validation: every article of the file is asked for,
-	// and the probe stops at the header. "Completed" has to mean whole.
-	ok, err := s.playback.Preload(playback.WithIngestValidation(ctx, progress), sess)
-	hold.Release()
-	if err != nil || !ok {
-		if err == nil {
-			err = errors.New("validation did not complete")
+	if item == nil {
+		hold := s.sessionManager.BeginSessionStartup(sess)
+		// Download-client validation: every article of the file is asked
+		// for, and the probe stops at the header. "Completed" has to mean
+		// whole.
+		ok, err := s.playback.Preload(playback.WithIngestValidation(ctx, progress), sess)
+		hold.Release()
+		if err != nil || !ok {
+			if err == nil {
+				err = errors.New("validation did not complete")
+			}
+			// The preload stores the row as pending before it validates; a
+			// rejected or abandoned ingest must not leave it behind.
+			s.discardPendingIngestRow(contentType, contentID, meta.Season, meta.Episode, meta.AirDate, name)
+			if ctx.Err() != nil {
+				return nil, nil, err
+			}
+			return nil, nil, ingestFailure(err)
 		}
-		if ctx.Err() != nil {
+		item, err = s.ingestedLibraryItem(contentType, contentID, meta.Season, meta.Episode, meta.AirDate, name)
+		if err != nil {
+			s.discardPendingIngestRow(contentType, contentID, meta.Season, meta.Episode, meta.AirDate, name)
 			return nil, nil, err
 		}
-		return nil, nil, fmt.Errorf("%w: %v", ErrIngestRejected, err)
+		logger.Info("Library ingest stored release", "title", name, "id", item.ID, "file", item.MediaFileName, "size", item.MediaFileSize)
+	} else if _, err := sess.GetOrDownloadNZBWithContext(ctx, s.sessionManager); err != nil {
+		// The listing needs the session's files; without them the archive's
+		// other videos are unknown, which is no verdict on them.
+		if ctx.Err() != nil {
+			return item, nil, err
+		}
+		return item, nil, fmt.Errorf("%w: list the archive: %w", ErrIngestInconclusive, err)
 	}
-	item, err := s.ingestedLibraryItem(contentType, contentID, meta.Season, meta.Episode, meta.AirDate, name)
+	if !enumerate {
+		return item, nil, nil
+	}
+	files := sess.Files()
+	unpackFiles := make([]unpack.UnpackableFile, len(files))
+	for i := range files {
+		unpackFiles[i] = files[i]
+	}
+	password := ""
+	if n := sess.NZB(); n != nil {
+		password = n.Password()
+	}
+	// Only a RAR set has a listing; any other set yields none.
+	names, err := unpack.EnumerateArchiveMedia(ctx, unpackFiles, password)
+	switch {
+	case err == nil:
+		return item, names, nil
+	case ctx.Err() != nil:
+		return item, names, err
+	case errors.Is(err, unpack.ErrArchiveListingIncomplete):
+		logger.Warn("Library ingest could not read every volume of the archive; its other videos may be missing", "title", name, "found", len(names), "err", err)
+		return item, names, fmt.Errorf("%w: %w", ErrIngestInconclusive, err)
+	default:
+		logger.Debug("Library ingest could not enumerate the archive's media", "title", name, "err", err)
+		return item, nil, nil
+	}
+}
+
+// reusableIngestRow returns the good row of this file validated at or after
+// since, or nil. Zero since never reuses.
+func (s *Server) reusableIngestRow(since time.Time, contentType, contentID string, season, episode int, airDate, name string) *persistence.LibraryItem {
+	if since.IsZero() {
+		return nil
+	}
+	items, err := s.attemptRecorder.LibraryStore().GetCandidates(contentType, contentID, season, episode, airDate)
 	if err != nil {
-		return nil, nil, err
+		return nil
 	}
-	logger.Info("Library ingest stored release", "title", name, "id", item.ID, "file", item.MediaFileName, "size", item.MediaFileSize)
-	var entries []string
-	if _, isArchive := sess.Blueprint().(*unpack.ArchiveBlueprint); enumerate && isArchive {
-		files := sess.Files()
-		unpackFiles := make([]unpack.UnpackableFile, len(files))
-		for i := range files {
-			unpackFiles[i] = files[i]
-		}
-		password := ""
-		if n := sess.NZB(); n != nil {
-			password = n.Password()
-		}
-		if names, err := unpack.EnumerateArchiveMedia(ctx, unpackFiles, password); err != nil {
-			logger.Debug("Library ingest could not enumerate the archive's media", "title", name, "err", err)
-		} else {
-			entries = names
+	// Verification times are stored to the second.
+	since = since.Truncate(time.Second)
+	for _, item := range items {
+		if item != nil && item.Status == persistence.LibraryStatusGood &&
+			strings.EqualFold(strings.TrimSpace(item.ReleaseTitle), name) &&
+			!item.LastVerifiedAt.Before(since) {
+			return item
 		}
 	}
-	return item, entries, nil
+	return nil
 }
 
 // ingestedLibraryItem finds the row the preload just stored.
@@ -750,6 +885,27 @@ func (s *Server) ingestedLibraryItem(contentType, contentID string, season, epis
 		}
 	}
 	return nil, fmt.Errorf("validated release was not stored (library auto-save may be off and the save failed)")
+}
+
+// discardPendingIngestRow deletes the row an ingest stored as pending and
+// never validated. A row with a verdict is kept, so a release already good in
+// the library survives a failed re-ingest of the same name.
+func (s *Server) discardPendingIngestRow(contentType, contentID string, season, episode int, airDate, name string) {
+	libStore := s.attemptRecorder.LibraryStore()
+	items, err := libStore.GetCandidates(contentType, contentID, season, episode, airDate)
+	if err != nil {
+		logger.Warn("Library ingest could not read the rejected release's row", "title", name, "err", err)
+		return
+	}
+	for _, item := range items {
+		if item == nil || item.Status != persistence.LibraryStatusPending ||
+			!strings.EqualFold(strings.TrimSpace(item.ReleaseTitle), name) {
+			continue
+		}
+		if err := libStore.DeleteItemChecked(item.ID, false); err != nil {
+			logger.Warn("Library ingest could not remove the rejected release's pending row", "title", name, "id", item.ID, "err", err)
+		}
+	}
 }
 
 // airDateRe matches a release named by its air date: Show.2026.11.26.Guest,

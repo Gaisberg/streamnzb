@@ -33,6 +33,11 @@ var ErrCompressedArchive = errors.New("compressed archive -- STORE mode required
 // files live in the outer release where a nested scan cannot see them.
 var ErrNestedSetIncomplete = errors.New("nested archive set incompletely enumerated")
 
+// ErrArchiveListingIncomplete reports a RAR set whose volume headers could not
+// all be read, so what it holds is not fully known. Not a verdict on the
+// release: the unread volumes failed in transit as far as anyone can tell.
+var ErrArchiveListingIncomplete = errors.New("archive listing incomplete")
+
 type ArchiveBlueprint struct {
 	MainFileName string
 	TotalSize    int64
@@ -317,7 +322,13 @@ func ScanArchive(ctx context.Context, files []UnpackableFile, password string, t
 		}
 		logger.Debug("Scanning RAR first volumes", "target", target, "count", len(scanFirstVols), "total", len(rarFiles), "mode", mode)
 		start := time.Now()
-		parts, diagnostics, err := scanVolumesParallel(ctx, scanFirstVols, password)
+		scan := scanVolumesParallel
+		if mode == "pinned" {
+			// A pinned scan reads every volume to find one entry's header;
+			// a volume lost in transit can be the one that holds it.
+			scan = scanVolumesRetryingFailures
+		}
+		parts, diagnostics, err := scan(ctx, scanFirstVols, password)
 		if err != nil {
 			return nil, err
 		}
@@ -356,7 +367,13 @@ func ScanArchive(ctx context.Context, files []UnpackableFile, password string, t
 			}
 		}
 
-		return buildBlueprint(ctx, parts, rarFiles, password, target)
+		bp, err := buildBlueprint(ctx, parts, rarFiles, password, target)
+		if err != nil && errors.Is(err, errPinnedEntryNotInScan) && diagnostics.failedScans > 0 {
+			// The entry may be in a volume that could not be read: no
+			// verdict on whether the archive holds it.
+			return nil, fmt.Errorf("%w: %d volume header(s) unreadable: %w", ErrArchiveListingIncomplete, diagnostics.failedScans, err)
+		}
+		return bp, err
 	}
 
 	bp, err := runScan(firstVols, "fast")
@@ -397,6 +414,8 @@ type filePart struct {
 }
 
 type scanDiagnostics struct {
+	// failedVols are the volumes whose header read failed, for a retry.
+	failedVols       []UnpackableFile
 	failedScans      int
 	evidenceScans    int
 	invalidBlocks    int
@@ -506,6 +525,7 @@ func scanVolumesParallel(ctx context.Context, files []UnpackableFile, password s
 				logRARScanDebug(f, err)
 				mu.Lock()
 				diag.failedScans++
+				diag.failedVols = append(diag.failedVols, f)
 				diag.lastErr = err
 				diag.lastVolName = cleanName
 				// What a failed scan is evidence of comes from the errors
@@ -587,6 +607,23 @@ func scanVolumesParallel(ctx context.Context, files []UnpackableFile, password s
 		return nil, scanDiagnostics{}, firstErr
 	}
 	return result, diag, nil
+}
+
+// scanVolumesRetryingFailures is scanVolumesParallel asking once more about
+// the volumes whose header read failed. A read that failed in transit mostly
+// succeeds on the second ask, and a header the scan misses is a file the
+// archive seems not to hold. The diagnostics describe what still failed.
+func scanVolumesRetryingFailures(ctx context.Context, files []UnpackableFile, password string) ([]filePart, scanDiagnostics, error) {
+	parts, diag, err := scanVolumesParallel(ctx, files, password)
+	if err != nil || len(diag.failedVols) == 0 {
+		return parts, diag, err
+	}
+	more, retry, err := scanVolumesParallel(ctx, diag.failedVols, password)
+	if err != nil {
+		return nil, scanDiagnostics{}, err
+	}
+	logger.Debug("Retried unreadable RAR volume headers", "failed", diag.failedScans, "recovered", diag.failedScans-retry.failedScans)
+	return append(parts, more...), retry, nil
 }
 
 func buildBlueprint(ctx context.Context, parts []filePart, allRarFiles []UnpackableFile, password string, target EpisodeTarget) (*ArchiveBlueprint, error) {
@@ -789,7 +826,9 @@ var errPinnedEntryNotInScan = errors.New("rar: pinned entry not among the scanne
 // EnumerateArchiveMedia lists the media files stored in a RAR set by reading
 // the file headers of every volume, not just the first ones. A download-client
 // ingest uses it to store one row per video in a season pack packed as one
-// archive; it costs a header read per volume and nothing else.
+// archive; it costs a header read per volume and nothing else. A volume whose
+// header cannot be read, even when asked twice, makes the listing incomplete:
+// ErrArchiveListingIncomplete, with the names that were found.
 func EnumerateArchiveMedia(ctx context.Context, files []UnpackableFile, password string) ([]string, error) {
 	rarFiles := filterRarFiles(files)
 	if len(rarFiles) == 0 {
@@ -797,14 +836,18 @@ func EnumerateArchiveMedia(ctx context.Context, files []UnpackableFile, password
 	}
 	// Header reads only: the scan-time context skips the per-volume
 	// segment-map probing that playback sizing needs and a listing does not.
-	parts, diag, err := scanVolumesParallel(WithArchiveScanIOTrace(playbackSegmentMapCtx(ctx)), rarFiles, password)
+	parts, diag, err := scanVolumesRetryingFailures(WithArchiveScanIOTrace(playbackSegmentMapCtx(ctx)), rarFiles, password)
 	if err != nil {
 		return nil, err
 	}
+	names := mediaEntryNames(parts)
 	if diag.failedScans > 0 {
-		logger.Debug("Archive media enumeration skipped unreadable volumes", "failed", diag.failedScans, "volumes", len(rarFiles))
+		// The names found so far are returned with the error; a caller that
+		// can live with a partial listing may.
+		return names, fmt.Errorf("%w: %d of %d volume headers unreadable (last error on %s: %v)",
+			ErrArchiveListingIncomplete, diag.failedScans, len(rarFiles), diag.lastVolName, diag.lastErr)
 	}
-	return mediaEntryNames(parts), nil
+	return names, nil
 }
 
 func selectMainFile(parts []filePart, target EpisodeTarget) (string, error) {

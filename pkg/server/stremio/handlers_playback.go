@@ -2620,6 +2620,12 @@ func (s *Server) saveSessionToLibrary(sess *session.Session, bp unpack.Blueprint
 			contentType = "series"
 		}
 	}
+	// An ingest no provider could place is keyed by title; it hands that key
+	// in as the session's content id and finds the stored row by it. For a
+	// play, the session's content id is the request id, not a library key.
+	if contentID == "" && isIngestSession(sess) {
+		contentID = strings.TrimSpace(sess.ContentID)
+	}
 
 	item := &persistence.LibraryItem{
 		ContentType:   contentType,
