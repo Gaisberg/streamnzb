@@ -17,8 +17,10 @@ other on separate lines. Either half may be left empty and the other still
 applies; a stream with no format, or whose templates render nothing, is named
 by the release title. Unlike Stremio, Jellyfin never fills in the built-in
 description for a half you leave empty. Each template is capped at 1000
-characters, as it is for Stremio. Lines are kept as written, so how a client
-draws a multi-line name is up to the client.
+characters, as it is for Stremio. Each template is normalized the same way as
+for Stremio (blank lines and trailing spaces are dropped), and the remaining
+line breaks are kept, so how a client draws a multi-line name is up to the
+client.
 
 Upgrading from per-stream inline templates converts them automatically:
 streams sharing identical templates collapse onto one shared profile
