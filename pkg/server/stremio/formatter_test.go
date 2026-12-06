@@ -7,6 +7,7 @@ import (
 
 	"github.com/dreulavelle/jhin"
 
+	"streamnzb/pkg/auth"
 	"streamnzb/pkg/core/persistence"
 	"streamnzb/pkg/release"
 	"streamnzb/pkg/search/parser"
@@ -434,29 +435,6 @@ func TestFormatContextExposesMergedCopies(t *testing.T) {
 	}
 }
 
-// A result name template is written for a Stremio card, where a newline is
-// normal — the built-in name is "<service>\n<stream>". Anything that shows the
-// value as a single-line label needs it flattened, not truncated at the first
-// break.
-func TestSingleLineLabel(t *testing.T) {
-	for _, tc := range []struct{ in, want string }{
-		{"", ""},
-		{"StreamNZB", "StreamNZB"},
-		{"StreamNZB\nliving-room", "StreamNZB · living-room"},
-		{"  padded \r\n  lines  ", "padded · lines"},
-		{"blank\n\n\nlines", "blank · lines"},
-		{"\n\n", ""},
-	} {
-		if got := singleLineLabel(tc.in); got != tc.want {
-			t.Errorf("singleLineLabel(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-	long := singleLineLabel(strings.Repeat("ä", maxSourceLabelRunes+50))
-	if runes := []rune(long); len(runes) != maxSourceLabelRunes {
-		t.Errorf("label not capped at %d runes: got %d", maxSourceLabelRunes, len(runes))
-	}
-}
-
 // Every normalized field jhin's parser sets has to be reachable from a
 // template. The six flags below were missing, and a template author's only
 // sign of that is a field that silently renders empty — {{.DualAudio}} on a
@@ -538,5 +516,46 @@ func TestFormatContextSeparatesParsedLanguagesFromTheMerge(t *testing.T) {
 		1, 1, 0, 0, DefaultServiceName, "Standalone", "Movie", "", false, 0)
 	if got := renderFormat(t, "{{.LanguageSource}}", named); got != "inferred" {
 		t.Errorf("{{.LanguageSource}} from the name alone = %q, want %q", got, "inferred")
+	}
+}
+
+// A Jellyfin media-source name is the stream's whole result format: the name
+// and description templates, each as the Stremio card renders them, joined by
+// one newline. Every case runs through playlistViewOf, the one place the label
+// is built.
+func TestPlaylistEntryDisplayTitleFollowsTheResultFormat(t *testing.T) {
+	long := strings.Repeat("ä", maxFormattedResultRunes+200)
+	// Compiles, fails at execute time.
+	broken := `{{slice "a" 5}}`
+	empty := `{{if false}}x{{end}}`
+	for _, tc := range []struct{ name, nameTpl, descTpl, want string }{
+		{"name and description", "NAME-A\nNAME-B", "DESC-C\nDESC-D", "NAME-A\nNAME-B\nDESC-C\nDESC-D"},
+		{"multiline name only", "NAME-A\nNAME-B", "", "NAME-A\nNAME-B"},
+		{"description only", "", "DESC-C\nDESC-D", "DESC-C\nDESC-D"},
+		{"no custom format", "", "", ""},
+		{"both render empty", empty, empty, ""},
+		{"empty name keeps the description", empty, "DESC-C", "DESC-C"},
+		{"name execution failure keeps the description", broken, "DESC-C", "DESC-C"},
+		{"description execution failure keeps the name", "NAME-A", broken, "NAME-A"},
+		{"both fail", broken, broken, ""},
+		{"unicode survives", "★★★★☆ 🇩🇪 ä", "💾 4K · 🎧 DDP5.1", "★★★★☆ 🇩🇪 ä\n💾 4K · 🎧 DDP5.1"},
+		{"blank lines collapse per template", "A\n\n\nB", "C\n  \nD", "A\nB\nC\nD"},
+		{"each template keeps its own cap", long, long, strings.Repeat("ä", maxFormattedResultRunes) + "\n" + strings.Repeat("ä", maxFormattedResultRunes)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Server{}
+			stream := &auth.Stream{Username: "living-room", ResultNameTemplate: tc.nameTpl, ResultDescriptionTemplate: tc.descTpl}
+			list := &playlistResult{Candidates: []triage.Candidate{{Release: &release.Release{Title: "Movie.2160p-GRP", Size: 9_000_000_000}, Score: 100}}}
+			view := s.playlistViewOf(list, StreamSlotKey{StreamID: "living-room", ContentType: "movie", ID: "tt1"}, stream)
+			if len(view.Entries) != 1 {
+				t.Fatalf("entries: %+v", view.Entries)
+			}
+			if got := view.Entries[0].DisplayTitle; got != tc.want {
+				t.Fatalf("DisplayTitle = %q, want %q", got, tc.want)
+			}
+			if view.Entries[0].Title != "Movie.2160p-GRP" {
+				t.Fatalf("raw title must stay the release's: %q", view.Entries[0].Title)
+			}
+		})
 	}
 }

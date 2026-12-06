@@ -48,9 +48,10 @@ export function FormattingPage({ config, onPersist, isSaving, saveStatus }) {
   return (
     <div className="space-y-6">
       <PageIntro>
-          A format profile decides how a stream&apos;s results render in Stremio — name and description, in Go
-          template syntax over each release&apos;s parsed data. Bind one to a stream from the Streams page; a
-          stream without one uses the built-in format. AIOStreams responses keep their fixed format.
+          A format profile decides how a stream&apos;s results render — as Stremio result rows and as Jellyfin
+          media-source names — name and description, in Go template syntax over each release&apos;s parsed
+          data. Bind one to a stream from the Streams page; a stream without one uses the built-in format.
+          AIOStreams responses keep their fixed format.
       </PageIntro>
 
       <ProfileManager

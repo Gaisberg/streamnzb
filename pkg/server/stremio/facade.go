@@ -189,9 +189,11 @@ type PlaylistEntry struct {
 	// Caps is what ffprobe measured, known only for releases that played
 	// before (library rows); nil for fresh indexer results.
 	Caps *release.MediaCaps
-	// DisplayTitle is Title put through the stream's result-name template,
-	// flattened to one line. Empty when the stream has no custom format, so a
-	// caller falls back to Title rather than to a blank label.
+	// DisplayTitle is Title put through the stream's result format: the name
+	// and description templates, each rendered as the Stremio card renders
+	// them and joined by one newline. Empty when the stream has no custom
+	// format or both templates render nothing, so a caller falls back to Title
+	// rather than to a blank label.
 	//
 	// It is rendered here because the template needs the whole triage
 	// candidate — score, verdict, rule matches, probe results — and a
@@ -258,12 +260,7 @@ func (s *Server) playlistViewOf(list *playlistResult, key StreamSlotKey, stream 
 		view.ContentTitle = list.Params.ContentTitle
 		view.RuntimeSeconds = query.ContentRuntimeSeconds(list.Params.Metadata, list.Params.ContentType)
 	}
-	// Only the name half is rendered: a description template is a multi-line
-	// detail card, and every consumer of a view labels a row with one string.
-	var format *resultFormat
-	if f := s.resultFormatForStream(stream); f != nil && f.name != nil {
-		format = f
-	}
+	format := s.resultFormatForStream(stream)
 	topScore, topScoreWithoutResolution := 0, 0
 	if format != nil {
 		for _, cand := range list.Candidates {
@@ -291,7 +288,7 @@ func (s *Server) playlistViewOf(list *playlistResult, key StreamSlotKey, stream 
 				view.ContentTitle, capsSummaryLine(cand.Release), entry.Available, view.RuntimeSeconds)
 			// An empty fallback keeps a failed or blank render out of the
 			// label, so the caller falls back to the release title.
-			entry.DisplayTitle = singleLineLabel(renderResultTemplate(format.name, ctx, ""))
+			entry.DisplayTitle = strings.TrimSpace(renderResultTemplate(format.name, ctx, "") + "\n" + renderResultTemplate(format.description, ctx, ""))
 		}
 		view.Entries = append(view.Entries, entry)
 	}

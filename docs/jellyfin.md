@@ -69,8 +69,8 @@ stream never sees another's.
   release as a *media source*, best first. The client's media-source picker is
   therefore the stream list, and switching source is switching release. Each
   source is labelled with the stream's own [result format](result-formatting.md)
-  when one is set, flattened to a single line — the same template that names
-  rows in Stremio. At most 20 sources are offered per play
+  when one is set: the rendered name template, then the rendered description
+  template, on separate lines. At most 20 sources are offered per play
   (`JELLYFIN_MAX_PLAYBACK_SOURCES`); some clients' pickers break on longer
   lists.
 - **The version picker** — Clients build their picker from the item document

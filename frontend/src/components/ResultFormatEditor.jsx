@@ -250,8 +250,9 @@ export function ResultFormatEditor({ nameTemplate, descriptionTemplate, onNameCh
   return (
     <div className="space-y-4">
       <p className="text-xs text-muted-foreground">
-        Customize how results render in Stremio using Go template syntax over each release's parsed data.
-        Leave a template empty to keep the built-in format. AIOStreams responses keep their fixed format.
+        Customize how results render in Stremio and as Jellyfin media-source names, using Go template syntax
+        over each release's parsed data. Leave a template empty to keep the built-in format (Jellyfin shows
+        nothing for an empty template). AIOStreams responses keep their fixed format.
       </p>
 
       <div className="space-y-1.5">

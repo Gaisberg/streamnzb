@@ -406,8 +406,10 @@ function StreamEditor({
                   </DropdownMenu>
                 </div>
                 <p className="mt-3 text-sm text-muted-foreground">
-                  How this stream&apos;s results render in Stremio, from the Formatting page. Default keeps the
-                  built-in format; AIOStreams responses keep their fixed format either way.
+                  How this stream&apos;s results render in Stremio and as Jellyfin media-source names, from the
+                  Formatting page. With no format profile or legacy templates configured, Stremio uses its built-in
+                  format and Jellyfin uses the raw release title. In AIOStreams mode, Stremio responses keep
+                  their fixed format; Jellyfin media-source names still use the configured profile.
                 </p>
               </div>
 
