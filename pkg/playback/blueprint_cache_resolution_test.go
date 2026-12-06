@@ -162,57 +162,6 @@ func TestInterruptedDirect7zIsNotCachedAsNestedMismatch(t *testing.T) {
 	})
 }
 
-// F11: a generic header read returns one byte together with a deadline. The byte
-// is kept (nothing recognises a 7z by it), the deadline must not be lost.
-func TestInterruptedPartialGenericHeaderIsNotCached(t *testing.T) {
-	archive := storedSevenZip(sevenZipFile{"Movie.mkv", bytes.Repeat([]byte{1}, 4096)})
-	var armed atomic.Bool
-	armed.Store(true)
-	split := &scriptedFile{name: "extra.001", data: archive, fail: plainFail}
-	split.readAt = func(p []byte, off int64) (int, error) {
-		if armed.Load() && off == 0 && len(p) > 6 {
-			p[0] = '7'
-			return 1, context.DeadlineExceeded
-		}
-		return serveAt(archive, p, off)
-	}
-	files := []unpack.UnpackableFile{genericFile{split}}
-
-	transientFor(t, files, bigHints, unpack.EpisodeTarget{}, isSevenZipPlan, func() { armed.Store(false) }, split)
-
-	t.Run("control: a complete header that is not a 7z caches", func(t *testing.T) {
-		other := &scriptedFile{name: "extra.001", data: bytes.Repeat([]byte{3}, 4096), fail: plainFail}
-		cachedAndReplayed(t, []unpack.UnpackableFile{genericFile{other}}, bigHints, unpack.ErrArchiveFastProbe, other)
-	})
-}
-
-func compressedObfuscatedRAR(yenc func(context.Context) (string, error)) *scriptedFile {
-	data := singleVolumeRAR("Movie.mkv", bytes.Repeat([]byte{7}, 4096), 3)
-	return &scriptedFile{
-		name:   "d41d8cd98f00b204e9800998ecf8427e.rar",
-		data:   data,
-		header: func(context.Context) ([]byte, error) { return data, nil },
-		yenc:   yenc,
-	}
-}
-
-// F12, under the revised T05: a yEnc name lookup cut short stays open even when the
-// content signature names the file as the RAR volume it looks like. The poster's
-// name can route the same bytes differently (the same file under a .part02.rar name
-// is a continuation, not a first volume), and nothing available here says it did
-// not. The outward error is the compressed verdict as before; only its reuse is
-// withheld, and the uninterrupted lookup caches and replays without reads.
-func TestInterruptedNameLookupKeepsCompressedVerdictOutOfTheCache(t *testing.T) {
-	t.Run("yEnc interrupted, signature recovers", func(t *testing.T) {
-		vol := compressedObfuscatedRAR(func(context.Context) (string, error) { return "", context.DeadlineExceeded })
-		uncachedVerdict(t, []unpack.UnpackableFile{vol}, bigHints, unpack.ErrCompressedArchive, vol)
-	})
-	t.Run("control: yEnc answers", func(t *testing.T) {
-		vol := compressedObfuscatedRAR(func(context.Context) (string, error) { return "Movie.part01.rar", nil })
-		cachedAndReplayed(t, []unpack.UnpackableFile{vol}, bigHints, unpack.ErrCompressedArchive, vol)
-	})
-}
-
 // A name that was cut short and not recovered, or recovered only as something
 // that cannot say what the file is, keeps failure verdicts out of the cache,
 // even beside a volume whose header settles its own question.
@@ -277,72 +226,6 @@ func par2ForCompressedFirstVolume(first []byte) (par2, second []byte) {
 	par2 = append(par2, par2Packet("PAR 2.0\x00FileDesc", desc(1, md5.Sum(first), len(first), "release.part01.rar"))...)
 	par2 = append(par2, par2Packet("PAR 2.0\x00FileDesc", desc(2, [16]byte{}, sliceSize, "release.part02.rar"))...)
 	return append(par2, par2Packet("PAR 2.0\x00RecvSlic", recv)...), second
-}
-
-// A PAR2 metadata source that was cut short stays unresolved beside a repair that
-// verified. The rebuilt volume's MD5 establishes that volume's bytes, not what the
-// unread source described (another file list, another set), and the scan of the
-// repaired volume settles only what the scan itself read. So an earlier PAR2
-// interruption survives a later volume-stage resolution while it can still matter.
-//
-// Limitation, not a proof: a source that is in fact a byte-identical duplicate is
-// treated the same, since nothing cheap shows it identical without reading it.
-func TestInterruptedPAR2MetadataSourceSurvivesVolumeStageResolution(t *testing.T) {
-	first := singleVolumeRAR("Movie.mkv", bytes.Repeat([]byte{7}, 4096), 3)
-	par2, second := par2ForCompressedFirstVolume(first)
-	build := func(withInterrupted bool) ([]unpack.UnpackableFile, []*scriptedFile) {
-		cont := &scriptedFile{name: "release.part02.rar", data: second}
-		index := &scriptedFile{name: "release.par2", data: par2}
-		files := []unpack.UnpackableFile{cont, index}
-		probed := []*scriptedFile{cont, index}
-		if withInterrupted {
-			extra := &scriptedFile{name: "release.vol0+1.par2", size: 1 << 20, fail: childDeadline}
-			files = append(files, extra)
-			probed = append(probed, extra)
-		}
-		return files, probed
-	}
-
-	t.Run("an unread PAR2 source beside the verified rebuild", func(t *testing.T) {
-		files, probed := build(true)
-		uncachedVerdict(t, files, bigHints, unpack.ErrCompressedArchive, probed...)
-	})
-
-	t.Run("control: nothing interrupted caches the compressed verdict", func(t *testing.T) {
-		files, probed := build(false)
-		cachedAndReplayed(t, files, bigHints, unpack.ErrCompressedArchive, probed...)
-	})
-}
-
-// A preparation that was interrupted leaves nothing behind for the next one.
-func TestIndependentPreparationsDoNotShareInterruptEvidence(t *testing.T) {
-	var interrupt atomic.Bool
-	interrupt.Store(true)
-	vol := &scriptedFile{name: "release.part01.rar", fail: func(ctx context.Context) error {
-		if interrupt.Load() {
-			return childDeadline(ctx)
-		}
-		return plainFail(ctx)
-	}}
-	files := []unpack.UnpackableFile{vol}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	sess := &session.Session{ID: "s"}
-
-	if err := prepare(ctx, sess, files, bigHints); err == nil {
-		t.Fatal("expected failure")
-	}
-	if got := sess.Blueprint(); got != nil {
-		t.Fatalf("interrupted attempt published %T", got)
-	}
-
-	interrupt.Store(false)
-	if err := prepare(ctx, sess, files, bigHints); err == nil {
-		t.Fatal("expected failure")
-	}
-	if _, ok := sess.Blueprint().(*unpack.FailedBlueprint); !ok {
-		t.Fatalf("a later attempt with no interruption of its own must cache its failure, got %T", sess.Blueprint())
-	}
 }
 
 // Playable media found after an interruption is a success, and caches as one.

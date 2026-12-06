@@ -167,13 +167,13 @@ func newManager(s Settings, dataDir string) (*StateManager, error) {
 		db:              db,
 		wdb:             wdb,
 		backend:         backend,
-		libraryStore:    NewLibraryStore(db, wdb),
 		exportStore:     NewExportStore(db, wdb),
 		badReleaseStore: NewBadReleaseStore(db, wdb),
 		metadataCache:   NewMetadataCacheStore(db, wdb),
 		jellyfinPlay:    NewJellyfinPlaystateStore(db, wdb),
 		gen:             dbGenerations.Add(1),
 	}
+	mgr.libraryStore = NewLibraryStore(mgr, db, wdb)
 	mgr.animeMappings = NewAnimeMappingStore(mgr, db, wdb)
 	return mgr, nil
 }
@@ -604,6 +604,36 @@ func (m *StateManager) withWriteLock(fn func(*connRef) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return fn(m.wdb)
+}
+
+// dbGen returns the generation of the database in use now. The read lock is
+// held only for the read: a Reopen after it merely makes a later execIfGen
+// drop its write, so the caller can query with nothing held.
+func (m *StateManager) dbGen() int64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.gen
+}
+
+// execIfGen runs one write on the current write handle only if gen still names
+// that database, so a result computed against a database that has since been
+// swapped out is dropped instead of landing on an unrelated row. applied
+// reports whether a row changed; a closed manager reports false, nil. Only
+// the single statement runs under the lock.
+func (m *StateManager) execIfGen(gen int64, query string, args ...any) (applied bool, err error) {
+	err = m.withWriteLock(func(db *connRef) error {
+		if db == nil || gen != m.gen {
+			return nil
+		}
+		res, err := db.Exec(query, args...)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		applied = n > 0
+		return err
+	})
+	return applied, err
 }
 
 func (m *StateManager) Set(key string, value interface{}) error {

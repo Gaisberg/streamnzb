@@ -26,6 +26,10 @@ import (
 // the pre-open STAT checks; callers classify it as a reportable bad release.
 var ErrFirstSegmentUnavailable = errors.New("first segment not found (430)")
 
+// ErrStatInconclusive marks a pre-open STAT check that reached no verdict:
+// the release cannot be vouched for, and nothing was found wrong with it.
+var ErrStatInconclusive = errors.New("stat check inconclusive")
+
 // errNZBIncomplete is the missing-from-the-NZB-itself verdict. It classifies
 // as ErrFirstSegmentUnavailable — same consequences: definitive, reported bad,
 // failed over — without inheriting that sentinel's message, which would claim
@@ -805,7 +809,7 @@ func (p *Service) Preload(ctx context.Context, sess *session.Session) (bool, err
 			// The pre-probe still fails — it cannot vouch for this release —
 			// but the wording carries no bad-release verdict for the caller's
 			// classifier to act on.
-			return false, fmt.Errorf("stat check inconclusive: %w", statErr)
+			return false, fmt.Errorf("%w: %w", ErrStatInconclusive, statErr)
 		case !exists:
 			return false, errors.New("archive volume segment unavailable")
 		}

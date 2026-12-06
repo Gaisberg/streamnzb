@@ -130,9 +130,11 @@ type FFprobeResult struct {
 
 // ErrInterrupted marks a probe that its own context cut short: the probe's deadline,
 // or a cancel of the context it was given. The killed subprocess reports only an
-// exit status, so without it the failure reads like a verdict on the media. It is
-// deliberately not context.DeadlineExceeded: callers classify that sentinel, and
-// this one changes no classification, it only lets a caller tell "unknown" from "bad".
+// exit status, so without it the failure reads like a verdict on the media. The error
+// also carries the context's own error, so callers that read a deadline or a cancel
+// (the ingest classifier, the bad-release check) treat the probe as unanswered, unless
+// the input failed on its own: then only the input's error rides beside this one, and
+// a missing article is not rebranded as a timeout.
 var ErrInterrupted = errors.New("ffprobe interrupted before it could answer")
 
 // ProbeOptions tunes how aggressively ProbeStream inspects the input.
@@ -337,7 +339,7 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
 		err := cmd.Run()
-		if sent.Load() && diedOfKill(cmd.ProcessState) {
+		if cutShort(ctx, err, sent.Load(), cmd.ProcessState) {
 			killed.Store(true)
 		}
 		if err != nil {
@@ -385,9 +387,9 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 	}
 	if runErr != nil {
 		// The context killed the process (the exit status then says nothing about why) or
-		// was already done and kept it from starting, in which case Run returns its error.
-		// That is so whatever the input did meanwhile.
-		interrupted := killed.Load() || errors.Is(runErr, ctx.Err())
+		// was already done and kept it from starting. That is so whatever the input did
+		// meanwhile; a context that is merely done by now is not enough (see cutShort).
+		interrupted := killed.Load()
 		// Same error recovery as the pipe path: the stream's own failure
 		// outranks ffprobe's opaque non-zero exit, and an interruption stays beside it.
 		if streamErr != nil {
@@ -396,8 +398,10 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 			}
 			return nil, fmt.Errorf("ffprobe execution failed (%v): %s: %w", runErr, strings.TrimSpace(stderr), streamErr)
 		}
+		// A probe killed by its timeout or the caller's cancellation says so, so callers
+		// can tell a probe that ran out of time from one that failed on the file.
 		if interrupted {
-			return nil, fmt.Errorf("ffprobe execution failed (%v): %s: %w", runErr, strings.TrimSpace(stderr), ErrInterrupted)
+			return nil, fmt.Errorf("ffprobe execution failed (%v): %s: %w: %w", runErr, strings.TrimSpace(stderr), ErrInterrupted, ctx.Err())
 		}
 		return nil, fmt.Errorf("ffprobe execution failed (%v): %s", runErr, strings.TrimSpace(stderr))
 	}
@@ -599,6 +603,14 @@ func isDolbyVision(st FFprobeStream) bool {
 		}
 	}
 	return false
+}
+
+// cutShort reports whether ctx ended the run: its kill is confirmed by the wait status,
+// or it was done before the process could start (Run then returns the context's error).
+// A context that is merely done by the time Run returns, an ordinary exit while a slow
+// input was still being copied, did not cut anything short.
+func cutShort(ctx context.Context, runErr error, sent bool, ps *os.ProcessState) bool {
+	return runErr != nil && (sent && diedOfKill(ps) || errors.Is(runErr, ctx.Err()))
 }
 
 // diedOfKill reports whether how the process ended is the kill's doing. Kill also

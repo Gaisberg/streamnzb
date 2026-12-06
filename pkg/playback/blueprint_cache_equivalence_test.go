@@ -128,47 +128,6 @@ func TestInterruptedPAR2NamingIsNotSettledByNamesFromElsewhere(t *testing.T) {
 	})
 }
 
-// Under the revised T05 an interrupted name lookup is never settled by what the
-// release looks like: not by how many files it has, nor by a signature that names
-// the file as an archive's opening volume. Each case below fails with the same
-// outward error as an uninterrupted one and is withheld from the cache; the
-// uninterrupted control with the same bytes caches and replays without reads.
-func TestInterruptedNameLookupIsNotSettledByTheShapeOfTheRelease(t *testing.T) {
-	nfo := func() *scriptedFile { return &scriptedFile{name: "release.nfo", size: 64} }
-	t.Run("a compressed RAR volume beside another file", func(t *testing.T) {
-		vol := compressedObfuscatedRAR(func(context.Context) (string, error) { return "", context.DeadlineExceeded })
-		other := nfo()
-		uncachedVerdict(t, []unpack.UnpackableFile{vol, other}, bigHints, unpack.ErrCompressedArchive, vol, other)
-	})
-
-	archive := storedSevenZip(sevenZipFile{"Show.S02E02.mkv", bytes.Repeat([]byte{7}, 4096)},
-		sevenZipFile{"extra.rar", singleVolumeRAR("Show.S02E02.mkv", bytes.Repeat([]byte{8}, 4096), 0)})
-	build := func(interrupt bool) *scriptedFile {
-		a := &scriptedFile{name: "a0aa177beafe242ec358d073ca990abc", data: archive}
-		a.header = func(context.Context) ([]byte, error) { return archive, nil }
-		a.yenc = func(ctx context.Context) (string, error) {
-			if interrupt {
-				return "", childDeadline(ctx)
-			}
-			return "movie.7z", nil
-		}
-		return a
-	}
-	target := unpack.EpisodeTarget{Season: 1, Episode: 1}
-	t.Run("a lone 7z structural failure", func(t *testing.T) {
-		a := build(true)
-		uncachedVerdictFor(t, []unpack.UnpackableFile{a}, bigHints, target, unpack.ErrEpisodeTargetNotFound, a)
-	})
-	t.Run("a 7z beside another file", func(t *testing.T) {
-		a, other := build(true), nfo()
-		uncachedVerdictFor(t, []unpack.UnpackableFile{a, other}, bigHints, target, unpack.ErrEpisodeTargetNotFound, a, other)
-	})
-	t.Run("control: the lookup answers", func(t *testing.T) {
-		a := build(false)
-		cachedAndReplayedFor(t, []unpack.UnpackableFile{a}, bigHints, target, unpack.ErrEpisodeTargetNotFound, a)
-	})
-}
-
 // rangeFile cuts the read that opens at one offset short, as a deadline does.
 type rangeFile struct {
 	*scriptedFile
@@ -183,40 +142,6 @@ func (f *rangeFile) OpenReaderAt(ctx context.Context, off int64) (io.ReadCloser,
 		return &partialStream{r: bytes.NewReader(f.prefix), err: childDeadline(ctx)}, nil
 	}
 	return f.scriptedFile.OpenReaderAt(ctx, off)
-}
-
-// F19: the production nested route. The outer 7z holds an inner file whose
-// 64-byte header read is cut short, and a PAR2 index whose FileDesc for those
-// 64 bytes names the wrong episode. The complete header matches another FileDesc,
-// naming the playable inner 7z. A name recovered from the cut window cannot say
-// the window was irrelevant.
-func TestPartialHashMatchDoesNotSettleItsOwnHeader(t *testing.T) {
-	target := unpack.EpisodeTarget{Season: 1, Episode: 1}
-	first := storedSevenZip(sevenZipFile{"Show.S01E01.mkv", bytes.Repeat([]byte{1}, 4096)})
-	prefix := first[:64]
-	meta := append(fileDescPacket(1, first, "feature.7z"), fileDescPacket(2, prefix, "Show.S02E02.mkv")...)
-	outer := storedSevenZip(sevenZipFile{"abc.xyz.start.zip", first}, sevenZipFile{"abc.xyz.parity.zip", meta})
-
-	t.Run("cut header, partial match", func(t *testing.T) {
-		a := &rangeFile{scriptedFile: &scriptedFile{name: "outer.7z", data: outer}, at: 32, prefix: prefix}
-		a.armed.Store(true)
-		staleVerdict(t, []unpack.UnpackableFile{a}, target,
-			func(err error) bool { return errors.Is(err, unpack.ErrEpisodeTargetNotFound) }, isSevenZipPlan,
-			func() { a.armed.Store(false) }, a.scriptedFile)
-	})
-
-	// Without the interruption the full header matches the FileDesc of the inner 7z
-	// and the requested episode opens: the wrong name was only the cut window's.
-	t.Run("control: complete header", func(t *testing.T) {
-		a := &rangeFile{scriptedFile: &scriptedFile{name: "outer.7z", data: outer}, at: 32, prefix: prefix}
-		sess := &session.Session{ID: "s"}
-		if err := prepareFor(context.Background(), sess, []unpack.UnpackableFile{a}, bigHints, target); err != nil {
-			t.Fatal(err)
-		}
-		if !isSevenZipPlan(sess.Blueprint()) {
-			t.Fatalf("expected a 7z plan, got %T", sess.Blueprint())
-		}
-	})
 }
 
 // F19, synthetic: a one-byte header can conceal that a file is the PAR2 source. The

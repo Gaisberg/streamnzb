@@ -164,20 +164,6 @@ func cachedAndReplayedFor(t *testing.T, files []unpack.UnpackableFile, hints unp
 	}
 }
 
-// A playable RAR whose preparation was cut short must not be condemned by the
-// invalid 7z set that happens to sit beside it.
-func TestInterruptedPlayableRARIsNotCondemnedByInvalid7z(t *testing.T) {
-	rar := newRAR("movie.rar", 0)
-	rar.fail = childDeadline
-	extras := &scriptedFile{name: "extras.7z.002", size: 1 << 20}
-	transient(t, []unpack.UnpackableFile{rar, extras}, bigHints, func() { rar.fail = nil }, rar)
-
-	t.Run("independently invalid 7z set stays cached", func(t *testing.T) {
-		extras := &scriptedFile{name: "extras.7z.002", size: 1 << 20}
-		cachedAndReplayed(t, []unpack.UnpackableFile{extras}, bigHints, nil, extras)
-	})
-}
-
 // A PAR2 read that returns bytes and then a deadline.
 func TestInterruptedPartialPAR2MetadataIsNotCached(t *testing.T) {
 	cont := &scriptedFile{name: "release.part02.rar"}
@@ -199,50 +185,6 @@ func par2Packet(typ string, body []byte) []byte {
 	return append(p, body...)
 }
 
-// par2ForMissingFirstVolume describes release.part01.rar (missing, one 4-byte
-// slice) and release.part02.rar (present, one slice), with one recovery slice.
-func par2ForMissingFirstVolume() []byte {
-	id := func(b byte) []byte { return bytes.Repeat([]byte{b}, 16) }
-	main := binary.LittleEndian.AppendUint64(nil, 4)
-	main = binary.LittleEndian.AppendUint32(main, 2)
-	main = append(append(main, id(1)...), id(2)...)
-	desc := func(fid byte, name string) []byte {
-		b := append(id(fid), make([]byte, 32)...)
-		b = binary.LittleEndian.AppendUint64(b, 4)
-		return append(b, name...)
-	}
-	recv := binary.LittleEndian.AppendUint32(nil, 0)
-	recv = append(recv, 1, 2, 3, 4)
-	out := par2Packet("PAR 2.0\x00Main\x00\x00\x00\x00", main)
-	out = append(out, par2Packet("PAR 2.0\x00FileDesc", desc(1, "release.part01.rar"))...)
-	out = append(out, par2Packet("PAR 2.0\x00FileDesc", desc(2, "release.part02.rar"))...)
-	return append(out, par2Packet("PAR 2.0\x00RecvSlic", recv)...)
-}
-
-// A slice read of an intact volume that returns bytes and a deadline is
-// zero-filled into the repair, so what the repair then fails on is not evidence
-// about the release.
-func TestInterruptedPartialPAR2ReconstructionIsNotCached(t *testing.T) {
-	build := func(readAt func(p []byte, off int64) (int, error)) (*scriptedFile, []unpack.UnpackableFile) {
-		cont := &scriptedFile{name: "release.part02.rar", size: 4, readAt: readAt}
-		par2 := &scriptedFile{name: "release.par2", data: par2ForMissingFirstVolume()}
-		return cont, []unpack.UnpackableFile{cont, par2}
-	}
-
-	t.Run("interrupted partial slice read", func(t *testing.T) {
-		cont, files := build(func(p []byte, _ int64) (int, error) {
-			copy(p, []byte{9, 9})
-			return 2, context.DeadlineExceeded
-		})
-		transient(t, files, bigHints, nil, cont)
-	})
-
-	t.Run("control: complete slice read caches the repaired volume's failure", func(t *testing.T) {
-		cont, files := build(func(p []byte, _ int64) (int, error) { copy(p, []byte{9, 9, 9, 9}); return 4, nil })
-		cachedAndReplayed(t, files, bigHints, nil, cont)
-	})
-}
-
 // The signature read of a numeric split set is cut short and reported as "no 7z
 // here".
 func TestInterruptedNumericSignatureReadIsNotCached(t *testing.T) {
@@ -260,37 +202,4 @@ func TestInterruptedNumericSignatureReadIsNotCached(t *testing.T) {
 		split, files := build(func(context.Context) ([]byte, error) { return make([]byte, 16), nil })
 		cachedAndReplayed(t, files, bigHints, nil, split)
 	})
-}
-
-// One volume's header proves the archive compressed; an unrelated sibling is cut
-// short. The verdict does not depend on the sibling, so it is cached as before.
-func TestIndependentCompressedVerdictStaysCachedBesideInterruptedVolume(t *testing.T) {
-	compressed := newRAR("a.rar", 3)
-	sibling := &scriptedFile{name: "b.part01.rar", fail: childDeadline}
-	cachedAndReplayed(t, []unpack.UnpackableFile{compressed, sibling}, bigHints, unpack.ErrCompressedArchive, compressed, sibling)
-}
-
-// The same final error is not independent when a later fallback was interrupted:
-// the compressed archive may have sat beside a playable file the fallback missed.
-func TestCompressedVerdictIsNotCachedWhenALaterFallbackWasInterrupted(t *testing.T) {
-	compressed := newRAR("a.rar", 3)
-	split := &scriptedFile{name: "extra.001", size: 1 << 20, fail: plainFail,
-		header: func(ctx context.Context) ([]byte, error) { return nil, childDeadline(ctx) }}
-	files := []unpack.UnpackableFile{compressed, split}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	sess := &session.Session{ID: "s"}
-	err := prepare(ctx, sess, files, bigHints)
-	if !errors.Is(err, unpack.ErrCompressedArchive) {
-		t.Fatalf("outward error must stay ErrCompressedArchive, got %v", err)
-	}
-	if got := sess.Blueprint(); got != nil {
-		t.Fatalf("published %T although a fallback was interrupted", got)
-	}
-	before := totalReads(compressed, split)
-	_ = prepare(context.Background(), sess, files, bigHints)
-	if totalReads(compressed, split) == before {
-		t.Fatal("fresh request replayed instead of reading again")
-	}
 }

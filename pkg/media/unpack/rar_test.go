@@ -694,3 +694,37 @@ func TestInvalidFileBlockIsReachableByValue(t *testing.T) {
 		t.Error("ErrInvalidFileBlock should survive wrapping")
 	}
 }
+
+// A listing that cannot read every volume header asks the failed volumes
+// once more, then says it is incomplete rather than returning the shorter
+// list as if it were the archive's contents: a season pack would lose the
+// episodes in the unread volumes without anyone knowing.
+func TestEnumerateArchiveMediaRetriesThenReportsIncomplete(t *testing.T) {
+	var opened atomic.Int64
+	vols := func() []UnpackableFile {
+		var out []UnpackableFile
+		for i := 1; i <= 3; i++ {
+			out = append(out, &countingUnpackableFile{
+				memoryUnpackableFile: &memoryUnpackableFile{name: fmt.Sprintf("pack.part%d.rar", i), data: []byte("not a parseable rar volume")},
+				opened:               &opened,
+			})
+		}
+		return out
+	}
+
+	if _, _, err := scanVolumesParallel(context.Background(), vols(), ""); err != nil {
+		t.Fatal(err)
+	}
+	oneScan := opened.Swap(0)
+	if oneScan == 0 {
+		t.Fatal("the scan opened no volume")
+	}
+
+	_, err := EnumerateArchiveMedia(context.Background(), vols(), "")
+	if !errors.Is(err, ErrArchiveListingIncomplete) {
+		t.Fatalf("unreadable volumes must make the listing incomplete, got %v", err)
+	}
+	if got := opened.Load(); got != 2*oneScan {
+		t.Fatalf("volumes opened %d times, want %d: each failed volume asked once more", got, 2*oneScan)
+	}
+}

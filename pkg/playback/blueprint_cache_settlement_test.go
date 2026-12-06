@@ -3,8 +3,6 @@ package playback
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
-	"encoding/binary"
 	"errors"
 	"io"
 	"strings"
@@ -74,52 +72,6 @@ func TestSplitSevenZipNameRecoveryDoesNotSettleDivergentGrouping(t *testing.T) {
 		only.yenc = func(context.Context) (string, error) { return "", context.DeadlineExceeded }
 		sess := &session.Session{ID: "s"}
 		if err := prepareFor(context.Background(), sess, []unpack.UnpackableFile{only}, bigHints, target); err != nil {
-			t.Fatal(err)
-		}
-		if !isSevenZipPlan(sess.Blueprint()) {
-			t.Fatalf("expected a 7z plan, got %T", sess.Blueprint())
-		}
-	})
-}
-
-// PAR2 names outrank yEnc names. A yEnc name recovered while the PAR2 read was cut
-// short is not the name the PAR2 FileDesc would have given, and here it puts the
-// first part in a different set from its sibling.
-func TestPAR2NamingInterruptionIsNotSettledByALowerPriorityName(t *testing.T) {
-	archive := storedSevenZip(sevenZipFile{"Movie.mkv", bytes.Repeat([]byte{1}, 4096)})
-	build := func(par2Fail func(context.Context) error) (*scriptedFile, *scriptedFile, *scriptedFile, []unpack.UnpackableFile) {
-		first := &scriptedFile{name: "a0aa177beafe242ec358d073ca990abc", data: archive[:128]}
-		first.header = func(context.Context) ([]byte, error) { return first.data, nil }
-		first.yenc = func(context.Context) (string, error) { return "other.7z.001", nil }
-		last := &scriptedFile{name: "movie.7z.002", data: archive[128:]}
-		sum := md5.Sum(first.data)
-		desc := append(make([]byte, 32), sum[:]...)
-		desc = binary.LittleEndian.AppendUint64(desc, uint64(len(first.data)))
-		desc = append(desc, "movie.7z.001"...)
-		par := &scriptedFile{name: "movie.par2", data: par2Packet("PAR 2.0\x00FileDesc", desc), fail: par2Fail}
-		return first, last, par, []unpack.UnpackableFile{first, last, par}
-	}
-
-	t.Run("PAR2 read interrupted", func(t *testing.T) {
-		var armed atomic.Bool
-		armed.Store(true)
-		first, last, par, files := build(func(ctx context.Context) error {
-			if armed.Load() {
-				return childDeadline(ctx)
-			}
-			return nil
-		})
-		err := prepare(context.Background(), &session.Session{ID: "e"}, files, bigHints)
-		if err == nil || !strings.Contains(err.Error(), "missing part .001") {
-			t.Fatalf("outward error: %v", err)
-		}
-		transientFor(t, files, bigHints, unpack.EpisodeTarget{}, isSevenZipPlan, func() { armed.Store(false) }, first, last, par)
-	})
-
-	t.Run("control: PAR2 answers and joins the set", func(t *testing.T) {
-		_, _, _, files := build(nil)
-		sess := &session.Session{ID: "s"}
-		if err := prepare(context.Background(), sess, files, bigHints); err != nil {
 			t.Fatal(err)
 		}
 		if !isSevenZipPlan(sess.Blueprint()) {

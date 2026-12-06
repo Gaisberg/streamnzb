@@ -113,3 +113,39 @@ func TestCredentialsChangedComparesWhatWeAuthenticateWith(t *testing.T) {
 		t.Error("categories are not credentials")
 	}
 }
+
+// A disabled component is never dialled again, so a verdict it left behind
+// would be re-probed and shown forever. Saving the config drops it, and the
+// probe loop forgets one recorded before the component was switched off.
+func TestDisabledComponentsLeaveNoVerdict(t *testing.T) {
+	reg := withTestHealthRegistry(t)
+	off := false
+
+	cfg := &config.Config{
+		Providers: []config.Provider{{Name: "off-provider", Host: "h", Port: 563, Enabled: &off}},
+		Indexers:  []config.IndexerConfig{{Name: "off-indexer", URL: "https://x", APIKey: "k", Enabled: &off}},
+	}
+	reg.Report(health.KindProvider, "off-provider", health.StateBlocked, health.ReasonAuthFailed, "")
+	reg.Report(health.KindIndexer, "off-indexer", health.StateBlocked, health.ReasonAuthFailed, "")
+
+	syncComponentHealth(cfg, cfg)
+
+	if _, ok := reg.Lookup(health.KindProvider, "off-provider"); ok {
+		t.Error("a disabled provider must not keep its verdict")
+	}
+	if _, ok := reg.Lookup(health.KindIndexer, "off-indexer"); ok {
+		t.Error("a disabled indexer must not keep its verdict")
+	}
+
+	s := &Server{config: cfg}
+	if s.componentEnabled(health.KindIndexer, "off-indexer") {
+		t.Error("the probe loop must see the indexer as disabled")
+	}
+	if s.componentEnabled(health.KindProvider, "unknown") {
+		t.Error("a component missing from the config must not be probed")
+	}
+	cfg.Indexers = append(cfg.Indexers, config.IndexerConfig{Name: "on-indexer", URL: "https://y"})
+	if !s.componentEnabled(health.KindIndexer, "on-indexer") {
+		t.Error("an indexer with no switch set is enabled")
+	}
+}

@@ -298,7 +298,24 @@ func TestVerifyAllArticlesFailsClosed(t *testing.T) {
 	}
 }
 
-func TestVerifyAllArticlesRetriesTransientsOnce(t *testing.T) {
+// instantCensusBackoff makes the retry passes' pauses instant and records
+// them.
+func instantCensusBackoff(t *testing.T) *[]time.Duration {
+	t.Helper()
+	var waited []time.Duration
+	old := censusSleep
+	censusSleep = func(d time.Duration) <-chan time.Time {
+		waited = append(waited, d)
+		ch := make(chan time.Time, 1)
+		ch <- time.Now()
+		return ch
+	}
+	t.Cleanup(func() { censusSleep = old })
+	return &waited
+}
+
+func TestVerifyAllArticlesRetriesTransientsWithBackoff(t *testing.T) {
+	waited := instantCensusBackoff(t)
 	v := &censusVol{name: "v1.rar", segments: 300, width: 4, flaky: map[int]int{10: 1, 20: 1, 30: 1}}
 	if err := VerifyAllArticles(context.Background(), censusBP(v), nil); err != nil {
 		t.Fatalf("a transient answered on the second ask must pass: %v", err)
@@ -306,9 +323,45 @@ func TestVerifyAllArticlesRetriesTransientsOnce(t *testing.T) {
 	if v.statCount() != 303 {
 		t.Fatalf("expected 300 asks plus 3 retries, got %d", v.statCount())
 	}
-	stubborn := &censusVol{name: "v1.rar", segments: 300, width: 4, flaky: map[int]int{10: 5}}
+	if len(*waited) != 1 || (*waited)[0] != censusRetryBackoff[0] {
+		t.Fatalf("one retry pass should pause %v first, paused %v", censusRetryBackoff[0], *waited)
+	}
+
+	// An article that errors on the first ask and every retry but the last
+	// still passes: each pass waits longer than the one before.
+	*waited = nil
+	slow := &censusVol{name: "v1.rar", segments: 300, width: 4, flaky: map[int]int{10: len(censusRetryBackoff)}}
+	if err := VerifyAllArticles(context.Background(), censusBP(slow), nil); err != nil {
+		t.Fatalf("a transient answered on the last retry must pass: %v", err)
+	}
+	if len(*waited) != len(censusRetryBackoff) {
+		t.Fatalf("expected %d retry passes, got pauses %v", len(censusRetryBackoff), *waited)
+	}
+
+	stubborn := &censusVol{name: "v1.rar", segments: 300, width: 4, flaky: map[int]int{10: len(censusRetryBackoff) + 5}}
 	if err := VerifyAllArticles(context.Background(), censusBP(stubborn), nil); !errors.Is(err, ErrArticlesUnverified) {
-		t.Fatalf("an article that errors twice must leave the file unverified, got %v", err)
+		t.Fatalf("an article that errors on every attempt must leave the file unverified, got %v", err)
+	}
+	if stubborn.statCount() != 300+len(censusRetryBackoff) {
+		t.Fatalf("expected 300 asks plus one per retry pass, got %d", stubborn.statCount())
+	}
+}
+
+// A job deadline that arrives during a pause ends the census as unverified
+// rather than sleeping past it.
+func TestVerifyAllArticlesRetryPauseHonoursTheBudget(t *testing.T) {
+	old := censusSleep
+	censusSleep = func(time.Duration) <-chan time.Time { return nil } // never fires
+	defer func() { censusSleep = old }()
+	v := &censusVol{name: "v1.rar", segments: 50, width: 4, flaky: map[int]int{10: 1}}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second+300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := VerifyAllArticles(ctx, censusBP(v), nil); !errors.Is(err, ErrArticlesUnverified) {
+		t.Fatalf("a budget that ends in a pause must be unverified, got %v", err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("the census slept %v past its budget", took)
 	}
 }
 
