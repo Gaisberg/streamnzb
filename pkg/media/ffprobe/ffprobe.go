@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"streamnzb/pkg/core/logger"
@@ -125,6 +127,15 @@ type FFprobeResult struct {
 	AudioStreams    int
 	SubtitleStreams int
 }
+
+// ErrInterrupted marks a probe that its own context cut short: the probe's deadline,
+// or a cancel of the context it was given. The killed subprocess reports only an
+// exit status, so without it the failure reads like a verdict on the media. The error
+// also carries the context's own error, so callers that read a deadline or a cancel
+// (the ingest classifier, the bad-release check) treat the probe as unanswered, unless
+// the input failed on its own: then only the input's error rides beside this one, and
+// a missing article is not rebranded as a timeout.
+var ErrInterrupted = errors.New("ffprobe interrupted before it could answer")
 
 // ProbeOptions tunes how aggressively ProbeStream inspects the input.
 type ProbeOptions struct {
@@ -283,6 +294,7 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 		defer srv.Close()
 	}
 
+	var killed atomic.Bool // the probe's context ended the process, as its wait status confirms
 	run := func(entries string) (string, string, error, error) {
 		args := []string{
 			"-v", "error",
@@ -305,6 +317,12 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 		}
 
 		cmd := exec.CommandContext(ctx, binaryPath, args...)
+		// Cancel runs only when the context ends while the process is still alive. A
+		// deadline that passes after an ordinary exit, while Run waits out the copy of a
+		// slow input, never reaches it. A kill that was sent still has to be confirmed by
+		// how the process ended, below (see killForContext).
+		var sent atomic.Bool
+		cmd.Cancel = func() error { return killForContext(cmd.Process, &sent) }
 		var rr *recordingReader
 		if srv == nil {
 			rr = &recordingReader{r: stream}
@@ -314,7 +332,11 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 		var stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
+		err := cmd.Run()
+		if cutShort(ctx, err, sent.Load(), cmd.ProcessState) {
+			killed.Store(true)
+		}
+		if err != nil {
 			var streamErr error
 			if rr != nil {
 				streamErr = rr.lastErr
@@ -358,16 +380,22 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 		}
 	}
 	if runErr != nil {
+		// The context killed the process (the exit status then says nothing about why) or
+		// was already done and kept it from starting. That is so whatever the input did
+		// meanwhile; a context that is merely done by now is not enough (see cutShort).
+		interrupted := killed.Load()
 		// Same error recovery as the pipe path: the stream's own failure
-		// outranks ffprobe's opaque non-zero exit.
+		// outranks ffprobe's opaque non-zero exit, and an interruption stays beside it.
 		if streamErr != nil {
+			if interrupted {
+				return nil, fmt.Errorf("ffprobe execution failed (%v): %s: %w: %w", runErr, strings.TrimSpace(stderr), streamErr, ErrInterrupted)
+			}
 			return nil, fmt.Errorf("ffprobe execution failed (%v): %s: %w", runErr, strings.TrimSpace(stderr), streamErr)
 		}
-		// A probe killed by its timeout or the caller's cancellation says so,
-		// so callers can tell a probe that ran out of time from one that
-		// failed on the file.
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, fmt.Errorf("ffprobe execution failed (%v): %s: %w", runErr, strings.TrimSpace(stderr), ctxErr)
+		// A probe killed by its timeout or the caller's cancellation says so, so callers
+		// can tell a probe that ran out of time from one that failed on the file.
+		if interrupted {
+			return nil, fmt.Errorf("ffprobe execution failed (%v): %s: %w: %w", runErr, strings.TrimSpace(stderr), ErrInterrupted, ctx.Err())
 		}
 		return nil, fmt.Errorf("ffprobe execution failed (%v): %s", runErr, strings.TrimSpace(stderr))
 	}
@@ -569,6 +597,41 @@ func isDolbyVision(st FFprobeStream) bool {
 		}
 	}
 	return false
+}
+
+// cutShort reports whether ctx ended the run: its kill is confirmed by the wait status,
+// or it was done before the process could start (Run then returns the context's error,
+// and there is no wait status).
+// A context that is merely done by the time Run returns, an ordinary exit while a slow
+// input was still being copied, did not cut anything short.
+func cutShort(ctx context.Context, runErr error, sent bool, ps *os.ProcessState) bool {
+	return runErr != nil && (sent && diedOfKill(ps) || ps == nil && errors.Is(runErr, ctx.Err()))
+}
+
+// killForContext is cmd.Cancel. Once the kill is sent it reports os.ErrProcessDone, so
+// Wait returns the process's own exit result rather than the context's error: a child
+// that had already exited with status 0 (Linux accepts the kill until it is reaped)
+// stays a success, and a real kill shows in the wait status, which cutShort checks.
+func killForContext(p *os.Process, sent *atomic.Bool) error {
+	if err := p.Kill(); err != nil {
+		return err
+	}
+	sent.Store(true)
+	return os.ErrProcessDone
+}
+
+// diedOfKill reports whether how the process ended is the kill's doing. Kill also
+// succeeds on a child that has exited but not yet been reaped (Linux), so a kill that
+// was sent proves nothing until the wait status shows the process died of the signal.
+// Windows has no signal status, and its TerminateProcess fails on a process that has
+// exited, so there a kill that was sent is proof. With no status at all, assume the kill:
+// a withheld cache entry is recovered by the next request, a stale one is not.
+func diedOfKill(ps *os.ProcessState) bool {
+	if runtime.GOOS == "windows" || ps == nil {
+		return true
+	}
+	ws, ok := ps.Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL
 }
 
 // recordingReader wraps the probe input and remembers the last non-EOF read

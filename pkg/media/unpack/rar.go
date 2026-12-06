@@ -300,6 +300,8 @@ func ScanArchive(ctx context.Context, files []UnpackableFile, password string, t
 		}
 		logger.Warn("No candidate first volume found in RAR set, attempting targeted Volume 1 PAR2 repair", "rar_files", len(rarFiles))
 		repairedVol, repairErr := RepairFirstVolumeWithPAR2(ctx, files)
+		// The error below becomes ErrPAR2RepairRequired, which forgets the cause.
+		noteInterrupt(ctx, repairErr)
 		if repairErr == nil && repairedVol != nil {
 			logger.Info("Successfully repaired missing Volume 1 via PAR2", "name", repairedVol.Name(), "size", repairedVol.Size())
 			allFirstVols = []UnpackableFile{repairedVol}
@@ -322,13 +324,19 @@ func ScanArchive(ctx context.Context, files []UnpackableFile, password string, t
 		}
 		logger.Debug("Scanning RAR first volumes", "target", target, "count", len(scanFirstVols), "total", len(rarFiles), "mode", mode)
 		start := time.Now()
-		scan := scanVolumesParallel
+		// The scan is a stage of its own. A header that proves the set compressed
+		// settles the volumes read beside it (see below); anything else the scan
+		// saw cut short stays open and moves up to the attempt when the stage ends.
+		scanCtx, scan := beginStage(ctx)
+		settled := false
+		defer func() { scan.end(settled) }()
+		scanVols := scanVolumesParallel
 		if mode == "pinned" {
 			// A pinned scan reads every volume to find one entry's header;
 			// a volume lost in transit can be the one that holds it.
-			scan = scanVolumesRetryingFailures
+			scanVols = scanVolumesRetryingFailures
 		}
-		parts, diagnostics, err := scan(ctx, scanFirstVols, password)
+		parts, diagnostics, err := scanVols(scanCtx, scanFirstVols, password)
 		if err != nil {
 			return nil, err
 		}
@@ -363,6 +371,8 @@ func ScanArchive(ctx context.Context, files []UnpackableFile, password string, t
 
 		for _, p := range parts {
 			if p.isCompressed {
+				// shortcut: top level only; a nested set's verdict can hinge on a volume the outer scan lost.
+				settled = NestDepthFromContext(ctx) == 0
 				return nil, fmt.Errorf("compressed RAR archive (file: %s): %w", p.name, ErrCompressedArchive)
 			}
 		}
@@ -517,6 +527,8 @@ func scanVolumesParallel(ctx context.Context, files []UnpackableFile, password s
 			}
 			infos, err := rar.ListArchiveInfo(cleanName, listOpts...)
 			if err != nil {
+				// The failure is folded into a count below; keep the cause.
+				noteInterrupt(ctx, err)
 				if ctxErr := contextErr(ctx); ctxErr != nil {
 					setFirstErr(ctxErr)
 					return
@@ -633,7 +645,8 @@ func buildBlueprint(ctx context.Context, parts []filePart, allRarFiles []Unpacka
 	bestName, err := selectMainFile(parts, target)
 	if err != nil {
 		logger.Debug("RAR blueprint direct media selection failed for requested episode, trying nested archive", "target", target, "err", err)
-		if bp, nestedErr := tryNestedArchive(ctx, parts, allRarFiles, password, target); nestedErr == nil {
+		// The nested error is dropped for the mismatch below; keep an interruption.
+		if bp, nestedErr := tryNestedArchive(ctx, parts, allRarFiles, password, target); noteInterrupt(ctx, nestedErr) == nil {
 			return bp, nil
 		}
 		return nil, err
@@ -652,7 +665,7 @@ func buildBlueprint(ctx context.Context, parts []filePart, allRarFiles []Unpacka
 		if archiveTotal > mediaTotal*2 {
 			logger.Info("Archive content outweighs direct media, trying nested archive first",
 				"media", mediaTotal, "archive", archiveTotal, "sample", bestName)
-			if bp, err := tryNestedArchive(ctx, parts, allRarFiles, password, target); err == nil {
+			if bp, err := tryNestedArchive(ctx, parts, allRarFiles, password, target); noteInterrupt(ctx, err) == nil {
 				return bp, nil
 			}
 		}
@@ -661,6 +674,7 @@ func buildBlueprint(ctx context.Context, parts []filePart, allRarFiles []Unpacka
 	if bestName == "" {
 		logger.Debug("RAR blueprint found no direct media match, trying nested archive", "target", target, "parts", len(parts))
 		bp, nestedErr := tryNestedArchive(ctx, parts, allRarFiles, password, target)
+		noteInterrupt(ctx, nestedErr)
 		if nestedErr == nil {
 			return bp, nil
 		}
@@ -1269,6 +1283,7 @@ func probeContinuation(ctx context.Context, allRarFiles []UnpackableFile, startI
 		if ctxErr := contextErr(ctx); ctxErr != nil {
 			return continuationProbe{}, ctxErr
 		}
+		noteInterrupt(ctx, err)
 		logger.Debug("Continuation probe failed, falling back to zero offset", "err", err)
 		return continuationProbe{}, nil
 	}
