@@ -10,11 +10,15 @@ backend; a template that fails to compile is rejected at save time and can
 never break stream responses — the built-in format is the fallback at render
 time.
 
-The **name template** is also what labels each release in a Jellyfin client's
-version picker (see [Jellyfin endpoint](jellyfin.md)). A picker row is a single
-line, so the rendered name is flattened there — newlines become ` · ` and the
-label is capped well below the Stremio budget. Write the name half with that
-in mind if you use both clients; the description template is Stremio-only.
+A Jellyfin client gets the same format (see [Jellyfin endpoint](jellyfin.md)):
+each release's media-source name — what a version picker shows — is the
+rendered name template, then the rendered description template, one after the
+other on separate lines. Either half may be left empty and the other still
+applies; a stream with no format, or whose templates render nothing, is named
+by the release title. Unlike Stremio, Jellyfin never fills in the built-in
+description for a half you leave empty. Each template is capped at 1000
+characters, as it is for Stremio. Lines are kept as written, so how a client
+draws a multi-line name is up to the client.
 
 Upgrading from per-stream inline templates converts them automatically:
 streams sharing identical templates collapse onto one shared profile

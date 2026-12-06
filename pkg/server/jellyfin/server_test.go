@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"streamnzb/pkg/auth"
 	"streamnzb/pkg/core/logger"
@@ -2256,36 +2257,79 @@ func TestJellyfinTime(t *testing.T) {
 // client's version picker, and the invariant that makes it safe: the label is
 // display only. Every codec, resolution and HDR field on a media source is
 // parsed out of the *raw* release title, so a stream whose format renders
-// something unparseable must still report the right capabilities.
+// something unparseable must still report the right capabilities. The label is
+// the whole result format — name lines then description lines — and its
+// newlines reach the client intact on every route that carries media sources.
 func TestMediaSourceNameUsesTheStreamFormat(t *testing.T) {
 	f := newFixture()
+	f.resolveOnOpen = true
 	movie, _ := itemIDFor("movie", "tt0111161")
 	raw := "The.Shawshank.Redemption.1994.2160p.UHD.BluRay.x265.HDR.DTS-HD.MA.5.1-GRP"
+	plain := "The.Shawshank.Redemption.1994.1080p.BluRay.x264.DD5.1-GRP.mkv"
+	// 4 lines and well over the 160 runes a picker label used to be cut to.
+	label := "★★★★☆ 4K HDR · eweka\n" + strings.Repeat("💾", 130) + "\n🎧 DTS-HD MA · 🇬🇧\n💬 EN"
+	// Guards the fixture itself: shrink it under the old cap and this test
+	// stops being able to see that cap come back.
+	if runes := utf8.RuneCountInString(label); runes <= 160 {
+		t.Fatalf("fixture is %d runes; it must exceed the old 160-rune cap", runes)
+	}
 	f.catalog.playlist = &stremio.PlaylistView{
 		RuntimeSeconds: 142 * 60,
 		Entries: []stremio.PlaylistEntry{
-			{Index: 0, Title: raw, DisplayTitle: "★★★★☆ 4K HDR · 40 GB · eweka", Size: 40 << 30},
+			{Index: 0, Title: raw, DisplayTitle: label, Size: 40 << 30},
 			// No DisplayTitle: a stream with no custom format falls back to
 			// the release title rather than to a blank row.
-			{Index: 1, Title: "The.Shawshank.Redemption.1994.1080p.BluRay.x264.DD5.1-GRP.mkv"},
+			{Index: 1, Title: plain},
 		},
 	}
 
+	rec := f.do(http.MethodGet, "/jellyfin/Items/"+movie.encode()+"/PlaybackInfo", "")
+	// Serialized, a newline is the two-character JSON escape, not a space or
+	// a separator, and the emoji are not escaped away.
+	if body := rec.Body.String(); !strings.Contains(body, `★★★★☆ 4K HDR · eweka\n`+strings.Repeat("💾", 130)+`\n🎧`) {
+		t.Fatalf("label not serialized with its newlines: %s", body)
+	}
 	var info playbackInfoResponse
-	decodeInto(t, f.do(http.MethodGet, "/jellyfin/Items/"+movie.encode()+"/PlaybackInfo", ""), &info)
+	decodeInto(t, rec, &info)
 	if len(info.MediaSources) != 2 {
 		t.Fatalf("sources: %+v", info.MediaSources)
 	}
-	if got := info.MediaSources[0].Name; got != "★★★★☆ 4K HDR · 40 GB · eweka" {
+	if got := info.MediaSources[0].Name; got != label {
 		t.Fatalf("formatted name not used: %q", got)
 	}
-	if got := info.MediaSources[1].Name; got != "The.Shawshank.Redemption.1994.1080p.BluRay.x264.DD5.1-GRP.mkv" {
+	if got := info.MediaSources[1].Name; got != plain {
 		t.Fatalf("unformatted entry should keep the release title: %q", got)
 	}
 	// The formatted label must not have been parsed in place of the title.
 	streams := info.MediaSources[0].MediaStreams
 	if len(streams) == 0 || streams[0].Codec != "hevc" || streams[0].Height == nil || *streams[0].Height != 2160 {
 		t.Fatalf("capabilities must come from the raw title, not the label: %+v", streams)
+	}
+
+	// The item document carries the same label on both source lists.
+	var item baseItem
+	decodeInto(t, f.do(http.MethodGet, "/jellyfin/Users/u/Items/"+movie.encode(), ""), &item)
+	if len(item.MediaSources) != 2 || len(item.AlternateMediaSources) != 2 {
+		t.Fatalf("item sources: media=%d alternate=%d", len(item.MediaSources), len(item.AlternateMediaSources))
+	}
+	if item.MediaSources[0].Name != label || item.AlternateMediaSources[0].Name != label {
+		t.Fatalf("item sources lost the label: %q / %q", item.MediaSources[0].Name, item.AlternateMediaSources[0].Name)
+	}
+
+	// The label is the only thing that moves: ids, playback URL, token and
+	// tracks are what they are without a format.
+	f.catalog.playlist.Entries[0].DisplayTitle = ""
+	var bare playbackInfoResponse
+	decodeInto(t, f.do(http.MethodGet, "/jellyfin/Items/"+movie.encode()+"/PlaybackInfo", ""), &bare)
+	if bare.MediaSources[0].Name != raw {
+		t.Fatalf("no format should name the source by its release: %q", bare.MediaSources[0].Name)
+	}
+	for i := range info.MediaSources {
+		got, want := info.MediaSources[i], bare.MediaSources[i]
+		got.Name, want.Name = "", ""
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("source %d differs beyond its name:\n got %+v\nwant %+v", i, got, want)
+		}
 	}
 }
 
