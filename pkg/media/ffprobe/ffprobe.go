@@ -320,15 +320,9 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 		// Cancel runs only when the context ends while the process is still alive. A
 		// deadline that passes after an ordinary exit, while Run waits out the copy of a
 		// slow input, never reaches it. A kill that was sent still has to be confirmed by
-		// how the process ended, below.
+		// how the process ended, below (see killForContext).
 		var sent atomic.Bool
-		cmd.Cancel = func() error {
-			err := cmd.Process.Kill()
-			if err == nil {
-				sent.Store(true)
-			}
-			return err
-		}
+		cmd.Cancel = func() error { return killForContext(cmd.Process, &sent) }
 		var rr *recordingReader
 		if srv == nil {
 			rr = &recordingReader{r: stream}
@@ -606,11 +600,24 @@ func isDolbyVision(st FFprobeStream) bool {
 }
 
 // cutShort reports whether ctx ended the run: its kill is confirmed by the wait status,
-// or it was done before the process could start (Run then returns the context's error).
+// or it was done before the process could start (Run then returns the context's error,
+// and there is no wait status).
 // A context that is merely done by the time Run returns, an ordinary exit while a slow
 // input was still being copied, did not cut anything short.
 func cutShort(ctx context.Context, runErr error, sent bool, ps *os.ProcessState) bool {
-	return runErr != nil && (sent && diedOfKill(ps) || errors.Is(runErr, ctx.Err()))
+	return runErr != nil && (sent && diedOfKill(ps) || ps == nil && errors.Is(runErr, ctx.Err()))
+}
+
+// killForContext is cmd.Cancel. Once the kill is sent it reports os.ErrProcessDone, so
+// Wait returns the process's own exit result rather than the context's error: a child
+// that had already exited with status 0 (Linux accepts the kill until it is reaped)
+// stays a success, and a real kill shows in the wait status, which cutShort checks.
+func killForContext(p *os.Process, sent *atomic.Bool) error {
+	if err := p.Kill(); err != nil {
+		return err
+	}
+	sent.Store(true)
+	return os.ErrProcessDone
 }
 
 // diedOfKill reports whether how the process ended is the kill's doing. Kill also

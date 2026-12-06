@@ -43,6 +43,8 @@ func TestMain(m *testing.M) {
 		switch mode {
 		case "hang": // never answers: the only way out is a kill
 			time.Sleep(time.Minute)
+		case "ok": // answers and ends on its own, whatever the input does next
+			os.Exit(0)
 		case "exit": // ends on its own, whatever the input does next
 			os.Exit(17)
 		}
@@ -168,36 +170,45 @@ func TestProbeReturnsTheCauseOfItsEnd(t *testing.T) {
 // on timing: the question is only what is made of a context that is done when Run returns.
 func TestCutShortIsNotJustAContextThatIsDone(t *testing.T) {
 	exe, _ := useFake(t, "exit")
-	cmd := exec.Command(exe, "-show_entries")
-	runErr := cmd.Run()
+	failed := exec.Command(exe, "-show_entries")
+	runErr := failed.Run()
 	var exit *exec.ExitError
 	if !errors.As(runErr, &exit) || exit.ExitCode() != 17 {
 		t.Fatalf("the fake should have exited with status 17 on its own: %v", runErr)
+	}
+	useFake(t, "ok")
+	answered := exec.Command(exe, "-show_entries")
+	if err := answered.Run(); err != nil {
+		t.Fatalf("the fake should have exited with status 0 on its own: %v", err)
 	}
 	expired, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
 	defer cancel()
 
 	for _, tc := range []struct {
 		name string
-		ctx  context.Context
 		err  error
 		sent bool
+		ps   *os.ProcessState
 		want bool
 		skip bool
 	}{
-		{"an ordinary exit after the deadline passed (F24)", expired, runErr, false, false, false},
-		{"an ordinary exit under a live context", context.Background(), runErr, false, false, false},
+		{"an ordinary exit after the deadline passed (F24)", runErr, false, failed.ProcessState, false, false},
+		{"an ordinary exit under a live context", runErr, false, failed.ProcessState, false, false},
 		// F26: Linux accepts a kill for a child that has exited but is not reaped, so a kill
 		// that was sent proves nothing; Windows has no signal status and treats it as proof.
-		{"a late kill that reached an exited child (F26)", expired, runErr, true, false, runtime.GOOS == "windows"},
-		{"never started, the context was done", expired, expired.Err(), false, true, false},
-		{"no error", expired, nil, false, false, false},
+		{"a late kill that reached an exited child (F26)", runErr, true, failed.ProcessState, false, runtime.GOOS == "windows"},
+		// Run returns the context's error for a child that exited with status 0, because the
+		// kill or the input copy reported it; the process itself was not cut short.
+		{"a late kill that reached a child that had answered", expired.Err(), true, answered.ProcessState, false, runtime.GOOS == "windows"},
+		{"the input copy failed with the context's error after an answer", expired.Err(), false, answered.ProcessState, false, false},
+		{"never started, the context was done", expired.Err(), false, nil, true, false},
+		{"no error", nil, false, failed.ProcessState, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.skip {
 				t.Skip("Windows treats a sent kill as proof")
 			}
-			if got := cutShort(tc.ctx, tc.err, tc.sent, cmd.ProcessState); got != tc.want {
+			if got := cutShort(expired, tc.err, tc.sent, tc.ps); got != tc.want {
 				t.Fatalf("cutShort = %v, want %v", got, tc.want)
 			}
 		})
