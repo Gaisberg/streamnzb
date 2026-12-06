@@ -271,6 +271,10 @@ func logPerProfileValidationStats(req indexer.SearchRequest, contentType string,
 			if req.AbsoluteEpisode != "" {
 				validationAttrs = append(validationAttrs, "expected_absolute_episode", req.AbsoluteEpisode)
 			}
+			if req.AirDate != "" {
+				// A release named only by this date is the episode too.
+				validationAttrs = append(validationAttrs, "expected_air_date", req.AirDate)
+			}
 			validationAttrs = append(validationAttrs,
 				"scope", config.NormalizeSeriesSearchScope(req.SeriesSearchScope),
 				"expected_season", profileStats.ExpectedSeason,

@@ -1099,6 +1099,127 @@ func TestSearchPlanAttemptsDropsWhatARequestCannotUse(t *testing.T) {
 	}
 }
 
+// An air-date attempt runs where it was listed, by id or by title, and only
+// for an episode with a settled air date: asking by a date nobody settled
+// would ask for another night.
+func TestSearchPlanAttemptsRunsAirDateOnlyWithADate(t *testing.T) {
+	plan := SearchQueryConfig{Attempts: []SearchAttempt{
+		{Address: SearchAddressID, Target: SearchTargetEpisode},
+		{Address: SearchAddressID, Target: SearchTargetAirDate},
+		{Address: SearchAddressTitle, Target: SearchTargetAirDate, Title: ptrString("en-US")},
+	}}
+	ctx := SearchPlanContext{IsSeries: true, HasSeason: true, HasEpisode: true, HasAirDate: true, Genres: []int{TMDBGenreReality}, GenresKnown: true}
+	want := []string{"id·episode", "id·air_date", "title·air_date"}
+	if got := labelsOf(plan.SearchPlanAttempts(ctx)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("dated attempts = %v, want %v", got, want)
+	}
+
+	ctx.HasAirDate = false
+	want = []string{"id·episode"}
+	if got := labelsOf(plan.SearchPlanAttempts(ctx)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("undated attempts = %v, want %v", got, want)
+	}
+}
+
+// An air-date attempt runs only for series of its genres — by default talk,
+// news and reality, which wrestling is filed under — so a numbered drama or an
+// anime is never asked by date. Its own list replaces the default, and an
+// empty list runs it for every series, even one TMDB told us nothing about.
+func TestSearchPlanAttemptsRunsAirDateOnlyForItsGenres(t *testing.T) {
+	const drama, animation, comedy = 18, 16, 35
+	empty := []int{}
+	for _, tc := range []struct {
+		name   string
+		genres *[]int
+		series []int
+		known  bool
+		want   bool
+	}{
+		{"default: wrestling is reality", nil, []int{TMDBGenreReality}, true, true},
+		{"default: a late-night show is talk", nil, []int{TMDBGenreTalk, comedy}, true, true},
+		{"default: news", nil, []int{TMDBGenreNews}, true, true},
+		{"default: a drama is numbered", nil, []int{drama}, true, false},
+		{"default: an anime is numbered", nil, []int{animation, comedy}, true, false},
+		{"default: genres unknown", nil, nil, false, false},
+		{"own list replaces the default", &[]int{drama}, []int{drama}, true, true},
+		{"own list leaves the default out", &[]int{drama}, []int{TMDBGenreReality}, true, false},
+		{"empty list: every series", &empty, []int{drama}, true, true},
+		{"empty list: even unknown genres", &empty, nil, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := SearchQueryConfig{Attempts: []SearchAttempt{{Address: SearchAddressID, Target: SearchTargetAirDate, Genres: tc.genres}}}
+			ctx := SearchPlanContext{IsSeries: true, HasSeason: true, HasEpisode: true, HasAirDate: true, Genres: tc.series, GenresKnown: tc.known}
+			if got := len(plan.SearchPlanAttempts(ctx)) == 1; got != tc.want {
+				t.Fatalf("air-date attempt runs = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The genres belong to air-date attempts only, are settled to positive ids
+// each once, and keep the difference between none named (the default) and an
+// empty list (every series).
+func TestSearchAttemptNormalizesGenres(t *testing.T) {
+	messy := []int{TMDBGenreTalk, 0, TMDBGenreTalk, -3, TMDBGenreNews}
+	got := SearchAttempt{Address: SearchAddressID, Target: SearchTargetAirDate, Genres: &messy}.Normalized(true)
+	if got.Genres == nil || !reflect.DeepEqual(*got.Genres, []int{TMDBGenreTalk, TMDBGenreNews}) {
+		t.Fatalf("genres = %v, want [Talk News]", got.Genres)
+	}
+	if got := (SearchAttempt{Address: SearchAddressID, Target: SearchTargetEpisode, Genres: &messy}).Normalized(true); got.Genres != nil {
+		t.Fatalf("an episode attempt kept genres %v", *got.Genres)
+	}
+	if got := (SearchAttempt{Address: SearchAddressID, Target: SearchTargetAirDate}).Normalized(true); got.Genres != nil || !reflect.DeepEqual(got.AirDateGenres(), DefaultAirDateGenres()) {
+		t.Fatalf("no genres named: %v, want the default", got.AirDateGenres())
+	}
+	empty := []int{}
+	if got := (SearchAttempt{Address: SearchAddressID, Target: SearchTargetAirDate, Genres: &empty}).Normalized(true); got.Genres == nil || len(got.AirDateGenres()) != 0 {
+		t.Fatal("an empty genre list must survive as every series")
+	}
+	// And so must it through a save: the empty list is written, the default is not.
+	for _, tc := range []struct {
+		attempt SearchAttempt
+		json    string
+	}{
+		{SearchAttempt{Address: SearchAddressID, Target: SearchTargetAirDate}, `{"address":"id","target":"air_date"}`},
+		{SearchAttempt{Address: SearchAddressID, Target: SearchTargetAirDate, Genres: &empty}, `{"address":"id","target":"air_date","genres":[]}`},
+	} {
+		raw, err := json.Marshal(tc.attempt)
+		if err != nil || string(raw) != tc.json {
+			t.Fatalf("json = %s (%v), want %s", raw, err, tc.json)
+		}
+		var back SearchAttempt
+		if err := json.Unmarshal(raw, &back); err != nil || (back.Genres == nil) != (tc.attempt.Genres == nil) {
+			t.Fatalf("round trip of %s lost the difference: %+v (%v)", raw, back, err)
+		}
+	}
+}
+
+func TestParseAirDateTerms(t *testing.T) {
+	for _, tc := range []struct {
+		date string
+		want AirDateTerms
+		ok   bool
+	}{
+		{"2026-01-02", AirDateTerms{Season: "2026", Episode: "01/02", Text: "2026 01 02"}, true},
+		{"2026-11-27", AirDateTerms{Season: "2026", Episode: "11/27", Text: "2026 11 27"}, true},
+		{" 2026-11-27 ", AirDateTerms{Season: "2026", Episode: "11/27", Text: "2026 11 27"}, true},
+		{"", AirDateTerms{}, false},
+		{"2026-13-01", AirDateTerms{}, false},
+		{"2026.01.02", AirDateTerms{}, false},
+	} {
+		got, ok := ParseAirDateTerms(tc.date)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("ParseAirDateTerms(%q) = %+v, %v; want %+v, %v", tc.date, got, ok, tc.want, tc.ok)
+		}
+	}
+	if season, episode := SeriesSearchScopeSearchTarget(SeriesSearchScopeAirDate, "id", "28", "1", "2026-01-02"); season != "2026" || episode != "01/02" {
+		t.Fatalf("an id search sent season/ep params %q/%q, want 2026/01/02", season, episode)
+	}
+	if season, episode := SeriesSearchScopeSearchTarget(SeriesSearchScopeAirDate, "text", "28", "1", "2026-01-02"); season != "" || episode != "" {
+		t.Fatalf("a text search sent season/ep params %q/%q, want none", season, episode)
+	}
+}
+
 // A finished season is where the season pack lives, so the adaptive ordering
 // leads with the season attempts — and leaves the listed order alone within
 // each group, so the plan is reordered rather than rewritten.
@@ -1139,6 +1260,31 @@ func TestNormalizeSearchAttemptsDropsTwins(t *testing.T) {
 	if attempts[1].TitleLanguage() != "en-US" || attempts[2].TitleLanguage() != "de-DE" {
 		t.Fatalf("expected both languages to survive, got %q and %q",
 			attempts[1].TitleLanguage(), attempts[2].TitleLanguage())
+	}
+}
+
+// Air-date rows for different genres are not twins: each may run for series
+// the other skips. The same genres in another order, or the default spelled
+// out, are.
+func TestNormalizeSearchAttemptsKeepsAirDateRowsForOtherGenres(t *testing.T) {
+	genres := func(ids ...int) *[]int { return &ids }
+	attempts := NormalizeSearchAttempts([]SearchAttempt{
+		{Address: "id", Target: "air_date", Genres: genres(TMDBGenreTalk)},
+		{Address: "title", Target: "episode"},
+		{Address: "id", Target: "air_date", Genres: genres(TMDBGenreReality)},
+		{Address: "id", Target: "air_date"},
+		{Address: "id", Target: "air_date", Genres: genres(TMDBGenreReality, TMDBGenreNews, TMDBGenreTalk)},
+		{Address: "id", Target: "air_date", Genres: genres()},
+	}, true)
+	var got [][]int
+	for _, attempt := range attempts {
+		if attempt.Target == SearchTargetAirDate {
+			got = append(got, attempt.AirDateGenres())
+		}
+	}
+	want := [][]int{{TMDBGenreTalk}, {TMDBGenreReality}, DefaultAirDateGenres(), {}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("air-date rows kept = %v, want %v", got, want)
 	}
 }
 

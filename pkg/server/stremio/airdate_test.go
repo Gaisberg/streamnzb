@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +17,8 @@ import (
 	"streamnzb/pkg/core/config"
 	"streamnzb/pkg/core/logger"
 	"streamnzb/pkg/indexer"
+	"streamnzb/pkg/search/query"
+	"streamnzb/pkg/services/metadata/tmdb"
 	"streamnzb/pkg/services/metadata/tvdb"
 	"streamnzb/pkg/session"
 )
@@ -73,14 +77,15 @@ func tvdbAirDateStub(t *testing.T, seriesID, name string, aired map[string]strin
 
 // tmdbSeries describes one TMDB series for tmdbSeriesStub: the ids TMDB maps
 // it to, and the episodes of each season it holds (episode number -> air
-// date, "" for an undated episode). fail names one endpoint to answer 500 —
-// "external_ids", "details" or "season".
+// date, "" for an undated episode), and its TMDB genre ids. fail names one
+// endpoint to answer 500 — "external_ids", "details" or "season".
 type tmdbSeries struct {
 	id      int
 	name    string
 	tvdbID  int
 	imdbID  string
 	seasons map[int]map[int]string
+	genres  []int
 	fail    string
 }
 
@@ -109,7 +114,11 @@ func tmdbSeriesStub(series tmdbSeries) http.HandlerFunc {
 			for n, eps := range series.seasons {
 				seasons = append(seasons, fmt.Sprintf(`{"season_number": %d, "episode_count": %d}`, n, len(eps)))
 			}
-			_, _ = fmt.Fprintf(w, `{"id": %d, "name": %q, "original_language": "en", "seasons": [%s]}`, series.id, series.name, strings.Join(seasons, ","))
+			var genres []string
+			for _, id := range series.genres {
+				genres = append(genres, fmt.Sprintf(`{"id": %d, "name": "genre %d"}`, id, id))
+			}
+			_, _ = fmt.Fprintf(w, `{"id": %d, "name": %q, "original_language": "en", "seasons": [%s], "genres": [%s]}`, series.id, series.name, strings.Join(seasons, ","), strings.Join(genres, ","))
 		case strings.HasPrefix(path, base+"/season/"):
 			if series.fail == "season" {
 				w.WriteHeader(http.StatusInternalServerError)
@@ -192,10 +201,11 @@ func TestEpisodeAirDateRealShows(t *testing.T) {
 	}
 }
 
-// TVDB proposes the date and TMDB may only confirm it or stand aside. Every
-// answer TMDB cannot settle — a failed request, an undated episode, a series
-// it cannot be shown to share with TVDB — leaves no date; none of them is
-// taken as agreement.
+// TMDB proposes the date and TVDB may only veto it by dating the same numbers
+// another night. Every answer TMDB cannot settle — a failed request, an
+// undated episode, a series it cannot be shown to be the requested one —
+// leaves no date. TVDB with nothing to say vetoes nothing; TVDB that failed
+// might have vetoed, so it leaves no date either.
 func TestEpisodeAirDateTMDBCrossCheck(t *testing.T) {
 	rawTVDB := map[string]string{"33x43": "2025-10-27"}
 	with := func(edit func(*tmdbSeries)) tmdbSeries { s := rawTMDB; edit(&s); return s }
@@ -227,10 +237,12 @@ func TestEpisodeAirDateTMDBCrossCheck(t *testing.T) {
 		{"TMDB maps no ids at all", ptr(with(func(s *tmdbSeries) { s.tvdbID, s.imdbID = 0, "" })), rawTVDB, http.StatusOK, rawS33E43, ""},
 		{"no TMDB series id", &rawTMDB, rawTVDB, http.StatusOK, withIDs(func(ids *session.AvailReportMeta) { ids.TmdbID = "" }), ""},
 		{"no TMDB client", nil, rawTVDB, http.StatusOK, rawS33E43, ""},
-		{"TVDB holds no such episode", &rawTMDB, nil, http.StatusOK, rawS33E43, ""},
+		{"TVDB holds no such episode", &rawTMDB, nil, http.StatusOK, rawS33E43, "2025-10-27"},
 		{"TVDB failing", &rawTMDB, rawTVDB, http.StatusInternalServerError, rawS33E43, ""},
-		{"TVDB with no date for it", &rawTMDB, map[string]string{"33x43": ""}, http.StatusOK, rawS33E43, ""},
-		{"no TVDB id", &rawTMDB, rawTVDB, http.StatusOK, withIDs(func(ids *session.AvailReportMeta) { ids.TvdbID = "" }), ""},
+		{"TVDB with no date for it", &rawTMDB, map[string]string{"33x43": ""}, http.StatusOK, rawS33E43, "2025-10-27"},
+		{"no TVDB id", &rawTMDB, rawTVDB, http.StatusOK, withIDs(func(ids *session.AvailReportMeta) { ids.TvdbID = "" }), "2025-10-27"},
+		{"no TVDB id, TMDB maps another IMDb id", ptr(with(func(s *tmdbSeries) { s.imdbID = "tt0000001" })), rawTVDB, http.StatusOK, withIDs(func(ids *session.AvailReportMeta) { ids.TvdbID = "" }), ""},
+		{"TVDB names another night", &rawTMDB, map[string]string{"33x43": "2025-10-28"}, http.StatusOK, rawS33E43, ""},
 		{"specials", &rawTMDB, rawTVDB, http.StatusOK, withIDs(func(ids *session.AvailReportMeta) { ids.Season = 0 }), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -246,8 +258,21 @@ func TestEpisodeAirDateTMDBCrossCheck(t *testing.T) {
 		})
 	}
 
-	// Movies never carry one.
+	// Without a TVDB client at all, TMDB's date stands.
 	srv := airedTestServer(t, tvmazeRawS33E43, tmdbSeriesStub(rawTMDB))
+	if got := airDateOf(srv, "series", rawS33E43); got != "2025-10-27" {
+		t.Fatalf("air date without TVDB = %q, want TMDB's 2025-10-27", got)
+	}
+
+	// Nor does a client built without a key — what an install with no TVDB
+	// key runs — count as TVDB failing: its lookups error, but there is no
+	// TVDB to veto, and TMDB's date stands.
+	srv.tvdbClient = tvdb.NewClient("", t.TempDir())
+	if got := airDateOf(srv, "series", rawS33E43); got != "2025-10-27" {
+		t.Fatalf("air date with an unkeyed TVDB client = %q, want TMDB's 2025-10-27", got)
+	}
+
+	// Movies never carry one.
 	srv.tvdbClient, _ = tvdbAirDateStub(t, "76779", "WWE Raw", rawTVDB, http.StatusOK)
 	if got := airDateOf(srv, "movie", rawS33E43); got != "" {
 		t.Fatalf("movie air date = %q, want none", got)
@@ -307,6 +332,23 @@ func TestEpisodeAirDateStaleTMDB(t *testing.T) {
 		{"Kimmel's numbering is settled from the cache",
 			kimmelTMDB, kimmelTMDB,
 			kimmelS24E2524, map[string]string{"24x2524": today}, today, 0},
+		// Without TVDB nothing says how recent a missing episode is; one just
+		// past TMDB's newest is what a cache filled this morning cannot list.
+		{"no TVDB: E158 just past the cached E157, TMDB now dates it",
+			series(s4(map[int]string{157: yesterday})), series(s4(map[int]string{157: yesterday, 158: today})),
+			e158, nil, today, 1},
+		{"no TVDB: E158 just past the cached E157, TMDB still lacks it",
+			series(s4(map[int]string{157: yesterday})), series(s4(map[int]string{157: yesterday})),
+			e158, nil, "", 1},
+		{"no TVDB: a new season TMDB now lists",
+			series(s4(map[int]string{157: yesterday})), series(map[int]map[int]string{4: {157: yesterday}, 5: {1: today}}),
+			s5e1, nil, today, 2},
+		{"no TVDB: an episode far past TMDB's newest is not asked about again",
+			series(s4(map[int]string{150: yesterday})), series(s4(map[int]string{150: yesterday, 158: today})),
+			e158, nil, "", 0},
+		{"no TVDB: a gap below TMDB's newest is not asked about again",
+			series(s4(map[int]string{157: yesterday, 159: today})), series(s4(map[int]string{157: yesterday, 158: today, 159: today})),
+			e158, nil, "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var current atomic.Pointer[tmdbSeries]
@@ -319,7 +361,10 @@ func TestEpisodeAirDateStaleTMDB(t *testing.T) {
 				}
 				tmdbSeriesStub(*s)(w, r)
 			})
-			srv.tvdbClient, _ = tvdbAirDateStub(t, tc.ids.TvdbID, tc.cached.name, tc.tvdb, http.StatusOK)
+			// No TVDB answers at all (nil): nothing dates the episode.
+			if tc.tvdb != nil {
+				srv.tvdbClient, _ = tvdbAirDateStub(t, tc.ids.TvdbID, tc.cached.name, tc.tvdb, http.StatusOK)
+			}
 			// Yesterday's cache: what search resolution and the unaired gate read.
 			_, _ = srv.tmdbClient.GetTVDetails(tc.cached.id)
 			_, _ = srv.tmdbClient.GetTVSeasonDetails(tc.cached.id, tc.ids.Season)
@@ -465,6 +510,106 @@ func TestBuildRawSearchResultSkipsAirDateWhenCertificationBlocks(t *testing.T) {
 	}
 }
 
+// smackdownTMDB is WWE SmackDown as TMDB numbers it for this test: season 28
+// is 2026, as Stremio asks for it. Indexers file the show by its air date
+// (season=2026, episode 102 for 2 January), not by S28E1.
+var smackdownTMDB = tmdbSeries{id: 1549, name: "WWE SmackDown", tvdbID: 75640, imdbID: "tt0227972", seasons: map[int]map[int]string{28: {1: "2026-01-02", 2: "2026-01-09"}}, genres: []int{config.TMDBGenreReality}}
+
+// airDateOnlyIndexer files a daily show the way Newznab indexers do: an
+// air-date request (season=YYYY, ep=MM/DD) finds the night's releases, the
+// request's own S28E1 finds nothing. It records the scope of every request.
+type airDateOnlyIndexer struct {
+	releases []string
+	mu       sync.Mutex
+	asked    []string
+}
+
+func (d *airDateOnlyIndexer) Search(_ context.Context, req indexer.SearchRequest) (*indexer.SearchResponse, error) {
+	d.mu.Lock()
+	d.asked = append(d.asked, req.SearchMode+"·"+req.SeriesSearchScope)
+	d.mu.Unlock()
+	if req.SeriesSearchScope != config.SeriesSearchScopeAirDate || req.AirDate != "2026-01-02" {
+		return &indexer.SearchResponse{}, nil
+	}
+	return dailyIndexer(d.releases).Search(context.Background(), req)
+}
+func (*airDateOnlyIndexer) Name() string                                        { return "Treasure" }
+func (*airDateOnlyIndexer) GetUsage() indexer.Usage                             { return indexer.Usage{} }
+func (*airDateOnlyIndexer) Ping(context.Context) error                          { return nil }
+func (*airDateOnlyIndexer) DownloadNZB(context.Context, string) ([]byte, error) { return nil, nil }
+
+// End to end: a TV plan with an air-date row after the stock rows finds WWE
+// SmackDown's S28E1 by TMDB's date, with TVDB holding no such episode (no
+// veto), and accepts only that night's date-named releases. The air-date row
+// runs only once every numbered row has come back empty.
+func TestBuildRawSearchResultAsksDailyShowByAirDate(t *testing.T) {
+	srv, _ := dailySearchServer(t, nil, smackdownTMDB, "75640", nil)
+	plan := config.DefaultTVPlan("TV")
+	plan.Attempts = append(plan.Attempts, config.SearchAttempt{Address: config.SearchAddressID, Target: config.SearchTargetAirDate})
+	srv.config.SeriesSearchQueries = []config.SearchQueryConfig{plan}
+	idx := &airDateOnlyIndexer{releases: []string{
+		"WWE.Friday.Night.Smackdown.2026.01.02.German.1080p.HDTV.x264-SPORTY",
+		"WWE.SmackDown.2026.01.02.1080p.WEB.h264-HEEL",
+		"WWE.SmackDown.2026.01.09.1080p.WEB.h264-HEEL",
+	}}
+	srv.indexer = idx
+	stream := &auth.Stream{Username: "daily", SeriesSearchQueries: []string{"TV"}}
+
+	raw, err := srv.buildRawSearchResult(t.Context(), "series", "tvdb:75640:28:1", stream)
+	if err != nil {
+		t.Fatalf("buildRawSearchResult() error = %v", err)
+	}
+	if raw.Params.ContentIDs.AirDate != "2026-01-02" {
+		t.Fatalf("ContentIDs.AirDate = %q, want TMDB's 2026-01-02", raw.Params.ContentIDs.AirDate)
+	}
+	want := []string{
+		"WWE.Friday.Night.Smackdown.2026.01.02.German.1080p.HDTV.x264-SPORTY",
+		"WWE.SmackDown.2026.01.02.1080p.WEB.h264-HEEL",
+	}
+	got := rawTitles(t, raw)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("releases = %q, want %q", got, want)
+	}
+	idx.mu.Lock()
+	asked := slices.Clone(idx.asked)
+	idx.mu.Unlock()
+	if len(asked) == 0 || asked[len(asked)-1] != "id·"+config.SeriesSearchScopeAirDate {
+		t.Fatalf("requests = %q, want the air-date request last", asked)
+	}
+	if n := slices.Index(asked, "id·"+config.SeriesSearchScopeAirDate); n != len(asked)-1 {
+		t.Fatalf("requests = %q, want exactly one air-date request", asked)
+	}
+}
+
+// The same plan never asks a series outside the air-date row's genres by date,
+// dated episode or not: a drama is numbered, and its date only spends a request.
+func TestBuildRawSearchResultSkipsAirDateForOtherGenres(t *testing.T) {
+	drama := smackdownTMDB
+	drama.genres = []int{18}
+	srv, _ := dailySearchServer(t, nil, drama, "75640", nil)
+	plan := config.DefaultTVPlan("TV")
+	plan.Attempts = append(plan.Attempts, config.SearchAttempt{Address: config.SearchAddressID, Target: config.SearchTargetAirDate})
+	srv.config.SeriesSearchQueries = []config.SearchQueryConfig{plan}
+	idx := &airDateOnlyIndexer{releases: []string{"WWE.SmackDown.2026.01.02.1080p.WEB.h264-HEEL"}}
+	srv.indexer = idx
+	stream := &auth.Stream{Username: "daily", SeriesSearchQueries: []string{"TV"}}
+
+	raw, err := srv.buildRawSearchResult(t.Context(), "series", "tvdb:75640:28:1", stream)
+	if err != nil {
+		t.Fatalf("buildRawSearchResult() error = %v", err)
+	}
+	if raw.Params.ContentIDs.AirDate != "2026-01-02" {
+		t.Fatalf("ContentIDs.AirDate = %q, want 2026-01-02: the genre gates the request, not the date", raw.Params.ContentIDs.AirDate)
+	}
+	idx.mu.Lock()
+	asked := slices.Clone(idx.asked)
+	idx.mu.Unlock()
+	if len(asked) == 0 || slices.Contains(asked, "id·"+config.SeriesSearchScopeAirDate) {
+		t.Fatalf("requests = %q, want the numbered ones and no air-date request", asked)
+	}
+}
+
 func mustDay(t *testing.T, s string) time.Time {
 	t.Helper()
 	w, ok := dateWindow(s)
@@ -483,4 +628,21 @@ func airDateOf(srv *Server, contentType string, ids *session.AvailReportMeta) st
 	copied := *ids
 	srv.settleEpisodeNumbering(contentType, &copied)
 	return copied.AirDate
+}
+
+// A title air-date attempt puts the date after the title, and the series' year
+// between them only when the attempt asks for it ("+ year").
+func TestAirDateQueriesHonourTheYearOption(t *testing.T) {
+	params := &query.SearchParams{Metadata: &query.ResolvedSearchMetadata{
+		TVDetails: &tmdb.TVDetails{Name: "WWE SmackDown", OriginalLanguage: "en", FirstAirDate: "1999-04-29"},
+	}}
+	if got := airDateQueries(params, "", false, "2026-01-02"); len(got) == 0 || got[0] != "WWE SmackDown 2026 01 02" {
+		t.Fatalf("queries without year = %q, want WWE SmackDown 2026 01 02 first", got)
+	}
+	if got := airDateQueries(params, "", true, "2026-01-02"); len(got) == 0 || got[0] != "WWE SmackDown 1999 2026 01 02" {
+		t.Fatalf("queries with year = %q, want WWE SmackDown 1999 2026 01 02 first", got)
+	}
+	if got := airDateQueries(params, "", false, ""); got != nil {
+		t.Fatalf("queries without a date = %q, want none", got)
+	}
 }
