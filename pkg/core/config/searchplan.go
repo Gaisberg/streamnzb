@@ -1,6 +1,8 @@
 package config
 
 import (
+	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -22,12 +24,15 @@ const (
 
 	// SearchTargetEpisode asks for one episode, SearchTargetSeason for the
 	// whole season, SearchTargetSeries for the series alone (title or id, no
-	// season or episode), and SearchTargetAbsolute for the anime absolute
-	// episode number ("One Piece 63"). Movie plans carry no target.
+	// season or episode), SearchTargetAbsolute for the anime absolute
+	// episode number ("One Piece 63"), and SearchTargetAirDate for the
+	// episode's air date, the way indexers file daily shows (season=2026,
+	// ep=01/02 for 2 January 2026). Movie plans carry no target.
 	SearchTargetEpisode  = "episode"
 	SearchTargetSeason   = "season"
 	SearchTargetSeries   = "series"
 	SearchTargetAbsolute = "absolute"
+	SearchTargetAirDate  = "air_date"
 
 	// SearchStopFirstHit stops the plan at the first attempt that matched
 	// anything; SearchStopEnoughHits keeps going until the attempts so far
@@ -64,6 +69,70 @@ type SearchAttempt struct {
 	// id attempt names an id, and carries no year. Whether a release's year
 	// has to match is Acceptance.Year, a separate question.
 	Year *bool `json:"year,omitempty"`
+	// Genres are the TMDB TV genre ids an air-date attempt runs for, on
+	// air-date attempts only: a series with none of them is not asked by date.
+	// Nil is DefaultAirDateGenres; an empty list runs it for every series.
+	Genres *[]int `json:"genres,omitempty"`
+}
+
+// TMDB's TV genre ids the stock air-date attempt runs for. Date-named releases
+// are what talk, news and reality shows — wrestling among them — are filed
+// under; a scripted drama or an anime is numbered, and asking it by date only
+// spends a request.
+const (
+	TMDBGenreNews    = 10763
+	TMDBGenreReality = 10764
+	TMDBGenreTalk    = 10767
+)
+
+// DefaultAirDateGenres is the genres an air-date attempt that names none runs
+// for.
+func DefaultAirDateGenres() []int {
+	return []int{TMDBGenreTalk, TMDBGenreNews, TMDBGenreReality}
+}
+
+// AirDateGenres is the genres the attempt runs for: its own, or the default
+// when it names none. Empty means every series.
+func (a SearchAttempt) AirDateGenres() []int {
+	if a.Genres == nil {
+		return DefaultAirDateGenres()
+	}
+	return *a.Genres
+}
+
+// RunsForGenres reports whether an air-date attempt runs for a series with
+// these TMDB genres. known is false when TMDB told us nothing about the
+// series; only an attempt open to every series runs then.
+func (a SearchAttempt) RunsForGenres(genres []int, known bool) bool {
+	allowed := a.AirDateGenres()
+	if len(allowed) == 0 {
+		return true
+	}
+	if !known {
+		return false
+	}
+	return slices.ContainsFunc(genres, func(genre int) bool { return slices.Contains(allowed, genre) })
+}
+
+// airDateGenreSet is the attempt's effective genres sorted, so two rows naming
+// the same genres in another order are one question.
+func airDateGenreSet(a SearchAttempt) []int {
+	return slices.Sorted(slices.Values(a.AirDateGenres()))
+}
+
+// normalizeGenres keeps the positive ids, each once, in the order given. The
+// list itself is kept even when empty: empty and absent mean different things.
+func normalizeGenres(genres *[]int) *[]int {
+	if genres == nil {
+		return nil
+	}
+	out := make([]int, 0, len(*genres))
+	for _, genre := range *genres {
+		if genre > 0 && !slices.Contains(out, genre) {
+			out = append(out, genre)
+		}
+	}
+	return &out
 }
 
 // SearchAcceptance is what counts as a match, and applies to every attempt in
@@ -111,7 +180,7 @@ func NormalizeSearchAddress(address string) string {
 	return SearchAddressTitle
 }
 
-// NormalizeSearchTarget maps a raw target to one of the four; anything else is
+// NormalizeSearchTarget maps a raw target to one of the five; anything else is
 // the episode, the narrowest and the default.
 func NormalizeSearchTarget(target string) string {
 	switch strings.ToLower(strings.TrimSpace(target)) {
@@ -121,6 +190,8 @@ func NormalizeSearchTarget(target string) string {
 		return SearchTargetSeries
 	case SearchTargetAbsolute:
 		return SearchTargetAbsolute
+	case SearchTargetAirDate:
+		return SearchTargetAirDate
 	}
 	return SearchTargetEpisode
 }
@@ -169,6 +240,9 @@ func (a SearchAttempt) Normalized(isSeries bool) SearchAttempt {
 	if isSeries {
 		out.Target = NormalizeSearchTarget(a.Target)
 	}
+	if out.Target == SearchTargetAirDate {
+		out.Genres = normalizeGenres(a.Genres)
+	}
 	if out.Address == SearchAddressTitle {
 		language := a.TitleLanguage()
 		out.Title = &language
@@ -191,7 +265,9 @@ func (a SearchAttempt) Label() string {
 
 // NormalizeSearchAttempts settles every attempt and drops exact duplicates —
 // two identical attempts would be one wasted indexer round trip, never a
-// fallback.
+// fallback. Air-date rows for different genres are not duplicates: the
+// genres decide which series a row runs for, not what it asks, and the
+// second row is the only one to run for series outside the first's genres.
 func NormalizeSearchAttempts(attempts []SearchAttempt, isSeries bool) []SearchAttempt {
 	if len(attempts) == 0 {
 		return nil
@@ -204,6 +280,9 @@ func NormalizeSearchAttempts(attempts []SearchAttempt, isSeries bool) []SearchAt
 		if normalized.YearInQuery() {
 			key += "|year"
 		}
+		if normalized.Target == SearchTargetAirDate {
+			key += "|genres=" + fmt.Sprint(airDateGenreSet(normalized))
+		}
 		if seen[key] {
 			continue
 		}
@@ -215,21 +294,29 @@ func NormalizeSearchAttempts(attempts []SearchAttempt, isSeries bool) []SearchAt
 
 // SearchPlanContext is what the executor knows about one request that the plan
 // itself cannot: whether there is a season and episode to aim at, whether the
-// content is anime, and whether the season has finished airing.
+// content is anime, whether the episode has a settled air date, and whether
+// the season has finished airing.
 type SearchPlanContext struct {
-	IsSeries        bool
-	HasSeason       bool
-	HasEpisode      bool
-	IsAnime         bool
-	HasAbsolute     bool
+	IsSeries    bool
+	HasSeason   bool
+	HasEpisode  bool
+	IsAnime     bool
+	HasAbsolute bool
+	HasAirDate  bool
+	// Genres are the series' TMDB genre ids, and GenresKnown whether TMDB
+	// answered for the series at all; an air-date attempt runs only for the
+	// genres it names.
+	Genres          []int
+	GenresKnown     bool
 	SeasonCompleted bool
 }
 
 // SearchPlanAttempts is the attempts to actually run, in order.
 //
 // It drops what this request cannot use rather than dispatching a query that
-// cannot match: an absolute attempt for non-anime, an episode attempt with no
-// episode. It also collapses attempts that would ask the same question — with
+// cannot match: an absolute attempt for non-anime, an air-date attempt for an
+// episode with no settled air date or of a series outside the attempt's
+// genres, an episode attempt with no episode. It also collapses attempts that would ask the same question — with
 // no episode number an episode attempt *is* a season attempt — because a
 // duplicate round trip is not a fallback.
 func (sq *SearchQueryConfig) SearchPlanAttempts(ctx SearchPlanContext) []SearchAttempt {
@@ -249,6 +336,15 @@ func (sq *SearchQueryConfig) SearchPlanAttempts(ctx SearchPlanContext) []SearchA
 		if attempt.Target == SearchTargetAbsolute {
 			// The absolute number is how anime is named, and nothing else.
 			if !ctx.IsAnime || !ctx.HasAbsolute || attempt.Address == SearchAddressID {
+				continue
+			}
+			usable = append(usable, attempt)
+			continue
+		}
+		if attempt.Target == SearchTargetAirDate {
+			// Asking by a date nobody settled would ask for another night,
+			// and asking a numbered show by date only spends a request.
+			if !ctx.HasAirDate || !attempt.RunsForGenres(ctx.Genres, ctx.GenresKnown) {
 				continue
 			}
 			usable = append(usable, attempt)

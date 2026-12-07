@@ -767,6 +767,60 @@ func TestSearchTVIDModeKeepsTVSearchParams(t *testing.T) {
 	}
 }
 
+// An air-date attempt asks for a daily show the way indexers file it: the
+// year as the season and the month/day as the episode (WWE SmackDown's
+// 2 January 2026 is season=2026&ep=01/02), never the request's own S28E1.
+// Without a date it asks nothing, rather than the whole series.
+func TestSearchTVAirDateScopeSendsYearAndMonthDay(t *testing.T) {
+	var gotQuery url.Values
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		gotQuery = r.URL.Query()
+		w.Header().Set("Content-Type", "application/xml")
+		fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel></channel></rss>`)
+	}))
+	defer server.Close()
+
+	client := NewClient(config.IndexerConfig{
+		Name:   "MockIndexer",
+		URL:    server.URL,
+		APIKey: "test-api-key",
+	}, nil)
+	client.caps = &indexer.Caps{Searching: indexer.CapsSearching{TVSearch: true}}
+
+	req := indexer.SearchRequest{
+		Cat:               "5000",
+		TVDBID:            "75640",
+		Season:            "28",
+		Episode:           "1",
+		AirDate:           "2026-01-02",
+		SeriesSearchScope: config.SeriesSearchScopeAirDate,
+		SearchMode:        "id",
+	}
+	if _, err := client.Search(context.Background(), req); err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	if got := gotQuery.Get("t"); got != "tvsearch" {
+		t.Fatalf("t = %q, want tvsearch", got)
+	}
+	if got := gotQuery.Get("season"); got != "2026" {
+		t.Fatalf("season = %q, want 2026", got)
+	}
+	if got := gotQuery.Get("ep"); got != "01/02" {
+		t.Fatalf("ep = %q, want 01/02", got)
+	}
+
+	req.AirDate = ""
+	requests = 0
+	if _, err := client.Search(context.Background(), req); err != nil {
+		t.Fatalf("Search() without a date error = %v", err)
+	}
+	if requests != 0 {
+		t.Fatalf("an air-date search without a date reached the indexer %d time(s), want none", requests)
+	}
+}
+
 func TestSearchTVIDModeUsesIMDbIDWhenCapsSupportIt(t *testing.T) {
 	var gotQuery url.Values
 	requests := 0

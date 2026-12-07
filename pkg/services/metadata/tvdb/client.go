@@ -94,6 +94,13 @@ func NewClient(apiKey, dataDir string) *Client {
 	return NewClientWithCache(apiKey, dataDir, nil)
 }
 
+// Configured reports whether the client has a key to ask TVDB with. A client
+// is built even without one, and every lookup then fails; callers that treat
+// an absent TVDB differently from a failing one check this first.
+func (c *Client) Configured() bool {
+	return c != nil && c.apiKey != ""
+}
+
 // NewClientWithCache builds a client backed by the shared persistent response
 // cache. A nil cache degrades to in-memory-only caching.
 func NewClientWithCache(apiKey, dataDir string, cache *metacache.Cache) *Client {

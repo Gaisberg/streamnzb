@@ -70,6 +70,10 @@ const (
 	SeriesSearchScopeSeasonEpisode = "season_episode"
 	SeriesSearchScopeSeason        = "season"
 	SeriesSearchScopeNone          = "none"
+	// SeriesSearchScopeAirDate asks for the episode by its air date, the way
+	// indexers file daily shows: season is the year, episode the month and
+	// day (season=2026&ep=01/02). See ParseAirDateTerms.
+	SeriesSearchScopeAirDate = "air_date"
 	// SeriesSearchScopeEpisodeThenSeason and SeriesSearchScopeDynamic are
 	// the pre-plan schema's two adaptive scopes. They named an ordered pair of
 	// the concrete scopes above, which a plan's attempt list says outright, so
@@ -758,7 +762,8 @@ func NormalizeSeriesSearchScope(scope string) string {
 	switch strings.ToLower(strings.TrimSpace(scope)) {
 	case SeriesSearchScopeSeasonEpisode,
 		SeriesSearchScopeSeason,
-		SeriesSearchScopeNone:
+		SeriesSearchScopeNone,
+		SeriesSearchScopeAirDate:
 		return strings.ToLower(strings.TrimSpace(scope))
 	case legacySeriesSearchScopeAbsolute,
 		legacySeriesSearchScopeEpisodeParam,
@@ -799,18 +804,24 @@ func SeriesSearchScopeUsesSeasonParams(scope, searchMode string) bool {
 		return false
 	}
 	switch NormalizeSeriesSearchScope(scope) {
-	case SeriesSearchScopeSeasonEpisode, SeriesSearchScopeSeason:
+	case SeriesSearchScopeSeasonEpisode, SeriesSearchScopeSeason, SeriesSearchScopeAirDate:
 		return true
 	default:
 		return false
 	}
 }
 
-func SeriesSearchScopeSearchTarget(scope, searchMode, season, episode string) (string, string) {
+// SeriesSearchScopeSearchTarget is the season and episode an id search sends
+// for the scope. An air-date scope sends airDate's year and month/day in
+// place of the request's own numbers, and nothing when there is no date.
+func SeriesSearchScopeSearchTarget(scope, searchMode, season, episode, airDate string) (string, string) {
 	if !SeriesSearchScopeUsesSeasonParams(scope, searchMode) {
 		return "", ""
 	}
 	switch NormalizeSeriesSearchScope(scope) {
+	case SeriesSearchScopeAirDate:
+		terms, _ := ParseAirDateTerms(airDate)
+		return terms.Season, terms.Episode
 	case SeriesSearchScopeSeasonEpisode:
 		return strings.TrimSpace(season), strings.TrimSpace(episode)
 	case SeriesSearchScopeSeason:
@@ -818,6 +829,28 @@ func SeriesSearchScopeSearchTarget(scope, searchMode, season, episode string) (s
 	default:
 		return "", ""
 	}
+}
+
+// AirDateTerms is how a daily show's air date (YYYY-MM-DD) is asked for: by id
+// as the year and the month and day as MM/DD — the newznab convention Sonarr
+// uses for daily series, which indexers that number such episodes 102 for 2
+// January resolve the same way — and by title as "2026 01 02", spaced as
+// normalized query text is.
+type AirDateTerms struct {
+	Season  string
+	Episode string
+	Text    string
+}
+
+// ParseAirDateTerms is the terms for airDate, and false for anything that is
+// not a valid date. It is the one place an air date becomes a query, so the id
+// request, the title request and the log say the same thing.
+func ParseAirDateTerms(airDate string) (AirDateTerms, bool) {
+	d, err := time.Parse(time.DateOnly, strings.TrimSpace(airDate))
+	if err != nil {
+		return AirDateTerms{}, false
+	}
+	return AirDateTerms{Season: d.Format("2006"), Episode: d.Format("01/02"), Text: d.Format("2006 01 02")}, true
 }
 
 type Config struct {

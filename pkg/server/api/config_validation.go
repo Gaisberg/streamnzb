@@ -567,9 +567,10 @@ func (s *Server) validateConfigWithPlan(cfg *config.Config, plan configValidatio
 				}
 				switch strings.ToLower(strings.TrimSpace(attempt.Target)) {
 				case config.SearchTargetEpisode, config.SearchTargetSeason,
-					config.SearchTargetSeries, config.SearchTargetAbsolute:
+					config.SearchTargetSeries, config.SearchTargetAbsolute,
+					config.SearchTargetAirDate:
 				default:
-					errors[field+".target"] = "Target must be episode, season, series, or absolute"
+					errors[field+".target"] = "Target must be episode, season, series, absolute, or air_date"
 				}
 				if config.NormalizeSearchAddress(attempt.Address) == config.SearchAddressID &&
 					config.NormalizeSearchTarget(attempt.Target) == config.SearchTargetAbsolute {

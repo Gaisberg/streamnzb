@@ -9,8 +9,11 @@ import {
   STOP_ENOUGH_HITS,
   STOP_FIRST_HIT,
   TARGET_ABSOLUTE,
+  TARGET_AIR_DATE,
   TARGET_EPISODE,
   TARGET_SEASON,
+  DEFAULT_AIR_DATE_GENRES,
+  airDateGenres,
   attemptLabel,
   attemptsInRunOrder,
   duplicateAttemptSources,
@@ -43,6 +46,22 @@ describe('normalizeAttempt', () => {
       .toEqual({ address: ADDRESS_TITLE, target: TARGET_ABSOLUTE, title: 'en-US', year: true })
   })
 
+  it('keeps an air-date attempt, by id or by title', () => {
+    expect(normalizeAttempt({ address: 'id', target: 'AIR_DATE' }, 'series'))
+      .toEqual({ address: ADDRESS_ID, target: TARGET_AIR_DATE })
+    expect(attemptLabel(normalizeAttempt({ address: 'title', target: 'air_date', title: 'en-US' }, 'series'), 'series'))
+      .toBe('Title · Air date')
+  })
+
+  it('keeps the genres of an air-date attempt only, and none named apart from an empty list', () => {
+    expect(normalizeAttempt({ address: 'id', target: 'air_date', genres: [10767, '10763', 0, 10767, -1] }, 'series'))
+      .toEqual({ address: ADDRESS_ID, target: TARGET_AIR_DATE, genres: [10767, 10763] })
+    expect(normalizeAttempt({ address: 'id', target: 'episode', genres: [10767] }, 'series'))
+      .toEqual({ address: ADDRESS_ID, target: TARGET_EPISODE })
+    expect(airDateGenres(normalizeAttempt({ address: 'id', target: 'air_date' }, 'series'))).toEqual(DEFAULT_AIR_DATE_GENRES)
+    expect(airDateGenres(normalizeAttempt({ address: 'id', target: 'air_date', genres: [] }, 'series'))).toEqual([])
+  })
+
   it('falls back to a title attempt for anything unrecognized', () => {
     expect(normalizeAttempt({ address: 'carrier-pigeon' }, 'movie').address).toBe(ADDRESS_TITLE)
     expect(normalizeAttempt({ address: 'id', target: 'nonsense' }, 'series').target).toBe(TARGET_EPISODE)
@@ -50,6 +69,20 @@ describe('normalizeAttempt', () => {
 })
 
 describe('normalizeAttempts', () => {
+  it('keeps air-date rows for other genres, and drops the same genres in another order', () => {
+    const rows = [
+      { address: 'id', target: 'air_date', genres: [10767] },
+      { address: 'title', target: 'episode' },
+      { address: 'id', target: 'air_date', genres: [10764] },
+      { address: 'id', target: 'air_date' },
+      { address: 'id', target: 'air_date', genres: [10764, 10763, 10767] },
+      { address: 'id', target: 'air_date', genres: [] },
+    ]
+    expect(normalizeAttempts(rows, 'series').map((row) => row.genres)).toEqual([[10767], undefined, [10764], undefined, []])
+    const duplicates = duplicateAttemptSources(rows, 'series')
+    expect([...duplicates]).toEqual([[4, 3]])
+  })
+
   it('drops twins, which would be a wasted round trip rather than a fallback', () => {
     const attempts = normalizeAttempts([
       { address: 'id', target: 'episode' },
@@ -116,6 +149,11 @@ describe('nextAttempt', () => {
       { address: ADDRESS_TITLE, target: 'series', title: 'en-US' },
       { address: ADDRESS_TITLE, target: TARGET_ABSOLUTE, title: 'en-US' },
     ]
+    expect(attemptLabel(nextAttempt(asked, 'series'), 'series')).toBe('ID · Air date')
+    asked.push(
+      { address: ADDRESS_ID, target: TARGET_AIR_DATE },
+      { address: ADDRESS_TITLE, target: TARGET_AIR_DATE, title: 'en-US' },
+    )
     expect(attemptLabel(nextAttempt(asked, 'series'), 'series')).toBe('ID · Episode')
   })
 
