@@ -1,5 +1,55 @@
 # Changelog
 
+## [6.6.0](https://github.com/Gaisberg/streamnzb/compare/v6.5.0...v6.6.0) (2026-12-07)
+
+
+### Features
+
+* **catalogs:** offer a genre filter on TMDB and Kitsu catalog rows ([a90860e](https://github.com/Gaisberg/streamnzb/commit/a90860ea52eb5bef84c0494163b6c16b8caab015)), closes [#437](https://github.com/Gaisberg/streamnzb/issues/437)
+* **jellyfin:** support full custom result formatting ([#445](https://github.com/Gaisberg/streamnzb/issues/445)) ([b75bb39](https://github.com/Gaisberg/streamnzb/commit/b75bb3950113cbed22be90656f0def54419de1cf))
+* **jellyfin:** support user item ratings ([#425](https://github.com/Gaisberg/streamnzb/issues/425)) ([13e0906](https://github.com/Gaisberg/streamnzb/commit/13e0906a363dec1940c17345076b3ad7e2fec10b))
+* **nfs:** export the library and support SABnzbd-compatible imports ([035985d](https://github.com/Gaisberg/streamnzb/commit/035985da54e460a5862ed5271364be1c152c7a5b))
+* **providers:** add subscription expiry reminders ([09b3417](https://github.com/Gaisberg/streamnzb/commit/09b3417a6b7fff531d38bac77d08471a3f9170e3))
+* **sabnzbd:** advertise configured and learned categories ([3c5c404](https://github.com/Gaisberg/streamnzb/commit/3c5c40472cf8b775d0a413029e8ab9d976e8a1b8))
+* **sabnzbd:** census every article of an ingested file before calling it complete ([f3ddc7c](https://github.com/Gaisberg/streamnzb/commit/f3ddc7cc9633e6a1cec147905f927e4ef615b31a))
+* **sabnzbd:** import multi-video season packs and track download jobs ([d9b7719](https://github.com/Gaisberg/streamnzb/commit/d9b771901036d3af466ae9ec3e64676bc5681a2c))
+* **sabnzbd:** report census progress to the download client as the bar ([137ed85](https://github.com/Gaisberg/streamnzb/commit/137ed85c1edc3dbe1064976d1fecd913d5d38553))
+* **search:** ask daily shows by air date ([#439](https://github.com/Gaisberg/streamnzb/issues/439)) ([31a014b](https://github.com/Gaisberg/streamnzb/commit/31a014bf839b4ec74213513b1b3bcf6b1ee9a048)), closes [#438](https://github.com/Gaisberg/streamnzb/issues/438)
+* **ui:** regroup navigation into sections and unify page layouts (Refs [#432](https://github.com/Gaisberg/streamnzb/issues/432)) ([59f070e](https://github.com/Gaisberg/streamnzb/commit/59f070e931c78f59f9225c3475e61fd51f504803))
+
+
+### Bug Fixes
+
+* **api:** validate config writes and harden auth, sessions, downloads and library deletes ([1c46f17](https://github.com/Gaisberg/streamnzb/commit/1c46f1793289975b434e79e021beafd47ce4de6e))
+* **ebml:** preserve first-pass consistency across repaired holes ([#412](https://github.com/Gaisberg/streamnzb/issues/412)) ([43b2def](https://github.com/Gaisberg/streamnzb/commit/43b2defc99b38b62200bc2af6d05c1248d8471c9)), closes [#411](https://github.com/Gaisberg/streamnzb/issues/411)
+* **ebml:** serve a Void header that runs past a hole the same from every range ([7574236](https://github.com/Gaisberg/streamnzb/commit/75742368db2c731801435dd93fecc160db8ed1fb)), closes [#421](https://github.com/Gaisberg/streamnzb/issues/421)
+* **ffprobe:** serve open-ended probe ranges to the end of the stream ([2eef96a](https://github.com/Gaisberg/streamnzb/commit/2eef96aad9e0251e360e4b2c63ef7c730d02b01c))
+* **health:** stop re-probing disabled indexers and providers ([22c2501](https://github.com/Gaisberg/streamnzb/commit/22c250197eabf1b574b304198d4ef3df08099941))
+* **jellyfin:** handle CORS preflight and cross-origin requests (Refs [#431](https://github.com/Gaisberg/streamnzb/issues/431)) ([#433](https://github.com/Gaisberg/streamnzb/issues/433)) ([3cda353](https://github.com/Gaisberg/streamnzb/commit/3cda35369d8fa85ac25d5364d6a45e403d83dff1))
+* **library:** apply sweep results only to the verified snapshot ([#430](https://github.com/Gaisberg/streamnzb/issues/430)) ([efce8fd](https://github.com/Gaisberg/streamnzb/commit/efce8fd0b82cbc8b278fb0fbca98b254d03d2fad))
+* **library:** never evict a row a download-client folder still exports ([cd28ac4](https://github.com/Gaisberg/streamnzb/commit/cd28ac46569f295286401d963ba5e9266e5b609f))
+* **metrics:** prune dashboard samples by the NZB history retention ([1cc8622](https://github.com/Gaisberg/streamnzb/commit/1cc862262fd25f9c202fc5d18e95c35d05785478))
+* **par2:** initialize GF16 once on cold reconstruction ([#429](https://github.com/Gaisberg/streamnzb/issues/429)) ([1574a4d](https://github.com/Gaisberg/streamnzb/commit/1574a4da3845e26ecca4d68075629a33a73ab135))
+* **playback:** census split 7z volumes and skip PAR2-rebuilt ones ([483930a](https://github.com/Gaisberg/streamnzb/commit/483930adfcf02a0d6130c65bdea71d43a97aedd8))
+* **playback:** count total served time toward the good threshold ([283fa37](https://github.com/Gaisberg/streamnzb/commit/283fa373be1dd8c0a8f172fa0becec974a130e3d)), closes [#422](https://github.com/Gaisberg/streamnzb/issues/422)
+* **playback:** keep the next-release stream on the release being played ([9882e52](https://github.com/Gaisberg/streamnzb/commit/9882e52696effa9162ebf1d77c599aec066bda54)), closes [#424](https://github.com/Gaisberg/streamnzb/issues/424)
+* **playback:** recover an evicted slot to the one the user picked (Refs [#413](https://github.com/Gaisberg/streamnzb/issues/413)) ([e56d6b7](https://github.com/Gaisberg/streamnzb/commit/e56d6b7ce6b62ac7aac063027418ef0669a760a1))
+* **release:** treat dotless and non-public hosts as private release URLs ([#415](https://github.com/Gaisberg/streamnzb/issues/415)) ([5186291](https://github.com/Gaisberg/streamnzb/commit/5186291df825c4e9e1f3e417b118352697d6bb58))
+* **sabnzbd:** ingest air-dated releases as series and resolve the episode ([c2e0481](https://github.com/Gaisberg/streamnzb/commit/c2e0481175f17efacc293522c8671733eac88ca5))
+* **sabnzbd:** reject an inconclusive probe for download-client ingests ([04fbea6](https://github.com/Gaisberg/streamnzb/commit/04fbea64c18f906aa5ec742bf333af3818cb4f76))
+* **sabnzbd:** retry jobs that could not be verified instead of failing them ([043ed5a](https://github.com/Gaisberg/streamnzb/commit/043ed5acec01a7839d9e17b5a897d2a5d9195107))
+* **session:** count a play as an active stream only once it has read 8 MiB ([9a2dfee](https://github.com/Gaisberg/streamnzb/commit/9a2dfeefa7f9361884facf59711196ece491fa18))
+* **session:** keep paused streams in live stats while their serve is open ([e4ad400](https://github.com/Gaisberg/streamnzb/commit/e4ad4006cd0edc8eb43d0a2e867b55e65fe32a80)), closes [#423](https://github.com/Gaisberg/streamnzb/issues/423)
+* **stremio:** apply poster overlays to MDBList catalogs ([#416](https://github.com/Gaisberg/streamnzb/issues/416)) ([2f4bce4](https://github.com/Gaisberg/streamnzb/commit/2f4bce4feec886a94f1a02c19384a1aa6d43e71f)), closes [#414](https://github.com/Gaisberg/streamnzb/issues/414)
+* **ui:** tighten mobile spacing and header ([a8c6e32](https://github.com/Gaisberg/streamnzb/commit/a8c6e326d4c5652daa6d7c464db341de48b8cf07))
+* **unpack:** prevent caching interrupted preparation failures (Refs [#424](https://github.com/Gaisberg/streamnzb/issues/424)) ([#440](https://github.com/Gaisberg/streamnzb/issues/440)) ([50592a4](https://github.com/Gaisberg/streamnzb/commit/50592a441fd96b3d7b0e1acb9b70eb6a7a946b99))
+* **usenet:** expose definitive article-missing evidence ([#428](https://github.com/Gaisberg/streamnzb/issues/428)) ([68dfc3c](https://github.com/Gaisberg/streamnzb/commit/68dfc3c25a61f6435dfd488ffb7209fba4bb0447)), closes [#411](https://github.com/Gaisberg/streamnzb/issues/411)
+
+
+### Performance Improvements
+
+* **library:** cover the listing with an index; publish without rebuilding the export tree ([96142c8](https://github.com/Gaisberg/streamnzb/commit/96142c892a4688214bd0d58e563cb7008de5b0f1))
+
 ## [6.5.0](https://github.com/Gaisberg/streamnzb/compare/v6.4.0...v6.5.0) (2026-11-14)
 
 
