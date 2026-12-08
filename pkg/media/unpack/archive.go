@@ -151,7 +151,8 @@ func blueprintMediaName(bp Blueprint) string {
 
 // failedBlueprint is the failure verdict worth caching on the session, or nil
 // when it is not: the caller gave up, or work the verdict leans on was cut short
-// by a cancel or deadline and nothing since has settled it. Replaying such a
+// by a cancel or deadline, or left a pinned entry's volume unread (an incomplete
+// listing), and nothing since has settled it. Replaying such a
 // verdict would fail the next live request for work nobody finished. It is the
 // one place that decides, so every failure return below goes through it.
 func failedBlueprint(ctx context.Context, err error, target EpisodeTarget) Blueprint {

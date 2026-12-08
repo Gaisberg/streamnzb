@@ -380,7 +380,11 @@ func ScanArchive(ctx context.Context, files []UnpackableFile, password string, t
 		bp, err := buildBlueprint(ctx, parts, rarFiles, password, target)
 		if err != nil && errors.Is(err, errPinnedEntryNotInScan) && diagnostics.failedScans > 0 {
 			// The entry may be in a volume that could not be read: no
-			// verdict on whether the archive holds it.
+			// verdict on whether the archive holds it. Left open for the rest
+			// of the attempt: a later pass may never reopen what this one could
+			// not read (another nested candidate, a failed reopen, the nesting
+			// limit, a compressed header, a fallback), and nothing settles it.
+			scan.listing.Store(true)
 			return nil, fmt.Errorf("%w: %d volume header(s) unreadable: %w", ErrArchiveListingIncomplete, diagnostics.failedScans, err)
 		}
 		return bp, err
