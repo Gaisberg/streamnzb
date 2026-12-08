@@ -241,6 +241,26 @@ func TestParseReleaseTitleExpandsLanguageAliases(t *testing.T) {
 			wantAny: []string{"et", "lv", "lt"},
 		},
 		{
+			name:  "benelux expands to nl only, never Belarusian (be)",
+			title: "Movie.2026.BENELUX.1080p.WEB-DL",
+			want:  []string{"nl"},
+		},
+		{
+			name:  "explicit Dutch is unchanged",
+			title: "Some.Movie.2024.1080p.BluRay.DUTCH.x264-RG",
+			want:  []string{"nl"},
+		},
+		{
+			name:    "iberian expands to es pt",
+			title:   "Some.Movie.2024.1080p.BluRay.IBERIAN.x264-RG",
+			wantAny: []string{"es", "pt"},
+		},
+		{
+			name:    "slavic expands to its group",
+			title:   "Some.Movie.2024.1080p.BluRay.SLAVIC.x264-RG",
+			wantAny: []string{"ru", "uk", "pl", "cs", "sk", "bg", "sr", "hr", "sl"},
+		},
+		{
 			name:    "multi expands to fr",
 			title:   "Some.Movie.2024.1080p.BluRay.MULTi.x264-RG",
 			wantAny: []string{"fr"},

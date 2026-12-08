@@ -91,6 +91,25 @@ func TestReleaseLanguageCodesMergesEveryAccount(t *testing.T) {
 	}
 }
 
+// BENELUX names Belgium, the Netherlands and Luxembourg, not Belarusian — "be"
+// is the ISO 639-1 code for that. The stream's languages are what AIOStreams
+// filters on, so an inferred "be" would let a Belarusian filter keep a
+// release nobody dubbed in Belarusian. An indexer that does tag Belarusian
+// still gets it through.
+func TestReleaseLanguageCodesBeneluxIsDutchNotBelarusian(t *testing.T) {
+	cand := languageCandidate("Movie.2026.BENELUX.1080p.WEB-DL")
+	got := releaseLanguageCodes(cand.Release, cand.Metadata, nil)
+	if len(got) != 1 || got[0] != "nl" {
+		t.Errorf("codes = %v, want [nl]", got)
+	}
+
+	tagged := languageCandidate("Movie.2026.BENELUX.1080p.WEB-DL", "Belarusian")
+	got = releaseLanguageCodes(tagged.Release, tagged.Metadata, nil)
+	if len(got) != 2 || got[0] != "be" || got[1] != "nl" {
+		t.Errorf("codes = %v, want [be nl]", got)
+	}
+}
+
 // A library item that was opened knows what its audio tracks are in, and that
 // is the one account of a release's languages nobody has to take on trust. The
 // stream's languages field, its flags and a `"ja" in languages` rule all read

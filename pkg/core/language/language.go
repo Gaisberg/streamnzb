@@ -167,7 +167,7 @@ var LanguageAliases = map[string][]string{
 	"nordic":       {"da", "fi", "no", "sv"},
 	"scandinavian": {"da", "no", "sv"},
 	"baltic":       {"et", "lv", "lt"},
-	"benelux":      {"nl", "be"},
+	"benelux":      {"nl"},
 	"iberian":      {"es", "pt"},
 	"slavic":       {"ru", "uk", "pl", "cs", "sk", "bg", "sr", "hr", "sl"},
 	"multi":        {"fr"},
