@@ -159,15 +159,23 @@ type interruptRecorderKey struct{}
 // errors on the way up (a skipped PAR2 read, a failed volume folded into a
 // count), so a failure verdict cannot be judged from the error it returns.
 //
+// listing is the one other open question a scan can leave: a pinned entry that
+// may sit in a volume whose header could not be read (ErrArchiveListingIncomplete).
+// It stays open for the rest of the attempt, whatever a later pass finds: that
+// pass is not known to have read what the earlier one could not. Unlike the
+// interruption evidence it is never settled, only discarded with the attempt.
+//
 // Recorders nest. The attempt owns the root; a stage whose own result can settle
 // what it saw (the first-volume scan, the numeric 7z signature read) records into a
 // child and decides, once it is done, whether that evidence stays: end(true) drops it,
-// end(false) hands it to the parent. Evidence only ever moves up, and nothing
-// clears a recorder, so a stage can never erase what an earlier stage left in
-// its parent.
+// end(false) hands it to the parent (listing evidence moves either way). Evidence
+// only ever moves up, and nothing
+// clears a recorder's interruption evidence, so a stage can never erase what an
+// earlier stage left in its parent.
 type interruptRecorder struct {
-	parent *interruptRecorder
-	hit    atomic.Bool
+	parent  *interruptRecorder
+	hit     atomic.Bool
+	listing atomic.Bool
 }
 
 func recorderFrom(ctx context.Context) *interruptRecorder {
@@ -195,10 +203,17 @@ func beginStage(ctx context.Context) (context.Context, *interruptRecorder) {
 	return context.WithValue(ctx, interruptRecorderKey{}, r), r
 }
 
-// end closes a stage. resolved says the stage's own outcome settles what it saw;
-// otherwise what it saw is still open and moves to the parent.
+// end closes a stage. resolved says the stage's own outcome settles the
+// interruptions it saw; otherwise they are still open and move to the parent.
+// Listing evidence is never settled by a stage, so it always moves.
 func (r *interruptRecorder) end(resolved bool) {
-	if r != nil && r.parent != nil && !resolved && r.hit.Load() {
+	if r == nil || r.parent == nil {
+		return
+	}
+	if r.listing.Load() {
+		r.parent.listing.Store(true)
+	}
+	if !resolved && r.hit.Load() {
 		r.parent.hit.Store(true)
 	}
 }
@@ -220,7 +235,7 @@ func noteInterrupt(ctx context.Context, err error) error {
 // holds evidence nobody has settled.
 func unresolvedInterrupt(ctx context.Context) bool {
 	for r := recorderFrom(ctx); r != nil; r = r.parent {
-		if r.hit.Load() {
+		if r.hit.Load() || r.listing.Load() {
 			return true
 		}
 	}
