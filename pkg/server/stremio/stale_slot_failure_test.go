@@ -69,7 +69,7 @@ func TestPastEOFVerdictSparesAReplacement(t *testing.T) {
 			for i := 0; i < maxPastEOFRangesBeforeFailover; i++ {
 				w := httptest.NewRecorder()
 				r := httptest.NewRequest("GET", "/play/"+f.slot, nil)
-				answered = f.server.failSlotOnRepeatedPastEOFRanges(w, r, f.stream, resolved, "bytes=5000-", func(string) {})
+				answered = f.server.failSlotOnRepeatedPastEOFRanges(w, r, f.stream, resolved, "bytes=5000-", servedFor("bytes=5000-", resolved.size), func(string) {})
 			}
 			if !answered {
 				t.Fatal("the threshold request should still be answered")

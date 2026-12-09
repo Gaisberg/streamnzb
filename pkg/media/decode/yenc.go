@@ -54,7 +54,8 @@ func DecodeToBytes(r io.Reader) (*Frame, error) {
 // one more reason the ENCODED size is the right capacity. Zero means unknown
 // and falls back to a typical article size.
 func DecodeToBytesSized(r io.Reader, sizeHint int64) (*Frame, error) {
-	dec := rapidyenc.NewDecoder(r)
+	rr := &readErrReader{Reader: r}
+	dec := rapidyenc.NewDecoder(rr)
 	if sizeHint <= 0 {
 		sizeHint = defaultDecodeSizeHint
 	}
@@ -87,6 +88,12 @@ func DecodeToBytesSized(r io.Reader, sizeHint int64) (*Frame, error) {
 	if errors.Is(err, io.EOF) {
 		return frameWithMeta(dec, buf, n), nil
 	}
+	// The decoder words a failed read as damage it found in what it got. A reader
+	// that failed is not damage: the cause is the transport's, so it is returned as
+	// it was and never typed corrupt. Only a body that ended cleanly can be damaged.
+	if rr.err != nil {
+		return nil, rr.err
+	}
 	err = classify(err)
 	var mismatch *SizeMismatchError
 	if errors.As(err, &mismatch) {
@@ -111,6 +118,20 @@ func DecodeToBytesSized(r io.Reader, sizeHint int64) (*Frame, error) {
 		}
 	}
 	return nil, err
+}
+
+// readErrReader remembers the first error its source returned other than io.EOF.
+type readErrReader struct {
+	io.Reader
+	err error
+}
+
+func (r *readErrReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF && r.err == nil {
+		r.err = err
+	}
+	return n, err
 }
 
 // frameWithMeta builds the decoded frame plus the yEnc header geometry. A

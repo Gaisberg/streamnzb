@@ -15,6 +15,38 @@ import (
 // Callers treat it as evidence the release itself is bad, not a transient blip.
 var ErrTooManyZeroFills = errors.New("too many failed segments")
 
+// Segment retrieval verdicts. A failed fetch of a real article carries at most
+// one, as a wrapper that keeps the original error text and chain intact, so
+// errors.Is picks the verdict while the cause stays available to diagnostics.
+// Corruption (errors.Is(err, decode.ErrCorrupt)), budget exhaustion (ErrTooManyZeroFills) and
+// cancellation (context errors) keep their own existing markers and are never
+// tagged here.
+var (
+	// ErrSegmentInconclusive marks a retrieval that did not prove the article
+	// gone: a timeout, an outage, a checkout failure, an unverified or partial
+	// 430. The bytes may well exist, so nothing is zero-filled and nothing is
+	// condemned; the read fails and a retry or another source may succeed.
+	ErrSegmentInconclusive = errors.New("segment retrieval inconclusive")
+	// ErrSegmentMissing marks an article proven absent: the pool attested a
+	// 430 from every provider in the caller's configuration
+	// (pool.ErrArticleMissingEverywhere). It is attached to fatal outcomes
+	// only; an admitted hole is not an error.
+	ErrSegmentMissing = errors.New("segment article missing on every provider")
+	// ErrSegmentNotInNZB marks a segment the NZB itself never carried (a
+	// numbering gap or a blank message id). No provider is involved.
+	ErrSegmentNotInNZB = errors.New("segment article missing from NZB")
+)
+
+// segmentVerdictError attaches a verdict to err without changing its text or
+// hiding what it wraps.
+type segmentVerdictError struct{ verdict, err error }
+
+func (e *segmentVerdictError) Error() string        { return e.err.Error() }
+func (e *segmentVerdictError) Unwrap() error        { return e.err }
+func (e *segmentVerdictError) Is(target error) bool { return target == e.verdict }
+
+func withVerdict(verdict, err error) error { return &segmentVerdictError{verdict, err} }
+
 // PlaybackReadAheadSegments is the playback read-ahead window, in segments,
 // while the article size is still unknown — before the segment map is built
 // there is no byte budget to translate into a count.

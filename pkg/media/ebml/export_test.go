@@ -20,3 +20,8 @@ func HeaderEatenHole(t *testing.T, article int) (data []byte, hole Range) {
 	t.Fatalf("no frame size puts a block header on a %d byte article boundary", article)
 	return nil, Range{}
 }
+
+// MaxHeaderLen is how many bytes the hole-fill reader holds back when its inner
+// stream fails, so a client that resumes from the last byte it received is served
+// exactly what a read that did not fail would have.
+const MaxHeaderLen = maxHeaderLen

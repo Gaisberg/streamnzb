@@ -11,6 +11,7 @@ import (
 
 	"streamnzb/pkg/core/logger"
 	"streamnzb/pkg/core/persistence"
+	"streamnzb/pkg/media/decode"
 	"streamnzb/pkg/media/unpack"
 	"streamnzb/pkg/playback"
 	"streamnzb/pkg/release"
@@ -101,6 +102,9 @@ func TestIngestFailureSeparatesVerdictsFromNoVerdict(t *testing.T) {
 		"archive scan":       fmt.Errorf("media stream mapping: %w", unpack.ErrArchiveFastProbe),
 		"listing incomplete": fmt.Errorf("x: %w", unpack.ErrArchiveListingIncomplete),
 		"probe timed out":    fmt.Errorf("FFprobe validation failed: %w", context.DeadlineExceeded),
+		"unsettled retrieval beside a budget verdict": fmt.Errorf("%w: %w", unpack.ErrTooManyZeroFills, unpack.ErrSegmentInconclusive),
+		"deadline beside corruption":                  fmt.Errorf("read: %w: %w", context.DeadlineExceeded, decode.ErrCorrupt),
+		"bare 430 evidence":                           fmt.Errorf("segment fetch failed: %w", unpack.ErrSegmentInconclusive),
 	}
 	for name, err := range inconclusive {
 		if got := ingestFailure(err); !errors.Is(got, ErrIngestInconclusive) || errors.Is(got, ErrIngestRejected) {
@@ -108,10 +112,13 @@ func TestIngestFailureSeparatesVerdictsFromNoVerdict(t *testing.T) {
 		}
 	}
 	rejected := map[string]error{
-		"article missing":    fmt.Errorf("preloading rejected stream: article census: %w", playback.ErrFirstSegmentUnavailable),
-		"compressed":         fmt.Errorf("media stream mapping: %w", unpack.ErrCompressedArchive),
-		"audio only":         errors.New("FFprobe verified media stream is audio-only"),
-		"missing beats slow": fmt.Errorf("%w: %w", playback.ErrArticlesUnverified, playback.ErrFirstSegmentUnavailable),
+		"article missing":            fmt.Errorf("preloading rejected stream: article census: %w", playback.ErrFirstSegmentUnavailable),
+		"compressed":                 fmt.Errorf("media stream mapping: %w", unpack.ErrCompressedArchive),
+		"audio only":                 errors.New("FFprobe verified media stream is audio-only"),
+		"article missing everywhere": fmt.Errorf("read: %w", unpack.ErrSegmentMissing),
+		"header absent from the NZB": fmt.Errorf("x: %w", unpack.ErrSegmentNotInNZB),
+		"genuine corruption":         fmt.Errorf("read: %w", decode.ErrCorrupt),
+		"missing beats slow":         fmt.Errorf("%w: %w", playback.ErrArticlesUnverified, playback.ErrFirstSegmentUnavailable),
 	}
 	for name, err := range rejected {
 		if got := ingestFailure(err); !errors.Is(got, ErrIngestRejected) || errors.Is(got, ErrIngestInconclusive) {

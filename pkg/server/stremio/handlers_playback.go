@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -23,13 +24,13 @@ import (
 	"streamnzb/pkg/core/persistence"
 	"streamnzb/pkg/indexer"
 	"streamnzb/pkg/media/decode"
+	"streamnzb/pkg/media/ebml"
 	"streamnzb/pkg/media/unpack"
 	"streamnzb/pkg/playback"
 	"streamnzb/pkg/release"
 	searchparser "streamnzb/pkg/search/parser"
 	"streamnzb/pkg/services/availnzb"
 	"streamnzb/pkg/session"
-	"streamnzb/pkg/usenet/nntp"
 )
 
 type writeTimeoutResponseWriter struct {
@@ -324,7 +325,7 @@ func isNearEOFRange(rangeHeader string, size int64) bool {
 
 func parseRangeStart(rangeHeader string) (int64, bool) {
 	rangeHeader = strings.TrimSpace(rangeHeader)
-	if len(rangeHeader) < len("bytes=") || !strings.EqualFold(rangeHeader[:len("bytes=")], "bytes=") {
+	if !strings.HasPrefix(rangeHeader, "bytes=") { // ServeContent is case-sensitive about the unit
 		return 0, false
 	}
 	spec := strings.TrimSpace(rangeHeader[len("bytes="):])
@@ -338,6 +339,15 @@ func parseRangeStart(rangeHeader string) (int64, bool) {
 	start, err := strconv.ParseInt(strings.TrimSpace(spec[:dash]), 10, 64)
 	if err != nil {
 		return 0, false
+	}
+	// "N-" or "N-M" only. A tail that is not a number ("65536-nope") makes the
+	// whole header malformed, and ServeContent answers it 416 rather than
+	// serving from 65536; reading the start alone would call it a range.
+	if end := strings.TrimSpace(spec[dash+1:]); end != "" {
+		last, err := strconv.ParseInt(end, 10, 64)
+		if err != nil || last < start {
+			return 0, false // not a number, or inverted ("9000-10"): malformed
+		}
 	}
 	return start, true
 }
@@ -538,6 +548,11 @@ func (s *Server) GetStreams(ctx context.Context, contentType, id string, stream 
 // "direct") or by the request's PlayServeOptions (the Jellyfin layer asks for
 // a status), never by sniffing the client.
 func failPlayback(w http.ResponseWriter, r *http.Request, sess *session.Session, baseURL string, muted bool, cause error) {
+	// Every caller reaches this after something that can block (a stream close, a
+	// fallback lookup, a rebuilt slot): a client that left meanwhile is written nothing.
+	if r.Context().Err() != nil {
+		return
+	}
 	if (sess != nil && sess.ContentType == "direct") || playServeOptionsFromContext(r.Context()).FailWithStatus {
 		msg := "playback failed: no playable stream and no remaining candidates"
 		if cause != nil {
@@ -608,6 +623,7 @@ const streamSlotPrefix = "stream:"
 
 var ErrPlaybackStartupTimeout = playback.ErrPlaybackStartupTimeout
 var ErrFirstSegmentUnavailable = playback.ErrFirstSegmentUnavailable
+var ErrNZBStructurallyIncomplete = playback.ErrNZBStructurallyIncomplete
 
 func (s *Server) playbackStartupTimeout() time.Duration {
 	s.mu.RLock()
@@ -1234,16 +1250,90 @@ func parseStreamSlotID(sessionID string) (streamId, contentType, id string, inde
 	return streamId, contentType, id, index, true
 }
 
+// isInconclusiveRetrievalErr reports a segment fetch the loader tagged unproven:
+// the bytes may still be retrievable. It is one input to isTemporaryFailure,
+// which is what decisions should ask.
+func isInconclusiveRetrievalErr(err error) bool {
+	return err != nil && errors.Is(err, unpack.ErrSegmentInconclusive)
+}
+
+// isTemporaryFailure is the one place that says a failure is a failure to look
+// rather than a finding. Every consumer of a verdict (fatal-read handling, the
+// bad-release decision, preload confirmation, the AvailNZB gates, the report
+// itself, startup resolution and the Range prime) asks it first.
+//
+// Precedence, highest first:
+//
+//  1. The startup STAT verdict (ErrFirstSegmentUnavailable) is explicit evidence
+//     and is never temporary.
+//  2. A temporary operation dominates whatever else the chain carries: a
+//     cancellation or deadline, a startup timeout, an unproven retrieval, a
+//     heuristic fast probe, an NZB that could not be downloaded, an indexer
+//     limit. A deadline joined with decoder corruption or with a missing article
+//     is still a deadline: the operation did not finish looking, so the
+//     corruption or absence it saw is not a verdict. The causes stay on the chain
+//     for diagnostics; only the decision ignores them.
+//  3. Anything else is judged on its typed evidence (missing, not in the NZB,
+//     typed corruption, too many holes).
+//
+// Typed causes only: no message text counts. A request whose client has gone is
+// the callers' concern, checked against the request context before a verdict is
+// issued.
+func isTemporaryFailure(err error) bool {
+	if err == nil || errors.Is(err, ErrFirstSegmentUnavailable) || errors.Is(err, ErrNZBStructurallyIncomplete) {
+		return false
+	}
+	return errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, ErrPlaybackStartupTimeout) ||
+		isInconclusiveRetrievalErr(err) ||
+		errors.Is(err, unpack.ErrArchiveFastProbe) ||
+		errors.Is(err, indexer.ErrRateLimited)
+}
+
+// isStructuralFailure reports a failure that comes from the release's own shape and
+// not from anything a provider said: articles the NZB never carried, a structural
+// hole budget spent, or an NZB that cannot deliver the release. These fail the release locally (it cannot stream, so it fails
+// over and is remembered here) but they are not evidence that any provider lacks
+// an article, and are never reported or described as such. A compressed archive is
+// local in the same way.
+func isStructuralFailure(err error) bool {
+	return errors.Is(err, ErrNZBStructurallyIncomplete) ||
+		errors.Is(err, unpack.ErrSegmentNotInNZB) ||
+		errors.Is(err, unpack.ErrTooManyZeroFills) ||
+		// A compressed selection is a local finding: its articles are present. Whatever a
+		// sibling volume said beside it is diagnostic, not evidence about the selection.
+		errors.Is(err, unpack.ErrCompressedArchive)
+}
+
+// isReportableEvidence is what may leave this process in a bad-release report:
+// provider evidence that is not temporary and not structural: the startup STAT
+// verdict, typed decoder corruption, or an article the pool verified missing
+// everywhere. A structural failure never qualifies, even when its chain also
+// carries a provider verdict (a spent hole budget is built from missing articles).
+func isReportableEvidence(err error) bool {
+	if err == nil || isTemporaryFailure(err) || isStructuralFailure(err) {
+		return false
+	}
+	return isDefinitiveUnavailableStartupErr(err) || isDataCorruptErr(err) || errors.Is(err, unpack.ErrSegmentMissing)
+}
+
+// isTemporaryStartupErr is isTemporaryFailure, named for the startup callers.
+func isTemporaryStartupErr(err error) bool { return isTemporaryFailure(err) }
+
+// isSegmentUnavailableErr reports an article proven absent, one the NZB never
+// carried, or the startup STAT verdict. Only typed signals count. Error text is
+// not evidence: a provider's own message can say "segment unavailable" or
+// contain "430" while the article is perfectly retrievable, and a bare 430 is
+// tagged ErrSegmentInconclusive by the loader.
 func isSegmentUnavailableErr(err error) bool {
-	if nntp.IsArticleNotFound(err) {
-		return true
+	if isTemporaryFailure(err) {
+		return false
 	}
-	for e := err; e != nil; e = errors.Unwrap(e) {
-		if strings.Contains(e.Error(), "segment unavailable") {
-			return true
-		}
-	}
-	return false
+	return errors.Is(err, unpack.ErrSegmentMissing) ||
+		errors.Is(err, unpack.ErrSegmentNotInNZB) ||
+		errors.Is(err, ErrFirstSegmentUnavailable) ||
+		errors.Is(err, ErrNZBStructurallyIncomplete)
 }
 
 // isDataCorruptErr returns true for yEnc decode failures that indicate a segment is corrupt
@@ -1254,7 +1344,10 @@ func isSegmentUnavailableErr(err error) bool {
 // its wording — the answer decides whether a release is reported bad to a
 // community database, which is not a decision to hang on a substring.
 func isDataCorruptErr(err error) bool {
-	return decode.IsCorrupt(err)
+	// Typed only: a provider message or an article id can contain the decoder's
+	// name without any article having been decoded. A temporary operation
+	// outranks it (see isTemporaryFailure).
+	return !isTemporaryFailure(err) && errors.Is(err, decode.ErrCorrupt)
 }
 
 // isFatalStreamErr reports whether a playback read error means this release
@@ -1263,7 +1356,7 @@ func isDataCorruptErr(err error) bool {
 // holes than the zero-fill policy tolerates. Isolated holes never reach here —
 // the loader fills those and keeps the stream running.
 func isFatalStreamErr(err error) bool {
-	if err == nil {
+	if err == nil || isTemporaryFailure(err) {
 		return false
 	}
 	return isSegmentUnavailableErr(err) || isDataCorruptErr(err) || errors.Is(err, unpack.ErrTooManyZeroFills)
@@ -1282,23 +1375,31 @@ func isFatalStreamErr(err error) bool {
 // The byte comes from the same stream and the same segment ServeContent would
 // fetch first, and the pool caches both hits and unanimous 430s, so a healthy
 // stream pays a cache lookup rather than a second download.
+//
+// Which byte that is comes from http.ServeContent itself (see
+// probeServedRange), not from a second reading of the Range syntax here: a
+// suffix range starts at size-N, a multipart range at its first part, and a
+// malformed or unsatisfiable range is answered 416 without reading anything.
 func primeRangeStart(stream io.ReadSeeker, rangeHeader string, size int64) error {
+	req := &http.Request{Method: http.MethodGet, Header: http.Header{}, URL: &url.URL{}}
+	if strings.TrimSpace(rangeHeader) != "" {
+		req.Header.Set("Range", rangeHeader)
+	}
+	return primeServedStart(stream, probeServedRange(req, http.Header{}, size), size)
+}
+
+// primeServedStart reads the first byte of served, the first byte
+// http.ServeContent would send, over a stream of size bytes, reporting why it
+// could not.
+func primeServedStart(stream io.ReadSeeker, served servedRange, size int64) error {
 	if stream == nil || size <= 0 {
 		return nil
 	}
-	start := int64(0)
-	if strings.TrimSpace(rangeHeader) != "" {
-		parsed, ok := parseRangeStart(rangeHeader)
-		if !ok {
-			// Suffix, multi-range or malformed: which byte ServeContent sends
-			// first is not knowable here, and priming the wrong one would be a
-			// verdict about an offset nobody asked for.
-			return nil
-		}
-		start = parsed
-	}
-	if start < 0 || start >= size {
-		// Past EOF: ServeContent answers from the size alone, without reading.
+	start := served.start
+	if !served.reads {
+		// ServeContent answers from the size alone: a 416 for a malformed or
+		// unsatisfiable range, a 304, an empty body. Nothing is read, so there
+		// is nothing to prove.
 		return nil
 	}
 	if _, err := stream.Seek(start, io.SeekStart); err != nil {
@@ -1309,10 +1410,120 @@ func primeRangeStart(stream io.ReadSeeker, rangeHeader string, size int64) error
 	if _, seekErr := stream.Seek(0, io.SeekStart); err == nil {
 		err = seekErr
 	}
-	if errors.Is(err, io.EOF) {
+	// Only a bare end of file means the stream simply ended there. An error that
+	// merely wraps io.EOF is a retrieval failure that says so: treating it as
+	// the end of the file would let the 206 go out ahead of a read that cannot
+	// deliver.
+	if err == io.EOF {
 		return nil
 	}
 	return err
+}
+
+var errRangeProbeDone = errors.New("range probe: first read reached")
+
+// rangeProbe is the content http.ServeContent is run against to learn where its
+// first read lands: it has a size, follows seeks, and ends the copy at the
+// first Read, recording the position it was asked for. It never returns data.
+type rangeProbe struct {
+	mu      sync.Mutex
+	size    int64
+	pos     int64
+	first   int64
+	reading bool
+}
+
+func (p *rangeProbe) Seek(offset int64, whence int) (int64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch whence {
+	case io.SeekStart:
+		p.pos = offset
+	case io.SeekCurrent:
+		p.pos += offset
+	case io.SeekEnd:
+		p.pos = p.size + offset
+	}
+	return p.pos, nil
+}
+
+func (p *rangeProbe) Read([]byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.reading {
+		p.reading, p.first = true, p.pos
+	}
+	return 0, errRangeProbeDone
+}
+
+func (p *rangeProbe) start() (int64, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.first, p.reading
+}
+
+// discardResponse is the response http.ServeContent writes to when it is only
+// being asked what it would do: it keeps the status and drops the body.
+type discardResponse struct {
+	header http.Header
+	status int
+}
+
+func (d *discardResponse) Header() http.Header { return d.header }
+func (d *discardResponse) Write(b []byte) (int, error) {
+	if d.status == 0 {
+		d.status = http.StatusOK
+	}
+	return len(b), nil
+}
+func (d *discardResponse) WriteHeader(code int) {
+	if d.status == 0 {
+		d.status = code
+	}
+}
+
+// servedRange is what http.ServeContent would do for a request: the status it
+// answers, the Content-Range it carries, and where its first read of the content
+// lands (reads is false when it reads nothing).
+type servedRange struct {
+	status       int
+	contentRange string
+	start        int64
+	reads        bool
+}
+
+// unsatisfiable reports a Range header ServeContent itself refuses with 416,
+// which excludes a header it ignored (an If-Range that does not match answers
+// the whole file with 200) and one it never reached.
+func (r servedRange) unsatisfiable() bool { return r.status == http.StatusRequestedRangeNotSatisfiable }
+
+// probeServedRange runs http.ServeContent for req against a content of size
+// bytes that records where its first read lands, and reports what it did. The
+// answer therefore follows the standard library's Range rules exactly (suffix,
+// open-ended, multipart, If-Range, malformed and unsatisfiable alike) instead of
+// a second interpretation of them that could drift from it.
+//
+// hdr is the header the real response will carry, content type included, so the
+// probe and the serve decide alike: a response without a content type makes
+// ServeContent sniff the content, and the probe's content must not be read.
+func probeServedRange(req *http.Request, hdr http.Header, size int64) servedRange {
+	if req == nil || size <= 0 {
+		return servedRange{}
+	}
+	probeReq := req.Clone(req.Context())
+	probeReq.Method = http.MethodGet
+	h := hdr.Clone()
+	if h == nil {
+		h = http.Header{}
+	}
+	if h.Get("Content-Type") == "" {
+		h.Set("Content-Type", "application/octet-stream")
+	}
+	content := &rangeProbe{size: size}
+	resp := &discardResponse{header: h}
+	http.ServeContent(resp, probeReq, "", time.Time{}, content)
+	start, reads := content.start()
+	return servedRange{status: resp.status, contentRange: h.Get("Content-Range"), start: start, reads: reads}
 }
 
 func isPlayPrepareCancellation(err error) bool {
@@ -1350,7 +1561,12 @@ func isIndexerLimitErr(err error) bool {
 // already known to have failed before any response was written.
 func (s *Server) redirectToNextSlotOrFail(w http.ResponseWriter, r *http.Request, sessionID string, streamConfig *auth.Stream, logMsg string) {
 	rt := s.runtime()
-	if nextID, deriveErr := s.deriveNextSlotID(r.Context(), sessionID, streamConfig); nextID != "" && deriveErr == nil {
+	nextID, deriveErr := s.deriveNextSlotID(r.Context(), sessionID, streamConfig)
+	// The lookup can block; a client that left during it is not redirected.
+	if r.Context().Err() != nil {
+		return
+	}
+	if nextID != "" && deriveErr == nil {
 		logger.Info(logMsg, "from", sessionID, "to", nextID)
 		w.Header().Set("Location", s.slotLocation(r, streamConfig, nextID))
 		w.WriteHeader(http.StatusFound)
@@ -1421,13 +1637,34 @@ func mediaContentType(name string) string {
 	}
 }
 
-func applyMediaResponseHeaders(w http.ResponseWriter, name string) {
-	if contentType := mediaContentType(name); contentType != "" {
-		w.Header().Set("Content-Type", contentType)
+// setMediaHeaders puts the headers a media response carries on h. The content
+// type is always explicit: a stream with no type of its own gets
+// application/octet-stream, because without one http.ServeContent sniffs the
+// first bytes of the content, which for a playback stream is an article fetch a
+// HEAD or a rejected range must not cause. The range probe uses these same
+// headers, so it and the real serve decide alike.
+func setMediaHeaders(h http.Header, name string) {
+	contentType := mediaContentType(name)
+	if contentType == "" {
+		// An extension the platform knows (.webm, .ts) keeps its own type; only a
+		// name it cannot place falls back, so ServeContent never sniffs the stream.
+		contentType = mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
 	}
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, filepath.Base(name)))
-	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	if contentType == "" {
+		// One the serve decided ahead of the response from the content (sniffMediaType).
+		contentType = h.Get("Content-Type")
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	h.Set("Content-Type", contentType)
+	h.Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, filepath.Base(name)))
+	h.Set("Accept-Ranges", "bytes")
+	h.Set("Access-Control-Allow-Origin", "*")
+}
+
+func applyMediaResponseHeaders(w http.ResponseWriter, name string) {
+	setMediaHeaders(w.Header(), name)
 }
 
 func newMediaResponseWriter(w http.ResponseWriter, name string) *bufferedResponseWriter {
@@ -1772,7 +2009,19 @@ func (s *Server) applyReportedBadReleaseToCaches(sess *session.Session, outcome 
 func (s *Server) reportBadReleaseOutcome(sess *session.Session, streamErr error, requireReportGate, copyOnly bool) availnzb.ReportOutcome {
 	rt := s.runtime()
 	availOutcome := availOutcomeForFailure(streamErr)
-	canReport := rt.availReporter != nil && (!requireReportGate || s.shouldReportBadReleaseToAvailNZB(streamErr))
+	// A failure to look settles nothing, whatever gate the caller passed: no report, no
+	// durable verdict, and no slot or candidate-cache mutation.
+	if isTemporaryFailure(streamErr) {
+		return availOutcome
+	}
+	// Whatever gate the caller passes, an attempt that proved nothing about the
+	// release is never reported to a shared availability database.
+	//
+	// The same holds for a scan that was only a fast probe: it did not look hard
+	// enough to say a release is bad, so whichever gate the caller passed (the
+	// preload sweep passes none), it is not reported either.
+	canReport := rt.availReporter != nil && isReportableEvidence(streamErr) &&
+		(!requireReportGate || s.shouldReportBadReleaseToAvailNZB(streamErr))
 	if canReport && sess.OnceDone(onceSuccessRecorded) {
 		// The session already reported good; a failure arriving after that is
 		// late (a duplicate's startup, a stale read) and must not send a bad
@@ -1797,7 +2046,7 @@ func (s *Server) reportBadReleaseOutcome(sess *session.Session, streamErr error,
 // code already describes as temporary elsewhere, yet each of them used to
 // leave the release banned for the full bad-release TTL.
 func conclusiveBadRelease(streamErr error) bool {
-	if streamErr == nil {
+	if streamErr == nil || isTemporaryFailure(streamErr) {
 		return false
 	}
 	switch {
@@ -1810,6 +2059,10 @@ func conclusiveBadRelease(streamErr error) bool {
 		// obfuscated inner filenames and multi-episode packs both land here
 		// while holding the episode we asked for.
 		errors.Is(streamErr, unpack.ErrEpisodeTargetNotFound),
+		// A provider outage, an unverified 430 or any other retrieval that did
+		// not prove the article gone: this attempt failed, the release was not
+		// shown to be bad.
+		isInconclusiveRetrievalErr(streamErr),
 		isIndexerLimitErr(streamErr):
 		return false
 	}
@@ -1826,14 +2079,22 @@ func conclusiveBadRelease(streamErr error) bool {
 // undecodable-on-client codec) do NOT match, so a transient blip never poisons a good
 // release.
 func (s *Server) preloadConfirmsBadRelease(streamErr error) bool {
-	if streamErr == nil {
+	if streamErr == nil || isTemporaryFailure(streamErr) {
+		return false
+	}
+	// A fast probe is not a verdict, even when what it wraps is one: the typed
+	// causes it now keeps (a missing article, a decoder failure) are evidence
+	// about the article that was read, not about whether the scan looked hard
+	// enough to condemn the release. Checked here, before anything local is
+	// retired, and again where a report would leave the process.
+	if errors.Is(streamErr, unpack.ErrArchiveFastProbe) {
 		return false
 	}
 	return s.shouldReportBadReleaseToAvailNZB(streamErr) || isSegmentUnavailableErr(streamErr) || isDataCorruptErr(streamErr)
 }
 
 func (s *Server) shouldReportBadReleaseToAvailNZB(streamErr error) bool {
-	if errors.Is(streamErr, unpack.ErrArchiveFastProbe) {
+	if isTemporaryFailure(streamErr) || isStructuralFailure(streamErr) {
 		return false
 	}
 	// Fast mode skips some deeper diagnostics (e.g. exhaustive archive checks).
@@ -1842,11 +2103,13 @@ func (s *Server) shouldReportBadReleaseToAvailNZB(streamErr error) bool {
 }
 
 func shouldReportBadReleaseAllProviders(streamErr error) bool {
-	if streamErr == nil {
+	if streamErr == nil || isTemporaryFailure(streamErr) {
 		return false
 	}
 	// This means failures exceeded the tolerated missing-segment threshold,
 	// so we report using all active providers for better AvailNZB signal quality.
+	// Which providers a report names, if one is sent at all: whether it is sent is
+	// decided by isReportableEvidence in reportBadReleaseOutcome.
 	return errors.Is(streamErr, unpack.ErrTooManyZeroFills) || isDefinitiveUnavailableStartupErr(streamErr)
 }
 
@@ -1879,7 +2142,6 @@ func availOutcomeForFailure(err error) availnzb.ReportOutcome {
 	if err == nil {
 		return availnzb.ReportOutcome{}
 	}
-	errMsg := strings.TrimSpace(err.Error())
 	switch {
 	// AvailNZB tracks article availability, and a compressed release's articles
 	// are all present — it is simply packed in a form we can never stream. The
@@ -1888,18 +2150,39 @@ func availOutcomeForFailure(err error) availnzb.ReportOutcome {
 		return availnzb.SkippedOutcome("Not reported to AvailNZB because the release is compressed rather than unavailable; its articles are fine, it just cannot be streamed.")
 	case errors.Is(err, unpack.ErrArchiveFastProbe):
 		return availnzb.SkippedOutcome("Not reported to AvailNZB because fast mode used heuristic archive probing.")
-	case strings.Contains(strings.ToLower(errMsg), "playback startup timeout"):
-		return availnzb.SkippedOutcome("Not reported to AvailNZB because this startup timeout may be temporary and does not prove the release is bad.")
 	case isIndexerLimitErr(err):
 		return availnzb.SkippedOutcome("Not reported to AvailNZB because the failure was caused by an indexer or provider limit.")
-	// The two segment cases below are also the reason the library and the
-	// bad-release log show, so they say what was found rather than only why
-	// AvailNZB was not told: the release is unplayable here, and the local
-	// verdict stands.
-	case nntp.IsArticleNotFound(err):
+	// Ahead of every evidence case: an unverified 430, or a deadline that ran out
+	// beside a missing article or a decoder complaint, proves nothing.
+	case isTemporaryFailure(err):
+		return availnzb.SkippedOutcome("Not reported to AvailNZB because retrieval was inconclusive (it did not finish, timed out or was cancelled): the articles may still be available, so this attempt says nothing about the release.")
+	// The cases below are also the reason the library and the bad-release log
+	// show, so they say what was found rather than only why AvailNZB was not
+	// told: the release is unplayable here, and the local verdict stands. Each
+	// says what actually established it, and only that:
+	//
+	//   - BODY evidence: the loader's typed verdict, which rests on the pool's
+	//     attestation, is the one thing that may claim every provider was asked.
+	//     A 430 in the error text claims nothing.
+	//   - the startup STAT check: its own sentinel, and it says STAT, not an NZB.
+	//   - the NZB itself: an article it never carried, which no provider is
+	//     asked about.
+	//   - a decoder: the article arrived and its bytes are damaged, which is not
+	//     the article being missing.
+	// Structural: no provider was asked, so none of these may be described as
+	// articles missing from providers.
+	case errors.Is(err, ErrNZBStructurallyIncomplete):
+		return availnzb.SkippedOutcome("This NZB is structurally incomplete: too many articles, or too long a run of them, are missing from the NZB itself. No provider was asked, so this is not reported to AvailNZB.")
+	case errors.Is(err, unpack.ErrTooManyZeroFills):
+		return availnzb.SkippedOutcome("The release has more missing articles than playback tolerates. This is a local limit on holes, not evidence from a provider, and it is not reported to AvailNZB.")
+	case errors.Is(err, unpack.ErrSegmentMissing):
 		return availnzb.SkippedOutcome("Articles are missing on every provider you use (430 No Such Article). Not reported to AvailNZB because providers on other backbones may still carry them.")
-	case isSegmentUnavailableErr(err):
+	case errors.Is(err, ErrFirstSegmentUnavailable):
+		return availnzb.SkippedOutcome("The startup availability check found part of the release unavailable. Not reported to AvailNZB because providers on other backbones may still carry it.")
+	case errors.Is(err, unpack.ErrSegmentNotInNZB):
 		return availnzb.SkippedOutcome("This NZB has no article for part of the release. Not reported to AvailNZB because another NZB of the same release may be complete.")
+	case isDataCorruptErr(err):
+		return availnzb.SkippedOutcome("The decoder found the article data damaged: this is corruption, not a missing article. It was not reported to AvailNZB from here.")
 	default:
 		return availnzb.ReportOutcome{}
 	}
@@ -2667,4 +2950,40 @@ func (s *Server) saveSessionToLibrary(sess *session.Session, bp unpack.Blueprint
 			_ = libStore.EnforceQuota(rt.config.EffectiveLibraryMaxItems(), rt.config.EffectiveLibraryMaxSizeMB())
 		}
 	}
+}
+
+// mediaTypeKnown reports whether a name alone decides the content type, so that
+// nothing needs to be read to learn it.
+func mediaTypeKnown(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	return mediaContentType(name) != "" || mime.TypeByExtension(ext) != ""
+}
+
+// sniffMediaType is the content-derived type http.ServeContent used to find for a
+// name it could not place: the type of the first 512 bytes. It is one bounded
+// positional read from offset 0, a cache hit when the response starts there and a
+// single article otherwise. It answers "" when the type cannot be trusted: the
+// read failed (a failed read says nothing about the content), or any of the bytes
+// it looked at are zeros the loader made up.
+func sniffMediaType(stream io.ReadSeeker) (string, error) {
+	const sniffLen = 512
+	if _, err := stream.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	var buf [sniffLen]byte
+	n, err := io.ReadFull(stream, buf[:])
+	if _, seekErr := stream.Seek(0, io.SeekStart); err == nil || err == io.EOF || err == io.ErrUnexpectedEOF {
+		err = seekErr // a short stream is a short sniff, not a failure
+	}
+	if err != nil || n == 0 {
+		return "", err
+	}
+	if r, ok := stream.(interface{ ZeroFilledRanges() []ebml.Range }); ok {
+		for _, h := range r.ZeroFilledRanges() {
+			if h.Start < int64(n) && h.End > 0 {
+				return "", nil
+			}
+		}
+	}
+	return http.DetectContentType(buf[:n]), nil
 }

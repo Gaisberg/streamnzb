@@ -15,7 +15,6 @@ import (
 	"streamnzb/pkg/media/decode"
 	"streamnzb/pkg/media/ebml"
 	"streamnzb/pkg/media/nzb"
-	"streamnzb/pkg/usenet/nntp"
 	"streamnzb/pkg/usenet/pool"
 )
 
@@ -96,10 +95,37 @@ const MaxZeroFillRun = 4
 // stalls in the field without needing Trace-level logs.
 const slowSegmentFetchThreshold = 10 * time.Second
 
-// isArticleNotFound reports whether err indicates the article is missing (430 No Such Article).
-// Used to fail fast on the first segment instead of zero-filling through many segments.
-func isArticleNotFound(err error) bool {
-	return nntp.IsArticleNotFound(err)
+// inconclusiveFetchError tags a failed fetch ErrSegmentInconclusive, keeping the
+// cause. Confirmed corruption keeps its own marker (errors.Is(err, decode.ErrCorrupt)) and is
+// returned untagged so its existing reporting policy still applies, and so is a
+// cancellation: it is the caller's, not the article's. Cancellation is read from
+// typed context errors and from the context itself, never from error text, which
+// provider messages and message ids can contain.
+func inconclusiveFetchError(ctx context.Context, prefix string, err error) error {
+	if ctx != nil && ctx.Err() != nil {
+		return withContextCause(ctx, prefix, err)
+	}
+	wrapped := fmt.Errorf("%s: %w", prefix, err)
+	if errors.Is(err, decode.ErrCorrupt) || isContextErr(err) {
+		return wrapped
+	}
+	return withVerdict(ErrSegmentInconclusive, wrapped)
+}
+
+// withContextCause wraps a fetch error for a context that has ended. The
+// provider's own error stays on the chain, so what it said is not lost, and so
+// does the context's: a failure that arrives as, say, a bare 430 after the
+// request was cancelled is a cancellation first, and every layer above must be
+// able to see that. A provider error that is itself a context error (its own
+// deadline) does not hide a different cause on the fetch context, and the
+// reverse: each is kept unless the chain already carries that same one. Both are
+// typed wraps, never read from text. No verdict is
+// attached: an attempt that was cancelled proved nothing about the article.
+func withContextCause(ctx context.Context, prefix string, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+		return fmt.Errorf("%s: %w (%w)", prefix, err, ctxErr)
+	}
+	return fmt.Errorf("%s: %w", prefix, err)
 }
 
 func (f *File) IsFailed() bool {
@@ -227,8 +253,13 @@ type File struct {
 	abandonedReadAhead    map[uint64]abandonedReadAheadWindow
 	abandonedReadAheadSeq uint64
 
+	// waiterSeq issues registration tokens. Guarded by downloadMu.
+	waiterSeq  uint64
 	zeroFillMu sync.Mutex
-	zeroFilled map[int]struct{}
+	// admissionHook, when set (tests only), runs just before the budget lock is
+	// taken for an admission.
+	admissionHook func()
+	zeroFilled    map[int]struct{}
 	// runFailed is set once a run of zero-filled segments grows past
 	// MaxZeroFillRun; IsFailed reports it alongside the cumulative cap.
 	runFailed atomic.Bool
@@ -268,14 +299,31 @@ type File struct {
 	yencName atomic.Value
 }
 
+// countedWaiter is one counted waiter's registration on an in-flight fetch.
+type countedWaiter struct {
+	token uint64
+	ctx   context.Context
+}
+
 type inflightSegmentDownload struct {
-	done          chan struct{}
-	countFailures bool
-	data          []byte
-	err           error
-	ctx           context.Context
-	cancel        context.CancelFunc
-	waiters       int
+	done chan struct{}
+	// counted is how many waiters still attached are real reads. A reader that
+	// leaves takes its interest with it, so a fetch left with none cannot admit a
+	// permanent hole. Guarded by downloadMu.
+	counted int
+	// waitersCounted holds one registration per counted waiter still attached: a
+	// token that is unique to the registration, and the context of the caller. The
+	// context is only ever asked whether it has ended (at admission, so a caller
+	// that has been cancelled but has not yet withdrawn is no longer demand); it is
+	// never compared, because a context.Context may hold a value that cannot be.
+	// Withdrawal removes by token, so callers sharing one context stay distinct.
+	// Guarded by downloadMu.
+	waitersCounted []countedWaiter
+	data           []byte
+	err            error
+	ctx            context.Context
+	cancel         context.CancelFunc
+	waiters        int
 }
 
 type zeroFillEligibleError struct {
@@ -420,7 +468,7 @@ func statSampleSpread(segments int) int {
 
 func (f *File) CheckFirstSegmentExists(ctx context.Context) (bool, error) {
 	if len(f.segments) == 0 {
-		return false, nil
+		return false, f.headerNotInNZB()
 	}
 	f.firstStatMu.Lock()
 	if f.firstStatChecked {
@@ -476,8 +524,10 @@ func (f *File) CheckFirstSegmentExists(ctx context.Context) (bool, error) {
 		if msgID == "" {
 			if idx == 0 {
 				// The header article can never be fetched, so the release is
-				// unplayable regardless of what the server holds.
-				return f.recordFirstStat(false, nil)
+				// unplayable regardless of what the server holds. No provider was
+				// asked, so this is the NZB's own gap (never "missing everywhere"),
+				// and the result is not a STAT outcome to cache.
+				return false, f.headerNotInNZB()
 			}
 			// A hole the NZB itself declares (a numbering-gap placeholder or
 			// an id-less segment) has nothing to STAT: the zero-fill policy
@@ -488,7 +538,7 @@ func (f *File) CheckFirstSegmentExists(ctx context.Context) (bool, error) {
 		msgIDs = append(msgIDs, msgID)
 	}
 	if len(msgIDs) == 0 {
-		return f.recordFirstStat(false, nil)
+		return false, f.headerNotInNZB()
 	}
 
 	// The sampled segments are independent of each other, so probe them
@@ -557,8 +607,21 @@ func (f *File) CheckFirstSegmentExists(ctx context.Context) (bool, error) {
 	return f.recordFirstStat(true, nil)
 }
 
-// recordFirstStat caches the outcome so repeat checks on the same file are free.
+// headerNotInNZB is the verdict for a file whose header article the NZB never
+// carried: structural, found without asking any provider.
+func (f *File) headerNotInNZB() error {
+	return fmt.Errorf("%w: the header article of %s is not in the NZB", ErrSegmentNotInNZB, f.Name())
+}
+
+// recordFirstStat caches a completed outcome (found, or missing on every
+// provider) so repeat checks on the same file are free. A check that ended in an
+// error, a reset, a timeout or a cancellation, did not complete: it is returned
+// to its caller and not remembered, so the next check asks the provider again
+// instead of replaying a failure the provider may already have recovered from.
 func (f *File) recordFirstStat(exists bool, err error) (bool, error) {
+	if err != nil {
+		return exists, err
+	}
 	f.firstStatMu.Lock()
 	f.firstStatChecked = true
 	f.firstStatExists = exists
@@ -581,7 +644,9 @@ func (f *File) StatSegmentAt(ctx context.Context, index int) (bool, error) {
 	}
 	msgID := strings.TrimSpace(f.segments[index].ID)
 	if msgID == "" {
-		return false, nil // article without a message id cannot be fetched
+		// An article without a message id cannot be fetched, and no provider can
+		// say it is missing: the NZB never carried it.
+		return false, fmt.Errorf("%w: segment %d has no message id", ErrSegmentNotInNZB, index)
 	}
 	return statter.StatSegment(ctx, msgID, f.nzbFile.Groups)
 }
@@ -1035,7 +1100,7 @@ func (f *File) doDownloadSegment(ctx context.Context, index int, countFailures b
 	// cannot spin on the dead one — completeInflightDownload retires a request
 	// from the map in the same critical section that closes its done channel.
 	for attempt := 0; ; attempt++ {
-		req, leader := f.startInflightDownload(index, countFailures)
+		req, leader, token := f.startInflightDownloadTok(ctx, index, countFailures)
 		logger.Trace("File doDownloadSegment: start", "file", f.Name(), "index", index, "leader", leader, "countFailures", countFailures)
 		if leader {
 			go f.runInflightDownload(index, req)
@@ -1044,11 +1109,11 @@ func (f *File) doDownloadSegment(ctx context.Context, index int, countFailures b
 		select {
 		case <-ctx.Done():
 			// Expected when a probe/playback stream is closed or seeks mid-download; not an error.
-			f.releaseInflightDownloadWaiter(index, req)
+			f.releaseInflightDownloadWaiterTok(index, req, token, countFailures)
 			logger.Trace("File doDownloadSegment: ctx cancelled", "file", f.Name(), "index", index, "err", ctx.Err())
 			return nil, ctx.Err()
 		case <-req.done:
-			f.releaseInflightDownloadWaiter(index, req)
+			f.releaseInflightDownloadWaiterTok(index, req, token, countFailures)
 			logger.Trace("File doDownloadSegment: req done", "file", f.Name(), "index", index, "err", req.err)
 			// Only a real read retries: a read-ahead waiter re-requesting the
 			// fetch it was just cancelled out of would resurrect it.
@@ -1058,9 +1123,23 @@ func (f *File) doDownloadSegment(ctx context.Context, index int, countFailures b
 				logger.Trace("File doDownloadSegment: joined an abandoned fetch, retrying", "file", f.Name(), "index", index, "attempt", attempt)
 				continue
 			}
-			return req.data, req.err
+			return callerOutcome(ctx, req)
 		}
 	}
+}
+
+// callerOutcome is what one waiter takes from a shared result. The result is
+// shared; the outcome is the caller's own. A caller whose context ended before it
+// could take the result does not leave holding a verdict (a missing article, an
+// exhausted budget) that other, live readers may rely on but that nobody here was
+// waiting for: it gets its own cancellation. The shared result is untouched, so a
+// hole admitted for a live counted waiter stands; the shared cause is kept as text
+// for diagnostics only, so it cannot be mistaken for this caller's evidence.
+func callerOutcome(ctx context.Context, req *inflightSegmentDownload) ([]byte, error) {
+	if req.err != nil && ctx.Err() != nil {
+		return nil, fmt.Errorf("segment fetch cancelled: %w (shared result: %v)", ctx.Err(), req.err)
+	}
+	return req.data, req.err
 }
 
 // cancelAbandonedReadAheadIn aborts in-flight downloads inside [from, to) that
@@ -1075,13 +1154,13 @@ func (f *File) doDownloadSegment(ctx context.Context, index int, countFailures b
 // file-wide sweep keyed off one reader's position cancelled all of them —
 // including the startup warm, on nothing more than http.ServeContent's
 // size-probing Seek(0, End). A fetch with a real reader attached
-// (countFailures) is never touched either way.
+// (a live counted waiter) is never touched either way.
 func (f *File) cancelAbandonedReadAheadIn(from, to int) {
 	f.downloadMu.Lock()
 	defer f.downloadMu.Unlock()
 	cancelled := 0
 	for index, req := range f.inflightDownloads {
-		if req.countFailures || index < from || index >= to {
+		if req.counted > 0 || index < from || index >= to {
 			continue
 		}
 		req.cancel()
@@ -1135,7 +1214,7 @@ func (f *File) abandonReadAheadWindow(from, to int) {
 
 	var reqs map[int]*inflightSegmentDownload
 	for index, req := range f.inflightDownloads {
-		if req.countFailures || index < from || index >= to {
+		if req.counted > 0 || index < from || index >= to {
 			continue
 		}
 		if reqs == nil {
@@ -1188,7 +1267,7 @@ func (f *File) cancelHeldReadAheadLocked(window abandonedReadAheadWindow, from, 
 		if index >= from && index < to {
 			continue
 		}
-		if current, ok := f.inflightDownloads[index]; !ok || current != req || req.countFailures {
+		if current, ok := f.inflightDownloads[index]; !ok || current != req || req.counted > 0 {
 			continue
 		}
 		req.cancel()
@@ -1220,15 +1299,32 @@ func (f *File) reapAbandonedReadAhead(from, to int) {
 }
 
 func (f *File) startInflightDownload(index int, countFailures bool) (*inflightSegmentDownload, bool) {
+	return f.startInflightDownloadCtx(context.Background(), index, countFailures)
+}
+
+func (f *File) startInflightDownloadCtx(ctx context.Context, index int, countFailures bool) (*inflightSegmentDownload, bool) {
+	req, leader, _ := f.startInflightDownloadTok(ctx, index, countFailures)
+	return req, leader
+}
+
+// startInflightDownloadTok joins or starts the fetch of index. A counted waiter
+// gets a registration token, which it hands back when it withdraws; 0 means none.
+func (f *File) startInflightDownloadTok(ctx context.Context, index int, countFailures bool) (*inflightSegmentDownload, bool, uint64) {
 	f.downloadMu.Lock()
 	defer f.downloadMu.Unlock()
+	var token uint64
+	if countFailures {
+		f.waiterSeq++
+		token = f.waiterSeq
+	}
 
 	if req, ok := f.inflightDownloads[index]; ok {
 		req.waiters++
 		if countFailures {
-			req.countFailures = true
+			req.counted++
+			req.waitersCounted = append(req.waitersCounted, countedWaiter{token, ctx})
 		}
-		return req, false
+		return req, false, token
 	}
 
 	baseCtx := f.ctx
@@ -1238,17 +1334,26 @@ func (f *File) startInflightDownload(index int, countFailures bool) (*inflightSe
 	sharedCtx, cancel := context.WithCancel(baseCtx)
 
 	req := &inflightSegmentDownload{
-		done:          make(chan struct{}),
-		countFailures: countFailures,
-		ctx:           sharedCtx,
-		cancel:        cancel,
-		waiters:       1,
+		done:    make(chan struct{}),
+		ctx:     sharedCtx,
+		cancel:  cancel,
+		waiters: 1,
+	}
+	if countFailures {
+		req.counted = 1
+		req.waitersCounted = []countedWaiter{{token, ctx}}
 	}
 	f.inflightDownloads[index] = req
-	return req, true
+	return req, true, token
 }
 
-func (f *File) releaseInflightDownloadWaiter(index int, req *inflightSegmentDownload) {
+func (f *File) releaseInflightDownloadWaiter(index int, req *inflightSegmentDownload, counted bool) {
+	f.releaseInflightDownloadWaiterTok(index, req, 0, counted)
+}
+
+// releaseInflightDownloadWaiterTok withdraws a waiter. A counted one is removed by
+// its token and no other registration is touched.
+func (f *File) releaseInflightDownloadWaiterTok(index int, req *inflightSegmentDownload, token uint64, counted bool) {
 	f.downloadMu.Lock()
 	defer f.downloadMu.Unlock()
 
@@ -1258,6 +1363,15 @@ func (f *File) releaseInflightDownloadWaiter(index int, req *inflightSegmentDown
 	}
 	if req.waiters > 0 {
 		req.waiters--
+	}
+	if counted && req.counted > 0 {
+		req.counted--
+		for i, w := range req.waitersCounted {
+			if w.token == token {
+				req.waitersCounted = append(req.waitersCounted[:i], req.waitersCounted[i+1:]...)
+				break
+			}
+		}
 	}
 }
 
@@ -1288,13 +1402,38 @@ func (f *File) completeInflightDownload(index int, req *inflightSegmentDownload,
 	if !ok || current != req {
 		return
 	}
-	req.data, req.err = f.finalizeSegmentDownload(index, data, err, req.countFailures)
+	// Whether demand is live is asked at the admission point itself, inside
+	// finalizeSegmentDownload, once the budget lock is held: a snapshot taken here
+	// would be stale by the time the hole is admitted. downloadMu stays held across
+	// it (lock order: downloadMu then zeroFillMu; nothing takes them the other way
+	// round), so the registrations cannot change underneath the check.
+	req.data, req.err = f.finalizeSegmentDownload(index, data, err, func() bool {
+		return req.liveCountedLocked() && req.ctx.Err() == nil
+	})
 	delete(f.inflightDownloads, index)
+	req.waitersCounted = nil // nothing keeps a caller's context past the fetch
 	req.cancel()
 	close(req.done)
 }
 
-func (f *File) finalizeSegmentDownload(index int, data []byte, err error, countFailures bool) ([]byte, error) {
+// liveCountedLocked reports whether some counted waiter still has a live context.
+// It is read under downloadMu, the lock that publishes the result, so a waiter
+// cancelled before it has withdrawn cannot be counted, and one that withdraws
+// afterwards cannot un-count a hole already admitted. Callers hold downloadMu.
+func (r *inflightSegmentDownload) liveCountedLocked() bool {
+	for _, w := range r.waitersCounted {
+		if w.ctx == nil || w.ctx.Err() == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// live is evaluated at the admission point, under zeroFillMu: it reports whether a
+// counted reader with a live context is still waiting on this fetch. A hole is
+// admitted only for one; a speculative-only fetch, or one whose readers have all
+// gone, gets the non-padding failure and records nothing.
+func (f *File) finalizeSegmentDownload(index int, data []byte, err error, live func() bool) ([]byte, error) {
 	if err == nil {
 		return data, nil
 	}
@@ -1304,31 +1443,38 @@ func (f *File) finalizeSegmentDownload(index int, data []byte, err error, countF
 		return nil, err
 	}
 
-	if !countFailures {
-		return nil, fmt.Errorf("prefetch segment download failed (not counted): %w", eligible.cause)
+	// Admission is decided before anything is recorded: a segment the budget
+	// refuses is never added to zeroFilled, so it stays a failing read instead
+	// of turning into synthetic bytes on the next pass, and it never shows up
+	// in ZeroFilledRanges as a hole the player was handed.
+	if f.admissionHook != nil {
+		f.admissionHook()
 	}
-
 	f.zeroFillMu.Lock()
 	_, known := f.zeroFilled[index]
+	if !known && !live() {
+		f.zeroFillMu.Unlock()
+		return nil, fmt.Errorf("prefetch segment download failed (not counted): %w", eligible.cause)
+	}
 	count := len(f.zeroFilled)
+	run := f.zeroFilledRunLocked(index)
 	if !known {
 		if count >= MaxZeroFills {
 			f.zeroFillMu.Unlock()
 			return nil, fmt.Errorf("too many failed segments (%d/%d): %w", count+1, MaxZeroFills, errors.Join(ErrTooManyZeroFills, eligible.cause))
 		}
+		if run > MaxZeroFillRun {
+			f.zeroFillMu.Unlock()
+			// Isolated holes are a glitch; a run this long is seconds of zeros
+			// inside the stream, and no player rides that out. Fail the file so
+			// the read errors and the slot fails over.
+			f.runFailed.Store(true)
+			return nil, fmt.Errorf("missing run of %d segments at %d exceeds %d: %w", run, index, MaxZeroFillRun, errors.Join(ErrTooManyZeroFills, eligible.cause))
+		}
 		f.zeroFilled[index] = struct{}{}
 		count++
 	}
-	run := f.zeroFilledRunLocked(index)
 	f.zeroFillMu.Unlock()
-
-	if run > MaxZeroFillRun {
-		// Isolated holes are a glitch; a run this long is seconds of zeros
-		// inside the stream, and no player rides that out. Fail the file so
-		// the read errors and the slot fails over.
-		f.runFailed.Store(true)
-		return nil, fmt.Errorf("missing run of %d segments at %d exceeds %d: %w", run, index, MaxZeroFillRun, errors.Join(ErrTooManyZeroFills, eligible.cause))
-	}
 
 	// Warn, not Debug: every zero-filled segment is wrong bytes served to a
 	// player, and the operator should be able to find that after the fact.
@@ -1346,10 +1492,11 @@ func (f *File) doDownloadSegmentViaFetcher(ctx context.Context, index int) ([]by
 		// container header and stays fatal, exactly like a 430 there; past it
 		// the zero-fill policy decides between a rideable glitch and
 		// ErrTooManyZeroFills.
+		missing := withVerdict(ErrSegmentNotInNZB, fmt.Errorf("segment unavailable: article missing from NZB (segment %d)", seg.Number))
 		if index == 0 {
-			return nil, fmt.Errorf("segment unavailable: article missing from NZB (segment %d)", seg.Number)
+			return nil, missing
 		}
-		return nil, &zeroFillEligibleError{cause: fmt.Errorf("segment unavailable: article missing from NZB (segment %d)", seg.Number)}
+		return nil, &zeroFillEligibleError{cause: missing}
 	}
 
 	downloadCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
@@ -1366,35 +1513,56 @@ func (f *File) doDownloadSegmentViaFetcher(ctx context.Context, index int) ([]by
 		data, err = f.fetcher.FetchSegment(downloadCtx, &seg.Segment, f.nzbFile.Groups)
 	}
 	if err != nil {
+		// Only the pool's attestation is evidence that an article is gone: a
+		// 430 from every provider in this caller's configuration. A bare 430
+		// (one provider, an unreachable provider, a cached STAT miss, decoder
+		// text that merely contains the number) proves less and never
+		// authorizes a hole.
+		//
+		// And only for an attempt that was still live: the pool withholds the
+		// marker from a caller whose context has ended, and the loader holds the
+		// same line itself, so a canceled read can never admit a hole or carry a
+		// verdict whatever its error chain contains.
+		// Nor for one whose chain carries a context error of its own (a provider
+		// deadline beside the marker): the operation did not finish looking, so the
+		// absence it saw is not a verdict. Both causes stay on the chain.
+		definitive := errors.Is(err, pool.ErrArticleMissingEverywhere) && downloadCtx.Err() == nil && !isContextErr(err)
 		if index == 0 {
 			// The first segment carries the container/volume header: nothing
 			// downstream can make sense of a zero-filled one, so a miss here
-			// stays a fast, definitive verdict about the release.
-			if isArticleNotFound(err) {
-				return nil, fmt.Errorf("segment unavailable: %w", err)
+			// stays a failing read, never padding. It is a verdict about the
+			// release only when the pool attested it (a verified cached proof):
+			// FetchSegmentFirst never attests a fresh miss, and a bare typed 430
+			// from it can come from one provider while another, benched or
+			// failing, was never asked. That stays an inconclusive failure with
+			// its 430 intact; the startup STAT policy decides what a missing
+			// header means for the release.
+			if definitive {
+				return nil, withVerdict(ErrSegmentMissing, fmt.Errorf("segment unavailable: %w", err))
 			}
-			return nil, fmt.Errorf("first segment fetch failed: %w", err)
+			return nil, inconclusiveFetchError(downloadCtx, "first segment fetch failed", err)
 		}
-		if isArticleNotFound(err) {
+		if definitive {
 			// An isolated missing article past the header is a hole, not a dead
 			// release. Hand it to the zero-fill policy, which decides between a
 			// glitch the player rides out and ErrTooManyZeroFills once the file
 			// has accumulated more holes than MaxZeroFills allows. The cause is
 			// preserved either way, so the fatal error still reads as a 430.
-			return nil, &zeroFillEligibleError{cause: fmt.Errorf("segment unavailable: %w", err)}
+			return nil, &zeroFillEligibleError{cause: withVerdict(ErrSegmentMissing, fmt.Errorf("segment unavailable: %w", err))}
 		}
 		if isContextErr(err) || !shouldPersistDownloadedSegment(downloadCtx) {
-			if ctxErr := downloadCtx.Err(); ctxErr != nil {
-				return nil, ctxErr
+			if downloadCtx.Err() != nil {
+				return nil, withContextCause(downloadCtx, "segment fetch cancelled", err)
 			}
 			return nil, err
 		}
-		// Anything else — a timeout, a connection reset, a decode failure, an
-		// exhausted pool — is inconclusive: the bytes may well exist, so
-		// substituting zeros would serve provably wrong data for a transient
-		// fault. Only a 430 from every provider is evidence of a hole; the
-		// rest propagates so the playback layer can retry or fail over.
-		return nil, fmt.Errorf("segment fetch failed: %w", err)
+		// Anything else — a timeout, a connection reset, an exhausted pool, a
+		// legacy 430 without coverage proof — is inconclusive: the bytes may
+		// well exist, so substituting zeros would serve provably wrong data for
+		// a transient fault. The error propagates tagged ErrSegmentInconclusive,
+		// so the playback layer can retry or fail over without condemning the
+		// release.
+		return nil, inconclusiveFetchError(downloadCtx, "segment fetch failed", err)
 	}
 	if !shouldPersistDownloadedSegment(downloadCtx) {
 		return nil, downloadCtx.Err()
