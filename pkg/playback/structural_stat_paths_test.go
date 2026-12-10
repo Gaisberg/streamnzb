@@ -61,26 +61,40 @@ func TestHeaderGapOnAnUnsampledVolumeIsStructural(t *testing.T) {
 
 // A header that is an ordinary clean STAT miss is still the confirmed provider
 // verdict through Preload; removing text matching must not lose that rejection.
+//
+// The two shapes reach different code. With one volume the sweep answers (false, nil)
+// and Preload itself must type the rejection; with several the sweep has already typed
+// it and Preload's own branch is never reached, so only the single volume tests it.
 func TestPreloadCleanSTATMissStaysTheConfirmedVerdict(t *testing.T) {
-	f := &archiveFetcher{}
-	doc := `<?xml version="1.0" encoding="UTF-8"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
-		f.postFile("Movie.part01.rar", mkvPayload(32<<10), 16<<10) + f.postFile("Movie.part02.rar", mkvPayload(32<<10), 16<<10) + `</nzb>`
-	mgr := session.NewManager(nil, time.Minute)
-	t.Cleanup(mgr.Shutdown)
-	// A deferred session: cold, so Preload downloads the NZB and runs its own STAT sweep.
-	link := "https://idx.invalid/nzb"
-	sess, err := mgr.CreateDeferredSessionWithFetcher("preload-miss", link, &release.Release{Title: "Movie-GRP", Link: link},
-		nzbIndexer{doc}, nil, "", "", "", "", f, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fn := func(string) (bool, error) { return false, nil }
-	f.statFn.Store(&fn)
-	svc := &Service{Sessions: mgr, StartupTimeout: func() time.Duration { return 10 * time.Second }}
+	for name, volumes := range map[string][]string{
+		"single volume: Preload types the miss": {"Movie.part01.rar"},
+		"control: two volumes, the sweep types": {"Movie.part01.rar", "Movie.part02.rar"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &archiveFetcher{}
+			doc := `<?xml version="1.0" encoding="UTF-8"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">`
+			for _, v := range volumes {
+				doc += f.postFile(v, mkvPayload(32<<10), 16<<10)
+			}
+			doc += `</nzb>`
+			mgr := session.NewManager(nil, time.Minute)
+			t.Cleanup(mgr.Shutdown)
+			// A deferred session: cold, so Preload downloads the NZB and runs its own STAT sweep.
+			link := "https://idx.invalid/nzb"
+			sess, err := mgr.CreateDeferredSessionWithFetcher("preload-miss", link, &release.Release{Title: "Movie-GRP", Link: link},
+				nzbIndexer{doc}, nil, "", "", "", "", f, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fn := func(string) (bool, error) { return false, nil }
+			f.statFn.Store(&fn)
+			svc := &Service{Sessions: mgr, StartupTimeout: func() time.Duration { return 10 * time.Second }}
 
-	_, err = svc.Preload(context.Background(), sess)
-	if !errors.Is(err, ErrFirstSegmentUnavailable) || errors.Is(err, ErrNZBStructurallyIncomplete) {
-		t.Fatalf("a clean STAT miss lost its typed verdict: %v", err)
+			_, err = svc.Preload(context.Background(), sess)
+			if !errors.Is(err, ErrFirstSegmentUnavailable) || errors.Is(err, ErrNZBStructurallyIncomplete) {
+				t.Fatalf("a clean STAT miss lost its typed verdict: %v", err)
+			}
+		})
 	}
 }
 

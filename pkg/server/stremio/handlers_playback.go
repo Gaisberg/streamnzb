@@ -25,6 +25,7 @@ import (
 	"streamnzb/pkg/indexer"
 	"streamnzb/pkg/media/decode"
 	"streamnzb/pkg/media/ebml"
+	"streamnzb/pkg/media/ffprobe"
 	"streamnzb/pkg/media/unpack"
 	"streamnzb/pkg/playback"
 	"streamnzb/pkg/release"
@@ -1268,7 +1269,8 @@ func isInconclusiveRetrievalErr(err error) bool {
 //     and is never temporary.
 //  2. A temporary operation dominates whatever else the chain carries: a
 //     cancellation or deadline, a startup timeout, an unproven retrieval, a
-//     heuristic fast probe, an NZB that could not be downloaded, an indexer
+//     heuristic fast probe, a probe cut short by its own context
+//     (ffprobe.ErrInterrupted), an NZB that could not be downloaded, an indexer
 //     limit. A deadline joined with decoder corruption or with a missing article
 //     is still a deadline: the operation did not finish looking, so the
 //     corruption or absence it saw is not a verdict. The causes stay on the chain
@@ -1288,6 +1290,9 @@ func isTemporaryFailure(err error) bool {
 		errors.Is(err, ErrPlaybackStartupTimeout) ||
 		isInconclusiveRetrievalErr(err) ||
 		errors.Is(err, unpack.ErrArchiveFastProbe) ||
+		// A probe its own context cut short (see ffprobe.ErrInterrupted) did not finish
+		// looking: what the input failed with beside it is not a finding.
+		errors.Is(err, ffprobe.ErrInterrupted) ||
 		errors.Is(err, indexer.ErrRateLimited)
 }
 
@@ -2172,6 +2177,11 @@ func availOutcomeForFailure(err error) availnzb.ReportOutcome {
 	// Structural: no provider was asked, so none of these may be described as
 	// articles missing from providers.
 	case errors.Is(err, ErrNZBStructurallyIncomplete):
+		// What the NZB lacks differs, and the stored reason says which: a volume's header
+		// article is one gap, the hole budgets are another.
+		if errors.Is(err, unpack.ErrSegmentNotInNZB) {
+			return availnzb.SkippedOutcome("This NZB has no article for the header of an archive volume, so the release cannot be opened. No provider was asked, so this is not reported to AvailNZB.")
+		}
 		return availnzb.SkippedOutcome("This NZB is structurally incomplete: too many articles, or too long a run of them, are missing from the NZB itself. No provider was asked, so this is not reported to AvailNZB.")
 	case errors.Is(err, unpack.ErrTooManyZeroFills):
 		return availnzb.SkippedOutcome("The release has more missing articles than playback tolerates. This is a local limit on holes, not evidence from a provider, and it is not reported to AvailNZB.")

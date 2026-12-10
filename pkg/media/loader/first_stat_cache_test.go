@@ -47,7 +47,7 @@ func TestTemporaryStatFailureIsNotCached(t *testing.T) {
 				return true, nil
 			}}
 			f := statFile(s)
-			if ok, err := f.CheckFirstSegmentExists(context.Background()); ok || !errors.Is(err, cause) && err == nil {
+			if ok, err := f.CheckFirstSegmentExists(context.Background()); ok || !errors.Is(err, cause) {
 				t.Fatalf("first check = %v, %v; want the failure", ok, err)
 			}
 			before := s.calls.Load()

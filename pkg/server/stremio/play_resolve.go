@@ -192,10 +192,15 @@ func (s *Server) resolvePlaybackSlot(w http.ResponseWriter, r *http.Request, str
 		// A startup that failed for a reason that proves nothing about the copy (an
 		// unproven retrieval, a startup deadline, a heuristic fast probe, an NZB that
 		// could not be downloaded, an indexer limit) settles nothing: no copy is
-		// retired, no slot failed, no History row or verdict written, no grab debited,
-		// no candidate dropped, no report sent. The session stays as it is, and the
-		// next request opens this same copy again. Nothing has been written to the
+		// retired, no slot failed, no failure or verdict written to History, no grab
+		// debited, no candidate dropped, no report sent. The session stays as it is, and
+		// the next request opens this same copy again. Nothing has been written to the
 		// client, so the answer is a retryable 503.
+		//
+		// History is the one place that is not left untouched: the session's pending row
+		// was inserted before the prepare (see recordPreloadAttempt) and stays. It is
+		// the row the next attempt settles, or, if none comes, the session's close
+		// resolves it as a short play, which is no verdict on the release.
 		if isTemporaryStartupErr(prepareErr) {
 			logger.Info("Playback startup failed without a verdict; answering retryably", "session", sessionID, "err", prepareErr)
 			answerRetryable(w)

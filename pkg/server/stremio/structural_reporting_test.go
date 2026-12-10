@@ -175,3 +175,36 @@ func TestBlankMessageIDNZBIsRefusedLocallyAndNotReported(t *testing.T) {
 		t.Fatalf("%d bad reports reached AvailNZB for a gap in the NZB itself", bad)
 	}
 }
+
+// The reason stored with a structural failure names what the NZB actually lacks. One
+// missing header article, with both hole budgets untouched, is not "too many
+// articles, or too long a run of them".
+func TestStructuralOutcomeNamesWhatTheNZBLacks(t *testing.T) {
+	headerGap := func() *loader.File {
+		segs := make([]nzb.Segment, 10)
+		for i := range segs {
+			segs[i] = nzb.Segment{Number: i + 1, Bytes: 1024, ID: fmt.Sprintf("seg-%d@x", i+1)}
+		}
+		segs[0].ID = ""
+		return loader.NewFile(context.Background(), &nzb.File{Subject: `"Movie.rar" yEnc (1/10)`, Groups: []string{"alt.test"}, Segments: segs}, nil, &statCounter{})
+	}
+	for name, tc := range map[string]struct {
+		volume  *loader.File
+		want    string
+		notWant string
+	}{
+		"one header article":       {headerGap(), "header of an archive volume", "too many articles"},
+		"hole budget spent (5/10)": {blankIDVolume(&statCounter{}, 5), "too many articles, or too long a run", "header"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := playback.VerifyRequiredArchivesExist(context.Background(), []*loader.File{tc.volume})
+			if !errors.Is(err, ErrNZBStructurallyIncomplete) {
+				t.Fatalf("want the structural cause, got %v", err)
+			}
+			got := availOutcomeForFailure(err)
+			if got.Status != "skipped" || !strings.Contains(got.Reason, tc.want) || strings.Contains(got.Reason, tc.notWant) {
+				t.Fatalf("stored reason = %q, want it to say %q and not %q", got.Reason, tc.want, tc.notWant)
+			}
+		})
+	}
+}
