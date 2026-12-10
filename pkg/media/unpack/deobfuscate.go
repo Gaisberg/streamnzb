@@ -3,6 +3,7 @@ package unpack
 import (
 	"context"
 	"crypto/md5"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -563,6 +564,7 @@ var (
 	_ interface{ IsFailed() bool }  = (*renamedFile)(nil)
 	_ yencNamer                     = (*renamedFile)(nil)
 	_ firstSegmentReader            = (*renamedFile)(nil)
+	_ segmentStatter                = (*renamedFile)(nil)
 )
 
 func (f *renamedFile) Name() string         { return f.name }
@@ -642,6 +644,59 @@ func (f *renamedFile) YencFileName(ctx context.Context) (string, error) {
 		return n.YencFileName(ctx)
 	}
 	return "", nil
+}
+
+// The article census and the dense STAT sweep discover these by type assertion
+// too. Without them every volume of a deobfuscated release read as one no
+// census could enumerate, and a download-client ingest refused the release as
+// unverified however whole it was.
+type segmentStatter interface {
+	SegmentCount() int
+	StatSegmentAt(ctx context.Context, index int) (bool, error)
+}
+
+var errNoSegmentStat = errors.New("renamed file cannot STAT its articles")
+
+func (f *renamedFile) SegmentCount() int {
+	if s, ok := f.UnpackableFile.(segmentStatter); ok {
+		return s.SegmentCount()
+	}
+	return 0
+}
+
+func (f *renamedFile) StatSegmentAt(ctx context.Context, index int) (bool, error) {
+	if s, ok := f.UnpackableFile.(segmentStatter); ok {
+		return s.StatSegmentAt(ctx, index)
+	}
+	return false, errNoSegmentStat
+}
+
+func (f *renamedFile) SegmentHasMessageID(index int) bool {
+	if s, ok := f.UnpackableFile.(interface{ SegmentHasMessageID(int) bool }); ok {
+		return s.SegmentHasMessageID(index)
+	}
+	return true
+}
+
+func (f *renamedFile) StatConcurrency() int {
+	if s, ok := f.UnpackableFile.(interface{ StatConcurrency() int }); ok {
+		return s.StatConcurrency()
+	}
+	return 0
+}
+
+func (f *renamedFile) FetchConcurrency() int {
+	if s, ok := f.UnpackableFile.(interface{ FetchConcurrency() int }); ok {
+		return s.FetchConcurrency()
+	}
+	return 0
+}
+
+func (f *renamedFile) Reconstructed() bool {
+	if r, ok := f.UnpackableFile.(interface{ Reconstructed() bool }); ok {
+		return r.Reconstructed()
+	}
+	return false
 }
 
 func (f *renamedFile) ReadFirstSegment(ctx context.Context) ([]byte, error) {
