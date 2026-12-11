@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.6.1](https://github.com/Gaisberg/streamnzb/compare/v6.6.0...v6.6.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **catalog:** read TMDB public list items when href precedes title ([a55b59f](https://github.com/Gaisberg/streamnzb/commit/a55b59fde8c3f34dcacf186b5386b2efefce5766))
+* **jellyfin:** answer person and studio filters with an empty result ([#453](https://github.com/Gaisberg/streamnzb/issues/453)) ([e317c78](https://github.com/Gaisberg/streamnzb/commit/e317c78cc539750df7cadc5675988b19da87b183)), closes [#450](https://github.com/Gaisberg/streamnzb/issues/450)
+* **release:** stop inferring Belarusian from BENELUX ([#448](https://github.com/Gaisberg/streamnzb/issues/448)) ([ea3427f](https://github.com/Gaisberg/streamnzb/commit/ea3427f7dba7e8a9fc449199f4eadb16551c457b))
+* **sabnzbd:** remove library rows that earlier ingests left unvalidated ([3802d2e](https://github.com/Gaisberg/streamnzb/commit/3802d2eea572452a959b8ba40e76c3080f3a590c))
+* **unpack:** let the article census read deobfuscated releases ([143b2cb](https://github.com/Gaisberg/streamnzb/commit/143b2cbd3a096d6c8b2dff8f4810d835a5564ad7))
+* **unpack:** prevent caching incomplete pinned archive listings ([#447](https://github.com/Gaisberg/streamnzb/issues/447)) ([1d8f9e5](https://github.com/Gaisberg/streamnzb/commit/1d8f9e508abe5b72f5cb97ded0a076cc7a83febf)), closes [#446](https://github.com/Gaisberg/streamnzb/issues/446)
+
 ## [6.6.0](https://github.com/Gaisberg/streamnzb/compare/v6.5.0...v6.6.0) (2026-12-07)
 
 
