@@ -395,6 +395,15 @@ stream never sees another's.
   scans that would lead nowhere.
 - **No live TV, no sync, no downloads, no plugins.** These are answered as
   empty rather than implemented.
+- **No person or studio filters.** A listing that names a person or a studio
+  (`PersonIds`, `Person`, `Studios` or `StudioIds` with any value other than
+  blank) answers an empty result with the requested `StartIndex`, whatever
+  else it asks for (`ParentId`, `Ids`, a search, favourites), instead of the
+  unfiltered library, and runs no catalog, metadata or play-state call. Person
+  ids are one-way hashes of a name and the metadata carries no studio, so there
+  is nothing to filter on, and an unfiltered answer would show unrelated
+  titles as a person's filmography. A blank or absent parameter changes
+  nothing, and `PersonTypes` alone is not a filter.
 
 ## Failover
 

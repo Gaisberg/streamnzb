@@ -266,6 +266,19 @@ func (s *Server) handleItems(w http.ResponseWriter, rq *request) {
 	// below, not just a listing.
 	wantFavorites := rq.boolParam("isFavorite") || slices.Contains(filters, "isfavorite") || slices.Contains(filters, "isfavoriteorlikes")
 
+	// Person and studio filters have no data behind them: person ids are
+	// one-way hashes of a name, and the metadata carries no studio. Like an
+	// unknown genre, a request that names one matches nothing rather than
+	// everything, and costs no catalog, meta or play-state call. PersonTypes
+	// alone only narrows a person filter, so it does not count. parseRequest
+	// looked at every occurrence, so a blank duplicate cannot hide a name.
+	if rq.namesIdentity {
+		result := emptyResult()
+		result.StartIndex = start
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+
 	if ids := rq.listParam("ids"); len(ids) > 0 {
 		result := emptyResult()
 		if wantFavorites {
