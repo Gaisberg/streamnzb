@@ -565,3 +565,15 @@ func TestParseMDBListItemsNestedCardsOwnTheirIdentifiers(t *testing.T) {
 		t.Fatalf("items = %+v, want %+v", got, want)
 	}
 }
+
+// TestPublicListMatchesAcceptsEitherAttributeOrder pins the fix for TMDB list
+// pages that emit href before title, which the title-first pattern read as an
+// empty list ("exposes no fetchable items").
+func TestPublicListMatchesAcceptsEitherAttributeOrder(t *testing.T) {
+	body := `<a title="The Matrix" href="/movie/603-the-matrix">x</a>` +
+		`<a href="/tv/1396-breaking-bad?language=en-US" class="c" title="Breaking Bad">y</a>`
+	got := publicListMatches(body)
+	if len(got) != 2 {
+		t.Fatalf("matches = %v, want 2", got)
+	}
+}

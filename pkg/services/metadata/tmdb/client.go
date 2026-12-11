@@ -48,7 +48,24 @@ var publicListHTTPClient = httpx.GuardedClient(publicListRequestTimeout, nil)
 
 const publicListMaxPages = 100
 
-var publicListItemPattern = regexp.MustCompile(`(?is)<a[^>]*\btitle="([^"]+)"[^>]*\bhref="/(movie|tv)/(\d+)[^"]*"`)
+var (
+	// TMDB has emitted both attribute orders on list anchors, so each order
+	// gets its own pattern; publicListMatches normalises the capture groups.
+	publicListTitleFirstPattern = regexp.MustCompile(`(?is)<a[^>]*\btitle="([^"]+)"[^>]*\bhref="/(movie|tv)/(\d+)[^"]*"`)
+	publicListHrefFirstPattern  = regexp.MustCompile(`(?is)<a[^>]*\bhref="/(movie|tv)/(\d+)[^"]*"[^>]*\btitle="([^"]+)"`)
+)
+
+// publicListMatches returns [title, type, id] for every list anchor.
+func publicListMatches(body string) [][3]string {
+	var out [][3]string
+	for _, m := range publicListTitleFirstPattern.FindAllStringSubmatch(body, -1) {
+		out = append(out, [3]string{m[1], m[2], m[3]})
+	}
+	for _, m := range publicListHrefFirstPattern.FindAllStringSubmatch(body, -1) {
+		out = append(out, [3]string{m[3], m[1], m[2]})
+	}
+	return out
+}
 
 var (
 	mdbListTitlePattern = regexp.MustCompile(`(?is)<title>\s*([^<]+?)\s*,?\s*(?:a list by .+?)?\s*-\s*mdblist\.com\s*</title>`)
@@ -683,21 +700,21 @@ func FetchPublicListPage(ctx context.Context, rawURL string, page int) ([]Public
 	if err != nil {
 		return nil, err
 	}
-	matches := publicListItemPattern.FindAllStringSubmatch(string(body), -1)
+	matches := publicListMatches(string(body))
 	items := make([]PublicListItem, 0, len(matches))
 	seen := make(map[string]struct{}, len(matches))
 	for _, match := range matches {
-		id, err := strconv.Atoi(match[3])
-		name := strings.TrimSpace(html.UnescapeString(match[1]))
+		id, err := strconv.Atoi(match[2])
+		name := strings.TrimSpace(html.UnescapeString(match[0]))
 		if err != nil || id <= 0 || name == "" {
 			continue
 		}
-		key := match[2] + ":" + strconv.Itoa(id)
+		key := match[1] + ":" + strconv.Itoa(id)
 		if _, exists := seen[key]; exists {
 			continue
 		}
 		seen[key] = struct{}{}
-		items = append(items, PublicListItem{ID: id, Type: match[2], Name: name})
+		items = append(items, PublicListItem{ID: id, Type: match[1], Name: name})
 	}
 	storePublicListPage(cacheKey, PublicListPage{Items: items})
 	return items, nil
