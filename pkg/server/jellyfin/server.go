@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -190,6 +191,9 @@ type request struct {
 	segs   []string
 	query  map[string]string
 	stream *auth.Stream
+	// namesIdentity is true when any occurrence of a person or studio filter
+	// (identityFilterKeys, any casing) holds more than whitespace.
+	namesIdentity bool
 	// genres memoizes the genre lists by content type for this request.
 	genres map[string][]stremio.Genre
 	// prefixed holds the stored rows this request has read by item id prefix
@@ -211,13 +215,24 @@ func parseRequest(r *http.Request) *request {
 		segs = segs[1:]
 	}
 	q := make(map[string]string)
+	named := false
 	for key, values := range r.URL.Query() {
+		key = strings.ToLower(key)
 		if len(values) > 0 {
-			q[strings.ToLower(key)] = values[0]
+			q[key] = values[0]
+		}
+		// q keeps one value per key, so a blank first value or a blank
+		// spelling could hide a named filter. Look at every occurrence.
+		if slices.Contains(identityFilterKeys, key) && slices.ContainsFunc(values, func(v string) bool { return strings.TrimSpace(v) != "" }) {
+			named = true
 		}
 	}
-	return &request{Request: r, segs: segs, query: q}
+	return &request{Request: r, segs: segs, query: q, namesIdentity: named}
 }
+
+// identityFilterKeys are the person and studio filters of a listing, which
+// the server has no data to honour (see handleItems), lower-cased.
+var identityFilterKeys = []string{"personids", "person", "studios", "studioids"}
 
 func (rq *request) param(name string) string {
 	return strings.TrimSpace(rq.query[strings.ToLower(name)])
