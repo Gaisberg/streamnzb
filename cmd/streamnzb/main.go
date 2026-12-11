@@ -448,7 +448,10 @@ func main() {
 		Categories: func() []string {
 			return strings.Split(apiServer.Config().SabnzbdCategories, ",")
 		},
-		Ingest:        stremioServer.IngestLibraryRelease,
+		Ingest: stremioServer.IngestLibraryRelease,
+		DiscardUnvalidated: func(sources []string) (int, error) {
+			return stateMgr.LibraryStore().DeleteUnvalidatedIngests(sources)
+		},
 		ExportEnabled: func() bool { return apiServer.Config().NFSEnabled },
 		// Read live: the export can be switched on or rebound after startup.
 		Publish: func(ctx context.Context, jobName string, item *persistence.LibraryItem) (string, bool) {

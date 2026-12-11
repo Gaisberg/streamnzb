@@ -136,7 +136,10 @@ Jobs run one at a time, in the order they arrived; a job waiting out a
 retry delay lets the ones behind it run. The queue shows each as *Queued*
 until its turn. The history is kept across restarts (the last 500
 jobs); a job in flight when StreamNZB stops is recorded as failed so the
-*arr is told rather than left waiting.
+*arr is told rather than left waiting. The library row such a job had stored
+before validating is removed at the next start, along with any other row a
+download-client job left unvalidated; the log says `removed unvalidated
+library rows left by earlier runs` with the count.
 
 ## Importing
 

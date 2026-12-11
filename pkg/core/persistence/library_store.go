@@ -853,6 +853,48 @@ func (ls *LibraryStore) DeleteAll(includeExported bool) (int, error) {
 	return int(deleted), nil
 }
 
+// DeleteUnvalidatedIngests removes the pending rows a download-client ingest
+// stored and never settled, and returns how many went. An ingest writes its
+// row pending before validating and deletes it again on failure; an ingest
+// cut short by a stop, and every failed one before that cleanup existed, left
+// its row behind for good, since nothing revisits a job that is not retried.
+//
+// An ingest row is told apart from a play's by its source: the release came
+// from no indexer, so it has no details URL and the source label (one of
+// sources) as its indexer. A play's pending row is a deliberate record of an
+// interrupted play and is kept. A row a file on the export aliases is kept
+// whatever its status. Call it only while no ingest is running.
+func (ls *LibraryStore) DeleteUnvalidatedIngests(sources []string) (int, error) {
+	if ls == nil || ls.db == nil || len(sources) == 0 {
+		return 0, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(sources)), ",")
+	where := `status = 'pending' AND COALESCE(details_url, '') = '' AND indexer_name IN (` + placeholders + `) AND ` + notExportedSQL
+	args := make([]any, len(sources))
+	for i, s := range sources {
+		args[i] = s
+	}
+
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	var deleted int64
+	err := ls.wdb.withTx(func(tx *txn) error {
+		if _, err := tx.Exec(`DELETE FROM library_blueprints WHERE nzb_id IN (SELECT id FROM library_nzbs WHERE `+where+`)`, args...); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`DELETE FROM library_nzbs WHERE `+where, args...)
+		if err != nil {
+			return err
+		}
+		deleted, err = res.RowsAffected()
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return int(deleted), nil
+}
+
 func (ls *LibraryStore) DeleteByDetailsURL(detailsURL string) error {
 	detailsURL = strings.TrimSpace(detailsURL)
 	if ls == nil || ls.db == nil || detailsURL == "" {

@@ -340,6 +340,33 @@ func TestCategoryMapping(t *testing.T) {
 	}
 }
 
+// A job cut short by a stop leaves its library row pending, and no retry
+// comes back for it. Start sweeps those before the first job runs, naming
+// every source label this server stores rows under.
+func TestStartDiscardsUnvalidatedRowsOnce(t *testing.T) {
+	var calls [][]string
+	s := New(Options{DiscardUnvalidated: func(sources []string) (int, error) {
+		calls = append(calls, sources)
+		return 2, nil
+	}})
+	s.Start()
+	s.Start()
+	t.Cleanup(s.Stop)
+
+	if len(calls) != 1 {
+		t.Fatalf("discard ran %d times, want once", len(calls))
+	}
+	got := map[string]bool{}
+	for _, src := range calls[0] {
+		got[src] = true
+	}
+	for _, cat := range []string{"tv", "sonarr", "movies", "radarr", "anime", "something-else"} {
+		if src := sourceForCategory(cat); !got[src] {
+			t.Errorf("category %q stores rows as %q, which the discard does not cover (%v)", cat, src, calls[0])
+		}
+	}
+}
+
 func TestDisabledEndpointIsNotFound(t *testing.T) {
 	s := New(Options{Enabled: func() bool { return false }})
 	srv := httptest.NewServer(s.Handler())

@@ -646,6 +646,65 @@ func TestLibraryDeleteAllUnexportedKeepsExportedRows(t *testing.T) {
 	}
 }
 
+// Failed ingests before the per-job cleanup, and ingests cut short by a stop,
+// left pending rows nothing ever revisits. Only those go: a play's pending
+// row, a settled ingest row and an exported row stay.
+func TestLibraryDeleteUnvalidatedIngests(t *testing.T) {
+	m := openTestManager(t)
+	ls, es := m.LibraryStore(), m.ExportStore()
+	if err := es.EnsureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	store := func(id, title, indexer, detailsURL, status string) {
+		t.Helper()
+		item := &LibraryItem{ID: id, ContentType: "series", ContentID: "tt1", Season: 1, Episode: 1,
+			ReleaseTitle: title, IndexerName: indexer, DetailsURL: detailsURL, NZBData: []byte("<nzb/>"),
+			MediaFileName: "e.mkv", Status: status}
+		if err := ls.StoreItem(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store("leftover-pack", "Show.S03E04.2160p-GRP [grp-show.part01.rar]", "Sonarr", "", LibraryStatusPending)
+	store("leftover-movie", "Movie.2020.1080p-GRP", "Radarr", "", LibraryStatusPending)
+	store("leftover-other", "Thing.1080p-GRP", "Download client", "", LibraryStatusPending)
+	store("play-pending", "Show.S03E04.1080p-OTHER", "DrunkenSlug", "https://indexer/details/1", LibraryStatusPending)
+	store("ingest-good", "Show.S03E05.2160p-GRP", "Sonarr", "", LibraryStatusGood)
+	store("ingest-exported", "Show.S03E06.2160p-GRP", "Sonarr", "", LibraryStatusPending)
+	downloads, _, _ := es.Child(0, ExportRootDownloads)
+	job, err := es.Mkdir(downloads.ID, "Show.S03E06.2160p-GRP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.AddFile(job.ID, "e.mkv", "ingest-exported"); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, err := ls.DeleteUnvalidatedIngests([]string{"Sonarr", "Radarr", "Download client"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 3 {
+		t.Fatalf("deleted = %d, want 3", deleted)
+	}
+	for id, want := range map[string]bool{
+		"leftover-pack": false, "leftover-movie": false, "leftover-other": false,
+		"play-pending": true, "ingest-good": true, "ingest-exported": true,
+	} {
+		if item, _ := ls.GetItem(id); (item != nil) != want {
+			t.Errorf("%s present=%v, want %v", id, item != nil, want)
+		}
+	}
+	var orphans int
+	ls.db.QueryRow(`SELECT COUNT(*) FROM library_blueprints WHERE nzb_id NOT IN (SELECT id FROM library_nzbs)`).Scan(&orphans)
+	if orphans != 0 {
+		t.Fatalf("%d blueprint rows outlived their library row", orphans)
+	}
+
+	if deleted, err := ls.DeleteUnvalidatedIngests(nil); err != nil || deleted != 0 {
+		t.Fatalf("no sources: deleted=%d err=%v, want nothing", deleted, err)
+	}
+}
+
 func TestLibraryStatsAndListingReportExports(t *testing.T) {
 	_, ls := storeExportedFixture(t)
 

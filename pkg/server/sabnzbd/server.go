@@ -104,12 +104,17 @@ type Options struct {
 	CompleteDir func() string
 	// Categories are extra category names get_config lists, beyond the
 	// usual ones and those jobs have arrived with. Read per request.
-	Categories    func() []string
-	Ingest        IngestFunc
-	Publish       PublishFunc
-	ExportEnabled func() bool
-	State         State
-	Version       string
+	Categories func() []string
+	Ingest     IngestFunc
+	// DiscardUnvalidated removes the library rows ingests stored pending and
+	// never settled, given the source labels this server's rows carry. Start
+	// calls it once, before the first job runs: a job cut short by a stop
+	// leaves its row pending, and no retry comes back for it.
+	DiscardUnvalidated func(sources []string) (int, error)
+	Publish            PublishFunc
+	ExportEnabled      func() bool
+	State              State
+	Version            string
 }
 
 type jobStatus string
@@ -207,6 +212,15 @@ func (s *Server) Start() {
 	}
 	s.started = true
 	s.mu.Unlock()
+	// No job is running yet, so every pending row an ingest stored is one an
+	// earlier run abandoned.
+	if s.opts.DiscardUnvalidated != nil {
+		if n, err := s.opts.DiscardUnvalidated(IngestSources); err != nil {
+			logger.Warn("SABnzbd API could not remove unvalidated library rows from earlier runs", "err", err)
+		} else if n > 0 {
+			logger.Info("SABnzbd API removed unvalidated library rows left by earlier runs", "rows", n)
+		}
+	}
 	s.wg.Add(1)
 	go s.worker()
 }
@@ -1075,14 +1089,25 @@ func contentTypeForCategory(cat string) string {
 	return ""
 }
 
+// The labels a job's library rows carry as their indexer. IngestSources lists
+// them all, which is how a row this server stored is told from a play's.
+const (
+	sourceSeries = "Sonarr"
+	sourceMovie  = "Radarr"
+	sourceOther  = "Download client"
+)
+
+// IngestSources is every label sourceForCategory can return.
+var IngestSources = []string{sourceSeries, sourceMovie, sourceOther}
+
 func sourceForCategory(cat string) string {
 	switch contentTypeForCategory(cat) {
 	case "series":
-		return "Sonarr"
+		return sourceSeries
 	case "movie":
-		return "Radarr"
+		return sourceMovie
 	}
-	return "Download client"
+	return sourceOther
 }
 
 // --- history persistence ----------------------------------------------
