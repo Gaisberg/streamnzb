@@ -3,6 +3,7 @@ package loader
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -266,8 +267,10 @@ func TestCheckFirstSegmentExistsSkipsDeclaredHoles(t *testing.T) {
 		Segments: gappedNZBSegments(40, 1024, 1),
 	}, nil, &statSpyFetcher{hint: 4})
 	exists, err = headGap.CheckFirstSegmentExists(context.Background())
-	if err != nil || exists {
-		t.Fatalf("a missing header article must fail the sweep, got exists=%v err=%v", exists, err)
+	// Fails the sweep as the NZB's own gap: no provider was asked, so it is not a
+	// "missing everywhere" answer (false, nil) but a typed structural cause.
+	if exists || !errors.Is(err, ErrSegmentNotInNZB) {
+		t.Fatalf("a missing header article must fail the sweep structurally, got exists=%v err=%v", exists, err)
 	}
 }
 

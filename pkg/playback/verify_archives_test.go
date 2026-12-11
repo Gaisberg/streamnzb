@@ -114,10 +114,12 @@ func TestVerifyRequiredArchivesExistRefusesNZBGapPastZeroFillBudget(t *testing.T
 	if exists {
 		t.Fatalf("VerifyRequiredArchivesExist() exists = true, want false")
 	}
-	if !errors.Is(err, ErrFirstSegmentUnavailable) {
-		t.Fatalf("VerifyRequiredArchivesExist() err = %v, want the ErrFirstSegmentUnavailable classification", err)
+	// Refused for its own reason: the NZB cannot deliver the release. That is not the
+	// STAT verdict, and no provider was asked.
+	if !errors.Is(err, ErrNZBStructurallyIncomplete) || errors.Is(err, ErrFirstSegmentUnavailable) {
+		t.Fatalf("VerifyRequiredArchivesExist() err = %v, want the structural classification and not the STAT one", err)
 	}
-	// The classification is borrowed; the message must not be. The first
+	// The cause is distinct; and the message must not claim a first segment was missing. The first
 	// segment of a gappy file is usually present, and a reason claiming it was
 	// not found sends whoever reads History after the wrong problem.
 	if strings.Contains(err.Error(), "first segment") {
@@ -146,8 +148,8 @@ func TestVerifyRequiredArchivesExistRefusesContiguousNZBGapPastRunCap(t *testing
 
 	block := append(statVolumes(&statFetcher{}, 2), gappy("block", 10, 11, 12, 13, 14, 15))
 	exists, err := VerifyRequiredArchivesExist(context.Background(), block)
-	if exists || !errors.Is(err, ErrFirstSegmentUnavailable) {
-		t.Fatalf("six contiguous NZB holes: exists=%v err=%v, want refused with the bad-release classification", exists, err)
+	if exists || !errors.Is(err, ErrNZBStructurallyIncomplete) || errors.Is(err, ErrFirstSegmentUnavailable) {
+		t.Fatalf("six contiguous NZB holes: exists=%v err=%v, want refused with the structural classification", exists, err)
 	}
 	if !strings.Contains(err.Error(), "consecutive") {
 		t.Fatalf("err = %q should name the run, not the count", err)

@@ -3,6 +3,7 @@ package stremio
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -99,7 +100,7 @@ func (s *Server) servePlaybackStream(w http.ResponseWriter, r *http.Request, str
 	// Every caller reports about this serve's own session; the id argument is
 	// part of StreamMonitor's callback signature.
 	onReadError := func(_ string, readErr error) {
-		if s.failServedCopy(streamConfig, sess, readErr) {
+		if s.failServedCopyForRequest(r, streamConfig, sess, readErr) {
 			serveFailureRecorded = true
 		}
 	}
@@ -230,6 +231,17 @@ func (s *Server) servePlaybackStream(w http.ResponseWriter, r *http.Request, str
 	http.ServeContent(bufW, r, resolved.name, time.Time{}, monitoredStream)
 }
 
+// failServedCopyForRequest settles a read error on behalf of request r, unless r
+// has been cancelled: a read that fails after the client has gone (its stream
+// closed under it, or an answer that arrived late) is not the copy's failure, and
+// nothing is retired, recorded, debited or reported on that request's account.
+func (s *Server) failServedCopyForRequest(r *http.Request, streamConfig *auth.Stream, served *session.Session, readErr error) bool {
+	if r.Context().Err() != nil {
+		return false
+	}
+	return s.failServedCopy(streamConfig, served, readErr)
+}
+
 // failServedCopy acts on a read error from the stream being served and reports
 // whether it recorded a failure.
 //
@@ -333,19 +345,54 @@ func (s *Server) primeRangeOrFailover(
 ) bool {
 	rt := s.runtime()
 	if r.Method == http.MethodHead {
+		// Nothing to prove for a HEAD, but a client that has left gets no headers.
+		if r.Context().Err() != nil {
+			closeStream("client gone before headers")
+			return false
+		}
 		return true
 	}
 
-	if s.failSlotOnRepeatedPastEOFRanges(w, r, streamConfig, resolved, effectiveRange, closeStream) {
+	// What http.ServeContent will do with this request: the request carries the
+	// range this serve effectively uses, and the header is the one the real
+	// response will have, content type included. Both the past-EOF accounting and
+	// the first-byte prime read it from the standard library's own answer.
+	primeReq := r.Clone(r.Context())
+	if strings.TrimSpace(effectiveRange) != "" {
+		primeReq.Header.Set("Range", effectiveRange)
+	} else {
+		primeReq.Header.Del("Range")
+	}
+	hdr := w.Header().Clone()
+	if hdr == nil {
+		hdr = http.Header{}
+	}
+	setMediaHeaders(hdr, resolved.name)
+	served := probeServedRange(primeReq, hdr, resolved.size)
+
+	if s.failSlotOnRepeatedPastEOFRanges(w, r, streamConfig, resolved, effectiveRange, served, closeStream) {
 		return false
 	}
 
-	primeErr := primeRangeStart(resolved.stream, effectiveRange, resolved.size)
+	primeErr := primeServedStart(resolved.stream, served, resolved.size)
+	// A request that has been cancelled initiates nothing: whatever the read said,
+	// no retirement, History row, verdict, debit or report starts on its account,
+	// and nothing is written to a connection that has gone. (A conclusion that
+	// belongs to another, live request is reached by that request's own reads.)
+	if r.Context().Err() != nil {
+		closeStream("client gone before headers")
+		return false
+	}
 	if isFatalStreamErr(primeErr) {
 		logger.Warn("Refusing to advertise a range this release cannot deliver",
 			"session", resolved.sessionID, "range", effectiveRange, "size", resolved.size, "err", primeErr)
 		onReadError(resolved.sessionID, primeErr)
 		closeStream("range unavailable")
+		// The client may have left while the failure was recorded and the stream closed;
+		// the failure stands, but a connection that has gone is written nothing.
+		if r.Context().Err() != nil {
+			return false
+		}
 		// A copy this read (or another request) retired leaves the slot on
 		// the next copy of the same release: answered below, keeping the
 		// client on its release. Otherwise the slot itself failed.
@@ -388,11 +435,51 @@ func (s *Server) primeRangeOrFailover(
 		}
 		return false
 	}
+	// The first byte could not be retrieved and nothing proves it cannot be:
+	// serving would promise a Content-Length the read cannot keep, and padding it
+	// would hand the player bytes nobody retrieved. Nothing is written yet, so
+	// the answer is a retryable 503. No copy is retired, no slot failed, nothing
+	// recorded or reported: the next request starts at this copy again.
+	if isRetryablePrimeErr(primeErr) {
+		logger.Info("Requested range could not be retrieved; answering retryably without a verdict",
+			"session", resolved.sessionID, "range", effectiveRange, "err", primeErr)
+		closeStream("range retrieval inconclusive")
+		if r.Context().Err() != nil {
+			return false
+		}
+		answerRetryable(w)
+		return false
+	}
 	if primeErr != nil {
 		// Timeouts, cancellations and other inconclusive failures are not a
 		// verdict about the release; serve and let the read surface a real one.
 		logger.Debug("Range prime read inconclusive, serving anyway",
 			"session", resolved.sessionID, "range", effectiveRange, "err", primeErr)
+	}
+
+	// A body is about to be sent for a name that does not say what it is: give it the
+	// content-derived type http.ServeContent would have found, now, while nothing is
+	// committed. A rejected range, a HEAD and a name with a type read nothing here.
+	if served.reads && !mediaTypeKnown(resolved.name) && w.Header().Get("Content-Type") == "" && resolved.stream != nil {
+		sniffed, sniffErr := sniffMediaType(resolved.stream)
+		// A client that left during the read gets nothing, not even a retry answer.
+		if r.Context().Err() != nil {
+			closeStream("client gone during content type read")
+			return false
+		}
+		if isRetryablePrimeErr(sniffErr) {
+			logger.Info("Content type could not be retrieved; answering retryably without a verdict",
+				"session", resolved.sessionID, "err", sniffErr)
+			closeStream("content type retrieval inconclusive")
+			if r.Context().Err() != nil {
+				return false
+			}
+			answerRetryable(w)
+			return false
+		}
+		if sniffed != "" {
+			w.Header().Set("Content-Type", sniffed)
+		}
 	}
 	return true
 }
@@ -429,11 +516,24 @@ func (s *Server) failSlotOnRepeatedPastEOFRanges(
 	streamConfig *auth.Stream,
 	resolved *resolvedPlayback,
 	effectiveRange string,
+	served servedRange,
 	closeStream func(string),
 ) bool {
 	if resolved.size <= 0 {
 		return false
 	}
+	// A strike is a Range ServeContent actually refuses as unsatisfiable. A Range
+	// it ignores (an If-Range that does not match answers the whole file) is no
+	// player looping past the end, whatever offset it names.
+	// ServeContent sets Content-Range ("bytes */size") only for a well-formed range
+	// that misses the content; every other 416 (a wrong unit such as "Bytes=", a
+	// malformed number) is a bare refusal and no player looping past the end.
+	if !served.unsatisfiable() || served.contentRange != fmt.Sprintf("bytes */%d", resolved.size) {
+		return false
+	}
+	// parseRangeStart rejects inverted bounds: ServeContent calls "9000-10" a
+	// range past the end (it checks the start first), but it is malformed, and
+	// a client sending it is not a player looping past the end.
 	start, ok := parseRangeStart(effectiveRange)
 	if !ok || start < resolved.size {
 		return false
@@ -441,6 +541,13 @@ func (s *Server) failSlotOnRepeatedPastEOFRanges(
 	sess := resolved.session
 	if sess.OnceDone(onceSuccessRecorded) {
 		return false
+	}
+	// A request that has been cancelled counts no strike and fails nothing: the
+	// strikes live requests recorded stand, and nothing is written to a
+	// connection that has gone.
+	if r.Context().Err() != nil {
+		closeStream("client gone before headers")
+		return true
 	}
 	count := sess.CountEvent(countPastEOFRanges)
 	if count < maxPastEOFRangesBeforeFailover {
@@ -592,4 +699,18 @@ func (s *Server) finishServeBookkeeping(
 	// Safety fallback: this path should normally already have returned via
 	// commitGoodAttemptIfQualified above.
 	s.commitGoodAttemptIfQualified(streamConfig, sess, sessionID, serveStartedAt, rs)
+}
+
+// isRetryablePrimeErr reports a first-byte failure that is no verdict: the
+// loader tagged the retrieval inconclusive, or a provider/startup deadline ran
+// out while the client is still connected (the caller has already returned for a
+// client that left).
+func isRetryablePrimeErr(err error) bool { return isTemporaryFailure(err) }
+
+// answerRetryable is the answer for a request nothing could serve for a reason
+// that proves nothing about the release: try again.
+func answerRetryable(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	w.Header().Set("Retry-After", "1")
+	http.Error(w, "playback temporarily unavailable", http.StatusServiceUnavailable)
 }

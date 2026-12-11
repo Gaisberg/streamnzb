@@ -463,7 +463,12 @@ func (f *File) probeSegmentIndicesParallel(ctx context.Context, indices []int) (
 		mu       sync.Mutex
 		wg       sync.WaitGroup
 		firstErr error
-		sem      = make(chan struct{}, maxSegmentProbeConcurrency)
+		// unresolved is the first failure to look (an inconclusive retrieval, a
+		// cancellation). Probes finish in any order, so the first error to arrive is
+		// not necessarily the one that matters: a conclusive error beside it would
+		// otherwise hide that a probe could not be read at all.
+		unresolved error
+		sem        = make(chan struct{}, maxSegmentProbeConcurrency)
 	)
 
 	for _, idx := range indices {
@@ -505,6 +510,9 @@ func (f *File) probeSegmentIndicesParallel(ctx context.Context, indices []int) (
 			data, err := f.DownloadSegment(ctx, idx)
 			if err != nil {
 				mu.Lock()
+				if unresolved == nil && (errors.Is(err, ErrSegmentInconclusive) || isContextErr(err)) {
+					unresolved = err
+				}
 				if firstErr == nil {
 					firstErr = err
 				}
@@ -526,6 +534,9 @@ func (f *File) probeSegmentIndicesParallel(ctx context.Context, indices []int) (
 		}()
 	}
 	wg.Wait()
+	if unresolved != nil {
+		return probed, unresolved
+	}
 	return probed, firstErr
 }
 

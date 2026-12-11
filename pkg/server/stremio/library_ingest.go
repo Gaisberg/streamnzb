@@ -81,12 +81,19 @@ var ErrIngestRejected = errors.New("release rejected")
 var ErrIngestInconclusive = errors.New("release could not be verified")
 
 // ingestFailureInconclusive reports whether a validation failure is no
-// verdict on the release. Definitive evidence on the chain (an article
-// missing on every provider, corrupt data, a compressed archive) decides
-// it, whatever else the error carries.
+// verdict on the release. A failure to look (isTemporaryFailure) outranks
+// anything joined to it; otherwise definitive evidence on the chain (an article
+// missing on every provider, corrupt data, a compressed archive) decides it.
 func ingestFailureInconclusive(err error) bool {
 	if err == nil {
 		return false
+	}
+	// A failure to look outranks any parser or budget verdict joined to it: what a
+	// dependent step concluded rests on bytes that were not read. Only independent
+	// definitive evidence (isTemporaryFailure excludes the startup STAT verdict and
+	// structural rejection) escapes it.
+	if isTemporaryFailure(err) {
+		return true
 	}
 	if errors.Is(err, playback.ErrFirstSegmentUnavailable) ||
 		errors.Is(err, unpack.ErrTooManyZeroFills) ||

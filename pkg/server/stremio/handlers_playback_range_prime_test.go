@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/textproto"
+	"streamnzb/pkg/media/decode"
 	"testing"
 
 	"streamnzb/pkg/media/unpack"
@@ -44,7 +45,7 @@ func (s *primeTestStream) Seek(offset int64, whence int) (int64, error) {
 }
 
 func missingArticleErr() error {
-	return fmt.Errorf("segment unavailable: %w", &textproto.Error{Code: 430, Msg: "No Such Article"})
+	return fmt.Errorf("segment unavailable: %w: %w", unpack.ErrSegmentMissing, &textproto.Error{Code: 430, Msg: "No Such Article"})
 }
 
 func TestPrimeRangeStartSurfacesAnUnservableRange(t *testing.T) {
@@ -75,21 +76,68 @@ func TestPrimeRangeStartPassesAServableRange(t *testing.T) {
 	}
 }
 
+// Ranges http.ServeContent answers from the size alone are never read: it
+// answers 416 for them, whatever the stream would say.
 func TestPrimeRangeStartSkipsRangesServeContentAnswersAlone(t *testing.T) {
 	for name, rangeHeader := range map[string]string{
-		"past EOF":    "bytes=8192-",
-		"suffix":      "bytes=-500",
-		"multi range": "bytes=0-99,200-299",
+		"past EOF":                "bytes=8192-",
+		"malformed tail":          "bytes=2048-nope",
+		"malformed start":         "bytes=abc-",
+		"inverted":                "bytes=100-50",
+		"suffix longer than zero": "bytes=-0",
+		"unsatisfiable multi":     "bytes=8192-9000,9001-9100",
+		"not the bytes unit":      "items=0-10",
 	} {
 		t.Run(name, func(t *testing.T) {
 			stream := &primeTestStream{size: 4096, readErr: missingArticleErr()}
 			if err := primeRangeStart(stream, rangeHeader, stream.size); err != nil {
 				t.Fatalf("primeRangeStart returned error: %v", err)
 			}
-			if stream.readCalls != 0 {
-				t.Fatalf("read %d times, want none", stream.readCalls)
+			if stream.readCalls != 0 || len(stream.seekCalls) != 0 {
+				t.Fatalf("the stream was touched (%d reads, seeks %v) for a range ServeContent answers alone", stream.readCalls, stream.seekCalls)
 			}
 		})
+	}
+}
+
+// Every range ServeContent will read is primed at the first byte it will send,
+// which is the standard library's own answer: suffix and multipart included.
+func TestPrimeRangeStartPrimesTheFirstByteServeContentWouldSend(t *testing.T) {
+	const size = int64(4096)
+	for name, tc := range map[string]struct {
+		rangeHeader string
+		want        int64
+	}{
+		"no range":                           {"", 0},
+		"open ended":                         {"bytes=1024-", 1024},
+		"bounded":                            {"bytes=2048-4095", 2048},
+		"suffix":                             {"bytes=-500", size - 500},
+		"suffix longer than the file":        {"bytes=-9999", 0},
+		"multipart starts at the first part": {"bytes=100-199,0-9", 100},
+		"multipart whose first part is past EOF is trimmed": {"bytes=9000-9100,200-299", 200},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stream := &primeTestStream{size: size}
+			if err := primeRangeStart(stream, tc.rangeHeader, size); err != nil {
+				t.Fatalf("primeRangeStart: %v", err)
+			}
+			if stream.readCalls != 1 || len(stream.seekCalls) == 0 || stream.seekCalls[0] != tc.want {
+				t.Fatalf("primed %d times from %v, want one read at %d", stream.readCalls, stream.seekCalls, tc.want)
+			}
+		})
+	}
+}
+
+// A retrieval failure that happens to wrap io.EOF is a failure, not the end of
+// the file: it must reach the caller before a 206 does.
+func TestPrimeRangeStartDoesNotMistakeAWrappedEOFForTheEnd(t *testing.T) {
+	wrapped := fmt.Errorf("%w: read segment: %w", unpack.ErrSegmentInconclusive, io.EOF)
+	for _, rangeHeader := range []string{"", "bytes=1024-", "bytes=-500", "bytes=0-9,100-109"} {
+		stream := &primeTestStream{size: 4096, readErr: wrapped}
+		err := primeRangeStart(stream, rangeHeader, stream.size)
+		if !isInconclusiveRetrievalErr(err) {
+			t.Fatalf("range %q: primeRangeStart = %v, want the inconclusive retrieval error", rangeHeader, err)
+		}
 	}
 }
 
@@ -104,7 +152,7 @@ func TestPrimeRangeStartTreatsEOFAsServable(t *testing.T) {
 func TestIsFatalStreamErrSeparatesVerdictsFromBlips(t *testing.T) {
 	fatal := map[string]error{
 		"missing article": missingArticleErr(),
-		"corrupt data":    errors.New("rapidyenc: data corruption"),
+		"corrupt data":    fmt.Errorf("read: %w", decode.ErrCorrupt),
 		"past zero-fill":  fmt.Errorf("too many failed segments: %w", unpack.ErrTooManyZeroFills),
 	}
 	for name, err := range fatal {

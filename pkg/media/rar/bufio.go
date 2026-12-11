@@ -217,10 +217,19 @@ func (br *bufVolumeReader) findSig() (int, error) {
 		if buffered < sigPrefixLen+2 {
 			br.n = copy(br.buf, br.buf[br.i:br.n])
 			br.i = 0
-			l, err := io.ReadAtLeast(br.r, br.buf[br.n:], sigPrefixLen+2-buffered)
+			var l int
+			var err error
+			if br.err != nil {
+				// The bytes above arrived with an error. It speaks for them, so it
+				// is consumed before asking the reader for more: a later bare EOF
+				// must not replace a retrieval failure.
+				err = br.readErr()
+			} else {
+				l, err = io.ReadAtLeast(br.r, br.buf[br.n:], sigPrefixLen+2-buffered)
+			}
 			br.n += l
 			if err != nil {
-				if errors.Is(err, io.ErrUnexpectedEOF) {
+				if err == io.ErrUnexpectedEOF {
 					err = ErrNoSig
 				}
 				return 0, err
@@ -258,7 +267,10 @@ func (br *bufVolumeReader) Reset(r io.Reader) error {
 	br.err = nil
 	ver, err := br.findSig()
 	if err != nil {
-		if errors.Is(err, io.EOF) {
+		// Only the reader's own bare end of file means "no signature here". A
+		// retrieval failure that wraps or joins an EOF (a provider disconnect, a
+		// deadline) is not a finding about the bytes and keeps its identity.
+		if err == io.EOF {
 			return ErrNoSig
 		}
 		return err

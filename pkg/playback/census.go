@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"streamnzb/pkg/core/logger"
+	"streamnzb/pkg/media/loader"
 	"streamnzb/pkg/media/unpack"
 )
 
@@ -101,6 +102,9 @@ type CensusReport struct {
 	Checked   int
 	Missing   int
 	Transient int
+	// Structural is set when the first miss was an article the NZB never carried: the
+	// release is final locally, but no provider was asked and none is blamed.
+	Structural bool
 	// Complete reports every planned article was asked about within the
 	// budget — including a census that found a miss and stopped, since it
 	// had its answer; false means the budget ran out and the rest went unasked.
@@ -325,6 +329,7 @@ func runCensusWithProgress(ctx context.Context, vols []statCapableFile, order []
 		transient  int
 		missing    int
 		firstMiss  string
+		structural bool
 		transients []censusPoint
 	)
 	next := func() (censusPoint, bool) {
@@ -358,6 +363,14 @@ func runCensusWithProgress(ctx context.Context, vols []statCapableFile, order []
 					unasked++
 					mu.Unlock()
 					return
+				case errors.Is(err, loader.ErrSegmentNotInNZB):
+					// The NZB never carried this article: final, and not a provider's verdict.
+					checked++
+					missing++
+					if firstMiss == "" {
+						firstMiss, structural = fmt.Sprintf("volume %d (%s) segment %d", p.vol+1, vol.Name(), p.seg), true
+					}
+					cancel()
 				case err != nil:
 					checked++
 					transient++
@@ -384,13 +397,14 @@ func runCensusWithProgress(ctx context.Context, vols []statCapableFile, order []
 		progress(checked, len(order))
 	}
 	return CensusReport{
-		Planned:   len(order),
-		Checked:   checked,
-		Missing:   missing,
-		Transient: transient,
-		Complete:  missing > 0 || (cursor >= len(order) && unasked == 0),
-		Width:     width,
-		Duration:  time.Since(start),
+		Planned:    len(order),
+		Checked:    checked,
+		Missing:    missing,
+		Transient:  transient,
+		Structural: structural,
+		Complete:   missing > 0 || (cursor >= len(order) && unasked == 0),
+		Width:      width,
+		Duration:   time.Since(start),
 	}, firstMiss, transients
 }
 
@@ -426,7 +440,7 @@ func VerifySelectedFileArticles(ctx context.Context, bp unpack.Blueprint) error 
 	if report.Missing > 0 {
 		// Wrap ErrFirstSegmentUnavailable so the bad-release classification
 		// (preloadConfirmsBadRelease → persistent verdict + AvailNZB report) fires.
-		return fmt.Errorf("article census: %s missing on all providers: %w", firstMiss, ErrFirstSegmentUnavailable)
+		return censusMissErr(report, firstMiss)
 	}
 	return nil
 }
@@ -517,11 +531,23 @@ func VerifyAllArticlesWithProgress(ctx context.Context, bp unpack.Blueprint, fil
 		"duration", report.Duration.Round(time.Millisecond))
 	switch {
 	case report.Missing > 0:
-		return fmt.Errorf("article census: %s missing on all providers: %w", firstMiss, ErrFirstSegmentUnavailable)
+		return censusMissErr(report, firstMiss)
 	case !report.Complete:
 		return fmt.Errorf("%w: budget ended with %d of %d articles asked", ErrArticlesUnverified, report.Checked, report.Planned)
 	case len(transients) > 0:
 		return fmt.Errorf("%w: %d articles answered with errors on every attempt", ErrArticlesUnverified, len(transients))
 	}
 	return nil
+}
+
+// censusMissErr is the verdict for a census that found a miss. An article the NZB
+// never carried is the NZB's own gap (final locally, never a provider finding);
+// anything else is an article missing on every provider.
+func censusMissErr(report CensusReport, firstMiss string) error {
+	if report.Structural {
+		return &errNZBIncomplete{msg: fmt.Sprintf("article census: %s is not in the NZB itself", firstMiss), cause: loader.ErrSegmentNotInNZB}
+	}
+	// Wrap ErrFirstSegmentUnavailable so the bad-release classification
+	// (preloadConfirmsBadRelease → persistent verdict + AvailNZB report) fires.
+	return fmt.Errorf("article census: %s missing on all providers: %w", firstMiss, ErrFirstSegmentUnavailable)
 }

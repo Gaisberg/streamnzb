@@ -161,7 +161,9 @@ func (s *aes7zStream) Read(p []byte) (int, error) {
 		// payload was not a multiple of the read size, truncating the stream
 		// short of its advertised length.
 		cipherRead, err := io.ReadFull(s.src, s.cipherBuf)
-		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		// Bare sentinels only: a retrieval failure that wraps an EOF is not the end of the
+		// ciphertext and keeps its identity.
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 			return totalCopied, err
 		}
 		if cipherRead == 0 {

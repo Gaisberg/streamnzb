@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/textproto"
+	"strings"
 	"testing"
 	"time"
 
@@ -311,12 +313,12 @@ func TestAvailOutcomeForFailureSegmentUnavailable(t *testing.T) {
 	}{
 		{
 			name: "430 on every provider",
-			err:  errors.New("segment unavailable: fetch segment msgid: 430 No Such Article"),
+			err:  fmt.Errorf("segment unavailable: fetch segment msgid: %w", fmt.Errorf("%w: 430 No Such Article", unpack.ErrSegmentMissing)),
 			want: "Articles are missing on every provider you use (430 No Such Article). Not reported to AvailNZB because providers on other backbones may still carry them.",
 		},
 		{
 			name: "article missing from the NZB",
-			err:  errors.New("segment unavailable: article missing from NZB (segment 7)"),
+			err:  fmt.Errorf("segment unavailable: article missing from NZB (segment 7): %w", unpack.ErrSegmentNotInNZB),
 			want: "This NZB has no article for part of the release. Not reported to AvailNZB because another NZB of the same release may be complete.",
 		},
 	}
@@ -546,5 +548,23 @@ func TestCommitGoodAttemptIfQualifiedAcrossShortServes(t *testing.T) {
 	}
 	if !server.commitGoodAttemptIfQualified(nil, sess, sess.ID, second, nil) {
 		t.Fatal("sustained playback split across short serves must commit success")
+	}
+}
+
+// Only a typed verdict may say every provider was asked. Words in an error, even
+// "430 No Such Article" or a decoder's "expected size 430", claim nothing.
+func TestAvailOutcomeNeverClaimsAllProvidersFromText(t *testing.T) {
+	for name, err := range map[string]error{
+		"untagged 430 text":                  errors.New("segment unavailable: fetch segment msgid: 430 No Such Article"),
+		"decoder size mismatch":              errors.New("yenc: expected size 430 but got 431"),
+		"mismatch inside a canceled id":      fmt.Errorf("fetch segment <canceled-1@x>: %w", errors.New("yenc: expected size 430 but got 431")),
+		"bare typed 430 from the provider":   fmt.Errorf("fetch segment <a@b>: %w", &textproto.Error{Code: 430, Msg: "No Such Article"}),
+		"inconclusive 430":                   fmt.Errorf("segment fetch failed: %w: 430 No Such Article", unpack.ErrSegmentInconclusive),
+		"inconclusive 430 behind fast probe": fmt.Errorf("%w: %w", unpack.ErrArchiveFastProbe, fmt.Errorf("segment fetch failed: %w: 430 No Such Article", unpack.ErrSegmentInconclusive)),
+	} {
+		got := availOutcomeForFailure(err)
+		if strings.Contains(got.Reason, "missing on every provider") {
+			t.Errorf("%s: outcome claims verified all-provider absence: %q", name, got.Reason)
+		}
 	}
 }

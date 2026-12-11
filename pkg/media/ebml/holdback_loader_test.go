@@ -3,6 +3,7 @@ package ebml_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/textproto"
@@ -28,7 +29,7 @@ type articleFetcher struct {
 func (f *articleFetcher) FetchSegment(_ context.Context, seg *nzb.Segment, _ []string) (pool.SegmentData, error) {
 	index := seg.Number - 1
 	if f.missing[index] {
-		return pool.SegmentData{}, fmt.Errorf("fetch segment %s: %w", seg.ID, &textproto.Error{Code: 430, Msg: "No Such Article"})
+		return pool.SegmentData{}, attestedMissing{fmt.Errorf("fetch segment %s: %w", seg.ID, &textproto.Error{Code: 430, Msg: "No Such Article"})}
 	}
 	lo := 0
 	for _, size := range f.sizes[:index] {
@@ -148,4 +149,80 @@ func articlesOf(total, article int) []int {
 		sizes = append(sizes, min(article, total))
 	}
 	return sizes
+}
+
+// attestedMissing is what the pool returns once every provider has answered a
+// typed 430: the 430 stays in the chain and the marker matches. The loader
+// zero-fills a hole only on that marker.
+type attestedMissing struct{ err error }
+
+func (e attestedMissing) Error() string        { return e.err.Error() }
+func (e attestedMissing) Unwrap() error        { return e.err }
+func (e attestedMissing) Is(target error) bool { return target == pool.ErrArticleMissingEverywhere }
+
+// unverifiedFetcher is articleFetcher for a release whose missing articles
+// answer a 430 the pool cannot vouch for: one provider, an unreachable one, or
+// a cached STAT miss. The 430 is typed, the marker is absent.
+type unverifiedFetcher struct{ articleFetcher }
+
+func (f *unverifiedFetcher) FetchSegment(ctx context.Context, seg *nzb.Segment, groups []string) (pool.SegmentData, error) {
+	if f.missing[seg.Number-1] {
+		return pool.SegmentData{}, fmt.Errorf("fetch segment %s: %w", seg.ID, &textproto.Error{Code: 430, Msg: "No Such Article"})
+	}
+	return f.articleFetcher.FetchSegment(ctx, seg, groups)
+}
+
+// A miss the pool did not attest is not a hole, so there is nothing for the
+// repair to rewrite: the read fails, the same way every time, and no Void
+// element is written over bytes that may well exist.
+func TestUnverifiedMissingArticleIsNeverRepairedAsAHole(t *testing.T) {
+	const article = 64
+	data, hole := ebml.HeaderEatenHole(t, article)
+	sizes := articlesOf(len(data), article)
+	missing := int(hole.Start / article)
+
+	segments := make([]nzb.Segment, len(sizes))
+	for i, size := range sizes {
+		segments[i] = nzb.Segment{ID: fmt.Sprintf("<seg-%d>", i), Number: i + 1, Bytes: int64(size)}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ctx = loader.WithSkipGapProbing(ctx, true)
+	fetcher := &unverifiedFetcher{articleFetcher{data: data, sizes: sizes, missing: map[int]bool{missing: true}}}
+	f := loader.NewFile(ctx, &nzb.File{Subject: "movie.mkv", Groups: []string{"alt.test"}, Segments: segments}, nil, fetcher)
+	stream, err := f.OpenPlaybackStreamCtx(ctx)
+	if err != nil {
+		t.Fatalf("OpenPlaybackStreamCtx: %v", err)
+	}
+	t.Cleanup(func() { stream.Close() })
+
+	r := holeFillOver(stream, len(data), ebml.NewPatchCache())
+	for pass := 0; pass < 2; pass++ {
+		if _, err := r.Seek(0, io.SeekStart); err != nil {
+			t.Fatalf("seek: %v", err)
+		}
+		got, err := io.ReadAll(r)
+		if err == nil {
+			t.Fatalf("pass %d: a read across an unverified miss succeeded with %d bytes", pass, len(got))
+		}
+		if !errors.Is(err, loader.ErrSegmentInconclusive) {
+			t.Fatalf("pass %d: want an inconclusive failure, got %v", pass, err)
+		}
+		// Exactly what precedes the missing article, less the bytes the reader holds
+		// back while the rest of the stream is unknown: not an empty prefix, not
+		// one byte more.
+		if want := hole.Start - ebml.MaxHeaderLen; int64(len(got)) != want {
+			t.Fatalf("pass %d: %d bytes served, want exactly %d", pass, len(got), want)
+		}
+		// No rewrite anywhere in what was served: it is the release's own bytes.
+		if !bytes.Equal(got, data[:len(got)]) {
+			t.Fatalf("pass %d: a repair was written over a stream with no proven hole", pass)
+		}
+	}
+	if holes := f.ZeroFilledSegments(); holes != 0 {
+		t.Fatalf("an unverified miss recorded %d holes", holes)
+	}
+	if ranges := f.ZeroFilledRanges(); len(ranges) != 0 {
+		t.Fatalf("an unverified miss reported hole ranges %v", ranges)
+	}
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -415,12 +414,11 @@ func (r *SegmentReader) Close() error {
 	return nil
 }
 
+// isContextErr reports a typed context cancellation or deadline. It never reads
+// the error's text: a provider failure whose message or article id happens to
+// contain "canceled" is an ordinary failure, not the caller giving up.
 func isContextErr(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	s := err.Error()
-	return strings.Contains(s, "canceled") || strings.Contains(s, "cancelled")
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // ZeroFilledRanges reports the file's zero-filled byte ranges. A reader over a

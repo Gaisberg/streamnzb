@@ -108,7 +108,7 @@ func (f *File) ReadAheadRange(ctx context.Context, from, to int) {
 		req, leader := f.startInflightDownload(i, false)
 		if !leader {
 			// Someone else owns this one; we are not among its waiters.
-			f.releaseInflightDownloadWaiter(i, req)
+			f.releaseInflightDownloadWaiter(i, req, false)
 			inFlight++
 			continue
 		}
