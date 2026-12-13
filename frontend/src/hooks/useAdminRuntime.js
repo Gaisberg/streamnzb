@@ -35,7 +35,34 @@ export function useAdminRuntime({
   const [componentHealth, setComponentHealth] = useState([])
   const [nzbAttemptsRefreshTrigger, setNzbAttemptsRefreshTrigger] = useState(0)
 
+  // Bumped whenever the runtime resets (logout, reconnect). Work that began in an
+  // earlier session checks it before it publishes anything or starts more.
+  const generation = useRef(0)
+
+  // Every fetch that publishes the config takes a ticket when it is sent, and its
+  // answer is published only if no later ticket has been published: a slow older
+  // answer cannot replace a newer one, whichever path asked. current is the
+  // config in force, which a caller whose own answer was too old gets instead.
+  const configTickets = useRef({ issued: 0, published: 0, current: null })
+  const loadConfig = useCallback((path, stillWanted = () => true, owner) => {
+    const session = owner ?? generation.current
+    if (session !== generation.current) return Promise.resolve(null) // asked for by a session that has ended
+    const tickets = configTickets.current
+    const ticket = ++tickets.issued
+    return apiFetch(path, { isCurrent: () => session === generation.current }).then((cfg) => {
+      if (cfg && stillWanted() && ticket > tickets.published) {
+        tickets.published = ticket
+        tickets.current = cfg
+        setConfig(cfg)
+      }
+      return cfg ? tickets.current : cfg
+    })
+  }, [])
+
   const resetRuntime = useCallback(() => {
+    generation.current++
+    configTickets.current.published = configTickets.current.issued // answers still on their way are void
+    configTickets.current.current = null
     setStats(null)
     setConfig(null)
     setSaveStatus({ type: '', msg: '', errors: null })
@@ -64,13 +91,16 @@ export function useAdminRuntime({
   // map order and visibly reshuffle a custom-ordered stream list.
   const applyStreams = useCallback((streamsByName) => {
     if (!streamsByName) return
+    const tickets = configTickets.current
+    if (tickets.current) tickets.current = { ...tickets.current, streams: streamsByName }
     setConfig((prev) => (prev ? { ...prev, streams: streamsByName } : prev))
   }, [])
 
   const refreshComponentHealth = useCallback(async () => {
+    const session = generation.current
     try {
-      const data = await apiFetch('/api/health/components')
-      if (data) setComponentHealth(data.components || [])
+      const data = await apiFetch('/api/health/components', { isCurrent: () => session === generation.current })
+      if (data && session === generation.current) setComponentHealth(data.components || [])
     } catch (err) {
       console.error('Failed to fetch component health', err)
     }
@@ -200,17 +230,13 @@ export function useAdminRuntime({
               setCurrentUser(msg.payload.username)
               setMustChangePassword(msg.payload.must_change_password || false)
               const currentSocket = socket
-              apiFetch('/api/config')
-                .then((data) => {
-                  if (data && isActiveSocket(currentSocket)) setConfig(data)
-                })
-                .catch(() => {})
-              apiFetch('/api/indexer/caps')
+              loadConfig('/api/config', () => isActiveSocket(currentSocket)).catch(() => {})
+              apiFetch('/api/indexer/caps', { isCurrent: () => isActiveSocket(currentSocket) })
                 .then((data) => {
                   if (data && isActiveSocket(currentSocket)) setIndexerCaps(data)
                 })
                 .catch(() => {})
-              apiFetch('/api/health/components')
+              apiFetch('/api/health/components', { isCurrent: () => isActiveSocket(currentSocket) })
                 .then((data) => {
                   if (data && isActiveSocket(currentSocket)) setComponentHealth(data.components || [])
                 })
@@ -271,32 +297,40 @@ export function useAdminRuntime({
         socket.close()
       }
     }
-  }, [authenticated, hasLoggedOutRef, resetRuntime, setAuthenticated, setCurrentUser, setMustChangePassword])
+  }, [authenticated, hasLoggedOutRef, loadConfig, resetRuntime, setAuthenticated, setCurrentUser, setMustChangePassword])
 
-  const sendCommand = useCallback((type, payload) => {
+  // getSession names the session now running; work that is queued for later takes
+  // it when the intention arises and hands it back, so that it can never be
+  // carried out as a different session's.
+  const getSession = useCallback(() => generation.current, [])
+
+  const sendCommand = useCallback((type, payload, owner) => {
     if (type === 'save_config') {
+      const session = owner ?? generation.current
+      if (session !== generation.current) {
+        return Promise.reject(Object.assign(new Error('The session ended before this was saved.'), { sessionEnded: true }))
+      }
       setSaveStatus({ type: 'normal', msg: 'Validating and saving...', errors: null })
       setIsSaving(true)
       return apiFetch('/api/config', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload || {}),
+        isCurrent: () => session === generation.current,
       })
         .then((data) => {
+          if (session !== generation.current) return data // the session ended while it saved: refetch nothing, publish nothing
           setSaveStatus({ type: 'success', msg: data.message || 'Saved.', errors: data.errors || null })
-          return apiFetch(`/api/config?_=${Date.now()}`)
-            .then((cfg) => {
-              if (cfg) setConfig(cfg)
-              return data
-            })
+          return loadConfig(`/api/config?_=${Date.now()}`, undefined, session)
+            .then(() => data)
             .catch(() => data)
         })
         .catch((err) => {
           const msg = err.message || 'Save failed'
-          setSaveStatus({ type: 'error', msg, errors: err.fieldErrors || null })
+          if (session === generation.current) setSaveStatus({ type: 'error', msg, errors: err.fieldErrors || null })
           throw err
         })
-        .finally(() => setIsSaving(false))
+        .finally(() => { if (session === generation.current) setIsSaving(false) })
     }
 
     if (type === 'restart') {
@@ -333,7 +367,12 @@ export function useAdminRuntime({
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type, payload }))
     }
-  }, [ws])
+  }, [ws, loadConfig])
+
+  // refreshConfig fetches the saved configuration again and shares it with every
+  // page; a page that needs the current list (a refused stale save) gets back the
+  // config in force, which is not this answer if a newer one was published first.
+  const refreshConfig = useCallback((session) => loadConfig(`/api/config?_=${Date.now()}`, undefined, session), [loadConfig])
 
   return {
     stats,
@@ -356,5 +395,7 @@ export function useAdminRuntime({
     refreshComponentHealth,
     nzbAttemptsRefreshTrigger,
     sendCommand,
+    refreshConfig,
+    getSession,
   }
 }

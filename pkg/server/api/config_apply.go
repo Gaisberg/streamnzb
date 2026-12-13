@@ -38,11 +38,26 @@ const errConfigWriteFailed = "The configuration could not be written to disk. Ch
 // The final decoder matches field names without regard to case, so another
 // spelling of either key would reach it without being seen here, or by the
 // validation plan, which read the exact key. Only the canonical spellings are
-// accepted, so every patch that touches the list is held to the above.
+// accepted, once each, so every patch that touches the list is held to the above.
 func subtitleProvidersConflict(patch []byte, current *config.Config) string {
-	var raw map[string]json.RawMessage
-	if json.Unmarshal(patch, &raw) != nil {
+	// Read the members one by one: decoding straight into a map keeps only the
+	// last of a repeated key, which would hide a repeated canonical name.
+	dec := json.NewDecoder(bytes.NewReader(patch))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return ""
+	}
+	raw := map[string]json.RawMessage{}
+	for dec.More() {
+		t, err := dec.Token()
+		key, _ := t.(string)
+		var value json.RawMessage
+		if err != nil || dec.Decode(&value) != nil {
+			return "" // the patch decoder reports malformed JSON
+		}
+		if _, repeated := raw[key]; repeated && (key == "subtitle_providers" || key == "subtitle_providers_expect") {
+			return "Each of subtitle_providers and subtitle_providers_expect may appear once."
+		}
+		raw[key] = value
 	}
 	for key := range raw {
 		if key != "subtitle_providers" && key != "subtitle_providers_expect" &&

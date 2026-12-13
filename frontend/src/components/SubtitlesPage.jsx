@@ -23,29 +23,52 @@ const newId = () => lastId++ // row identity: survives renames, unlike the name
 // touched follows the saved value, and leaving it writes nothing. "Changed" is
 // judged against what the row will hold once its saves in flight finish, not only
 // against what is saved now: typing the old value back while a change is pending
-// is itself a change, and is queued behind it.
+// is itself a change, and is queued behind it. Leaving a field saves that field
+// and nothing else: what was typed in the other one (a draft that failed, say) is
+// not authorized by it, and the save applies its field to the provider as the
+// server holds it when the save runs, so an unrelated edit can never write an old
+// value of the other field back over one that changed since.
 function ProviderRow({ provider, isDraft, onSave, onRemove, onCancel }) {
   const [edit, setEdit] = useState({}) // only the fields the user changed
   const [busy, setBusy] = useState(0)
   const inflight = useRef([]) // the fields of this row's saves that have not finished, oldest first
+  const revision = useRef({}) // per field: how many times it has been typed in, so a save clears only the edit it was made from
   const name = edit.name ?? provider.name
   const url = edit.url ?? provider.url
 
-  const commit = async () => {
+  const commit = async (field) => {
     const expected = Object.assign({}, provider, ...inflight.current)
-    const changed = Object.fromEntries(Object.entries(edit).filter(([field, value]) => value !== expected[field]))
-    if (Object.keys(changed).length === 0) return
-    if (!name.trim() || !url.trim()) {
-      if (!isDraft) setEdit({}) // a saved row left blank is reverted; a draft stays a draft
+    // A new provider is added by one save of both fields; an existing one, by the field left.
+    if ((isDraft ? ["name", "url"] : [field]).every((f) => !(f in edit) || edit[f].trim() === String(expected[f]).trim())) {
+      // Nothing to save. A draft that is only the value the row will hold, with no
+      // save of its field pending, is redundant, and must go: it would shadow a
+      // later change of that field and be sent back by the next blur.
+      if (!isDraft && field in edit && !inflight.current.some((entry) => field in entry)) {
+        setEdit((current) => Object.fromEntries(Object.entries(current).filter(([f]) => f !== field)))
+      }
       return
     }
-    const fields = isDraft ? { name, url } : changed
+    if (isDraft ? !name.trim() || !url.trim() : !edit[field].trim()) {
+      if (!isDraft) setEdit((current) => Object.fromEntries(Object.entries(current).filter(([f]) => f !== field))) // a saved field left blank is reverted; a draft stays a draft
+      return
+    }
+    const fields = isDraft ? { name, url } : { [field]: edit[field] }
+    const owned = Object.fromEntries(Object.keys(fields).map((field) => [field, revision.current[field]]))
     inflight.current = [...inflight.current, fields]
     setBusy((n) => n + 1)
     try {
       await onSave(fields)
-      // Keep anything typed while the save ran: only fields still holding what was saved are done.
-      setEdit((current) => Object.fromEntries(Object.entries(current).filter(([field, value]) => value !== fields[field])))
+      // Keep anything typed while the save ran, even the same text again: a later
+      // edit has its own save, and if that one fails it must still be there to retry.
+      // Once no save of a field is left, a draft that is only what was just saved
+      // (as the server normalized it: trimmed) is redundant, and must go: it would
+      // shadow a later change of that field, such as another administrator rotating
+      // a key. A draft that differs stays, to be retried on purpose.
+      const pending = inflight.current.filter((entry) => entry !== fields)
+      setEdit((current) => Object.fromEntries(Object.entries(current).filter(([field, value]) => {
+        if (field in fields && value.trim() === fields[field].trim() && !pending.some((entry) => field in entry)) return false
+        return !(field in owned) || revision.current[field] !== owned[field]
+      })))
     } catch {
       // Reported by the page; keep what was typed so it can be corrected.
     } finally {
@@ -56,7 +79,10 @@ function ProviderRow({ provider, isDraft, onSave, onRemove, onCancel }) {
   // A new provider is added by its first save and then replaced by its saved row,
   // so what is typed meanwhile would be lost: the draft waits for the answer.
   const locked = isDraft && busy > 0
-  const change = (field) => (e) => setEdit((current) => ({ ...current, [field]: e.target.value }))
+  const change = (field) => (e) => {
+    revision.current[field] = (revision.current[field] || 0) + 1
+    setEdit((current) => ({ ...current, [field]: e.target.value }))
+  }
 
   return (
     <SettingsCardBlock>
@@ -71,7 +97,7 @@ function ProviderRow({ provider, isDraft, onSave, onRemove, onCancel }) {
             placeholder="e.g. My subtitles"
             disabled={locked}
             onChange={change("name")}
-            onBlur={commit}
+            onBlur={() => commit("name")}
           />
         </div>
         <div className="space-y-1.5">
@@ -85,7 +111,7 @@ function ProviderRow({ provider, isDraft, onSave, onRemove, onCancel }) {
             placeholder="https://…/manifest.json"
             disabled={locked}
             onChange={change("url")}
-            onBlur={commit}
+            onBlur={() => commit("url")}
           />
         </div>
         <div className="flex items-center gap-2">
@@ -106,7 +132,7 @@ function ProviderRow({ provider, isDraft, onSave, onRemove, onCancel }) {
   )
 }
 
-export function SubtitlesPage({ config, sendCommand, toast }) {
+export function SubtitlesPage({ config, sendCommand, toast, refreshConfig = null, getSession = () => 0 }) {
   const saved = useMemo(() => config?.subtitle_providers || [], [config])
   const [drafts, setDrafts] = useState([])
   const [removing, setRemoving] = useState(null) // { id, name } of the provider to remove
@@ -131,9 +157,30 @@ export function SubtitlesPage({ config, sendCommand, toast }) {
   const running = useRef(0)
   const queue = useRef(Promise.resolve())
   const epoch = useRef(0) // bumped when a save is refused as stale: the saves queued before it are void
+  const stale = useRef(false) // a refusal as stale whose current list has not been fetched yet
   const commitList = (next) => { list.current = next; setRows(next) }
   const adoptConfig = () => {
     if (signature(list.current.map(without)) !== signature(latest.current)) commitList(withIds(latest.current, list.current))
+  }
+  // The list the server holds now, fetched after a stale refusal: the page's own
+  // config may be as old as the list that was refused. What was typed stays in its
+  // row. If the fetch fails the page stays stale and the next save tries it again,
+  // so no save is built on the old list. Without a way to fetch (none given), the
+  // latest config the page has is all there is.
+  const refresh = async (owner) => {
+    if (!refreshConfig) { adoptConfig(); return true }
+    stale.current = true
+    try {
+      const fresh = await refreshConfig(owner)
+      if (fresh && typeof fresh === "object") {
+        latest.current = fresh.subtitle_providers || []
+        stale.current = false
+      }
+    } catch {
+      // stays stale; the toast of the refused save already told what happened
+    }
+    if (!stale.current) adoptConfig()
+    return !stale.current
   }
   useEffect(() => {
     latest.current = saved
@@ -153,15 +200,24 @@ export function SubtitlesPage({ config, sendCommand, toast }) {
   const update = (mutate, doneMessage) => {
     running.current++
     const queuedIn = epoch.current
+    // Every write belongs to the session it was intended in. If that session has
+    // ended by the time its turn comes (logged out, signed in again), it is void,
+    // like one voided by a conflict: it is never carried out as the new session's.
+    const owner = getSession()
     const run = async () => {
       if (queuedIn !== epoch.current) throw new Error("save voided by a conflict")
+      if (owner !== getSession()) throw new Error("save voided by the end of its session")
+      if (stale.current && !(await refresh(owner))) {
+        toast.show({ type: "error", message: "Subtitle providers not saved: the current list could not be loaded. Try again." })
+        throw new Error("refresh failed")
+      }
       const next = mutate(list.current)
       if (!next) {
         toast.show({ type: "error", message: "Subtitle providers not saved: that provider no longer exists." })
         throw new Error("provider gone")
       }
       try {
-        await saveConfigPatch(sendCommand, { subtitle_providers: next.map(without), subtitle_providers_expect: list.current.map(without) })
+        await saveConfigPatch((type, payload) => sendCommand(type, payload, owner), { subtitle_providers: next.map(without), subtitle_providers_expect: list.current.map(without) })
         // The server keeps what was sent after trimming, and that is the new baseline.
         commitList(next.map((row) => ({ ...row, name: row.name.trim(), url: row.url.trim() })))
         toast.show({ type: "success", message: doneMessage })
@@ -169,7 +225,7 @@ export function SubtitlesPage({ config, sendCommand, toast }) {
         toast.show({ type: "error", message: `Subtitle providers not saved: ${error.summary || "save failed"}` })
         if (error.fieldErrors?.subtitle_providers) {
           epoch.current++
-          adoptConfig()
+          await refresh(owner)
         }
         throw error
       }

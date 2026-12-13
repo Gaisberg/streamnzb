@@ -8,7 +8,7 @@ StreamNZB is a full metadata provider — your client needs no other addon or ap
 - **Binding is the enablement** — A stream with **no** metadata profile bound serves streams only: the manifest is byte-identical to the pre-metadata addon, and clients keep using Cinemeta or whatever they already have. There is no separate on/off switch anymore.
 - **Migration** — Upgrading from the single global metadata config seeds a **Default** profile from the old settings and binds it to every existing stream, so nothing changes until you say so. If the old master switch was off, the profile is created but left unbound.
 - **Renames follow, deletes clear** — Renaming a profile updates every stream bound to it; deleting one unbinds its streams, which fall back to the stream-only manifest.
-- `METADATA_ENABLED=false` (env) remains a deployment-level kill-switch that blanks metadata for every stream regardless of bindings.
+- `METADATA_ENABLED=false` (env) remains a deployment-level kill-switch that blanks metadata for every stream regardless of bindings. It does not lift a stream's rating limit for [subtitles](integrations.md#subtitle-providers).
 
 ## What a profile carries
 

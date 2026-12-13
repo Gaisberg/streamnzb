@@ -354,4 +354,9 @@ func clearPatchedFilterProfiles(body []byte, cfg *config.Config) {
 	if _, ok := raw["define_libraries"]; ok {
 		cfg.DefineLibraries = nil
 	}
+	// A replacement row decodes into a fresh element: a name-only row must not
+	// inherit the URL (a credential) of the row that held its slot.
+	if _, ok := raw["subtitle_providers"]; ok {
+		cfg.SubtitleProviders = nil
+	}
 }
