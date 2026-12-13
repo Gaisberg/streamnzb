@@ -49,7 +49,12 @@ func (s *Server) SetupRoutes(mux *http.ServeMux) {
 		// lockstep — a prefix listed in only one of them either serves the SPA
 		// to bad tokens (missing here) or falls through to the SPA entirely
 		// (missing below).
-		isStremioRoute := effectivePath == "/manifest.json" || effectivePath == FailoverOrderPath || strings.HasPrefix(effectivePath, "/stream/") || strings.HasPrefix(effectivePath, "/meta/") || strings.HasPrefix(effectivePath, "/catalog/") || strings.HasPrefix(effectivePath, "/play/") || strings.HasPrefix(effectivePath, "/next/")
+		isStremioRoute := effectivePath == "/manifest.json" || effectivePath == FailoverOrderPath || strings.HasPrefix(effectivePath, "/stream/") || strings.HasPrefix(effectivePath, "/meta/") || strings.HasPrefix(effectivePath, "/catalog/") || strings.HasPrefix(effectivePath, "/subtitles/") || strings.HasPrefix(effectivePath, "/play/") || strings.HasPrefix(effectivePath, "/next/")
+
+		if strings.HasPrefix(effectivePath, "/subtitles/") {
+			// Authorized per profile: every answer, errors included, stays out of client caches.
+			w.Header().Set("Cache-Control", "no-store")
+		}
 
 		if len(parts) >= 1 && parts[0] != "" {
 			token := parts[0]
@@ -92,6 +97,8 @@ func (s *Server) SetupRoutes(mux *http.ServeMux) {
 			s.handleMeta(w, r)
 		} else if strings.HasPrefix(path, "/catalog/") {
 			s.handleCatalog(w, r)
+		} else if strings.HasPrefix(path, "/subtitles/") {
+			s.handleSubtitles(w, r)
 		} else if strings.HasPrefix(path, "/play/") {
 			s.handlePlay(w, r, authenticatedStream)
 		} else if strings.HasPrefix(path, "/next/") {
@@ -160,7 +167,11 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 		addonName = stream.AddonName
 	}
 	profile := s.metadataProfileFor(stream)
-	data, err := manifest.ForProfile(profile, s.catalogGenreOptions(profile), s.unavailableCatalogProviders()...).ToJSONForDevice(isAdmin, streamName, addonName)
+	rendered := manifest.ForProfile(profile, s.catalogGenreOptions(profile), s.unavailableCatalogProviders()...)
+	if len(cfg.SubtitleProviders) > 0 {
+		rendered = rendered.WithSubtitles()
+	}
+	data, err := rendered.ToJSONForDevice(isAdmin, streamName, addonName)
 	if err != nil {
 		http.Error(w, "Failed to generate manifest", http.StatusInternalServerError)
 		return

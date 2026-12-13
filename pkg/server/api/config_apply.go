@@ -1,9 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"streamnzb/pkg/core/logger"
+	"strings"
 
 	"streamnzb/pkg/core/config"
 	"streamnzb/pkg/core/paths"
@@ -22,6 +25,45 @@ import (
 // server's fault, so the handler answers it with 500, not 400.
 const errConfigWriteFailed = "The configuration could not be written to disk. Check the server log."
 
+// subtitleProvidersConflict enforces the precondition every whole-list subtitle
+// provider update carries: "subtitle_providers_expect" is the exact list the
+// client last saw, and the update applies only if that is still the stored list.
+// Without it, a page holding an old snapshot would write an old credential back
+// over a newer one (or over another admin's edit). The expectation is mandatory
+// (an explicit [] is the expectation for an empty list), is compared exactly,
+// and is checked under saveMu against the config the update would replace.
+// Messages never carry a provider URL. A patch that leaves the list alone is
+// unaffected.
+//
+// The final decoder matches field names without regard to case, so another
+// spelling of either key would reach it without being seen here, or by the
+// validation plan, which read the exact key. Only the canonical spellings are
+// accepted, so every patch that touches the list is held to the above.
+func subtitleProvidersConflict(patch []byte, current *config.Config) string {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(patch, &raw) != nil {
+		return ""
+	}
+	for key := range raw {
+		if key != "subtitle_providers" && key != "subtitle_providers_expect" &&
+			(strings.EqualFold(key, "subtitle_providers") || strings.EqualFold(key, "subtitle_providers_expect")) {
+			return "Use the exact setting names subtitle_providers and subtitle_providers_expect."
+		}
+	}
+	if _, ok := raw["subtitle_providers"]; !ok {
+		return ""
+	}
+	var expect []config.SubtitleProvider
+	expectRaw := bytes.TrimSpace(raw["subtitle_providers_expect"])
+	if len(expectRaw) == 0 || string(expectRaw) == "null" || json.Unmarshal(expectRaw, &expect) != nil {
+		return "The provider list needs the list this page last loaded. Reload the page and try again."
+	}
+	if !slices.Equal(expect, current.SubtitleProviders) {
+		return "The providers changed since this page loaded. Reload the page and try again."
+	}
+	return ""
+}
+
 func (s *Server) applyConfigPatch(patch []byte) (cacheSuffix string, fieldErrors map[string]string, errMessage string) {
 	// One config write at a time, from snapshot to swap: see Server.saveMu.
 	s.saveMu.Lock()
@@ -31,6 +73,10 @@ func (s *Server) applyConfigPatch(patch []byte) (cacheSuffix string, fieldErrors
 	currentCfg := s.config
 	currentLoadedPath := s.config.LoadedPath
 	s.mu.RUnlock()
+
+	if msg := subtitleProvidersConflict(patch, currentCfg); msg != "" {
+		return "", map[string]string{"subtitle_providers": msg}, ""
+	}
 
 	currentJSON, err := json.Marshal(currentCfg)
 	if err != nil {

@@ -4,7 +4,7 @@ import {
   Globe, Server,
   Zap, Search, SlidersHorizontal, Type, Clapperboard,
   Settings2, Plug, Settings, User,
-  Gauge, Tv, Cable, Layers, Cog,
+  Gauge, Tv, Cable, Layers, Cog, Captions,
 } from "lucide-react"
 
 // The app's information architecture, in one place: the rail lists the
@@ -81,6 +81,7 @@ export const SECTIONS = [
       { id: "filters", title: "Filters", icon: SlidersHorizontal, keywords: "resolution quality codec hdr language keywords rules ranking define libraries" },
       { id: "formatting", title: "Formatting", icon: Type, keywords: "result format template title description" },
       { id: "metadata", title: "Metadata", icon: Clapperboard, keywords: "tmdb tvdb simkl mdblist catalogs parental rating language posters" },
+      { id: "subtitles", title: "Subtitles", icon: Captions, keywords: "subtitle providers opensubtitles subdl subsource stremio addon manifest" },
     ],
   },
   {

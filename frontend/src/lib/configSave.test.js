@@ -12,6 +12,13 @@ describe('normalizePatch', () => {
       .toEqual({ addon_base_url: 'http://x', providers: [{ host: 'news.example' }] })
   })
 
+  it('sends a precondition exactly as stored, while still trimming the values it guards', () => {
+    const stored = [{ name: ' Alpha ', url: 'https://a.example.com/manifest.json ' }]
+    const patch = normalizePatch({ subtitle_providers: stored, subtitle_providers_expect: stored })
+    expect(patch.subtitle_providers).toEqual([{ name: 'Alpha', url: 'https://a.example.com/manifest.json' }])
+    expect(patch.subtitle_providers_expect).toEqual(stored)
+  })
+
   it('clamps numeric settings into range, with a fallback for non-numbers', () => {
     expect(normalizePatch({ keep_log_files: 500 }).keep_log_files).toBe(50)
     expect(normalizePatch({ keep_log_files: 'abc' }).keep_log_files).toBe(9)
@@ -26,6 +33,16 @@ describe('summarizeSaveErrors', () => {
     const patch = { providers: [{ name: 'Eweka' }, { host: 'news.example' }] }
     expect(summarizeSaveErrors({ 'providers.1.host': 'connection refused' }, patch)).toBe('news.example: connection refused')
     expect(summarizeSaveErrors({ 'providers.0.host': 'auth failed' }, patch)).toBe('Eweka: auth failed')
+  })
+
+  it('never names a subtitle provider by its URL, which holds a secret', () => {
+    const url = 'https://subs.example.com/apikey=SECRET-123/manifest.json'
+    const patch = { subtitle_providers: [{ name: '', url }, { name: 'Named', url }] }
+    const errors = { 'subtitle_providers.0.url': 'Must be an https:// manifest URL', 'subtitle_providers.1.url': 'Duplicate' }
+    const summary = summarizeSaveErrors(errors, patch)
+    expect(summary).toBe('Subtitle provider 1: Must be an https:// manifest URL | Named: Duplicate')
+    expect(summary).not.toContain('SECRET')
+    expect(summarizeSaveErrors({ 'indexers.0.url': 'bad url' }, { indexers: [{ url: 'https://idx.example.com' }] })).toBe('https://idx.example.com: bad url')
   })
 
   it('falls back to a numbered label and to the bare message', () => {

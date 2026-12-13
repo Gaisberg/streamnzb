@@ -1030,6 +1030,12 @@ type Config struct {
 	// the check. See docs/metadata.md, "Self-hosted catalog sources".
 	CatalogSourceNetworks []string `json:"catalog_source_networks,omitempty"`
 
+	// SubtitleProviders are Stremio-compatible subtitle add-ons the Stremio
+	// adapter queries when a client asks for subtitles. Empty means the feature
+	// is off. Each URL is a secret (many add-ons embed an API key in the path),
+	// so RedactForAPI blanks it. See docs/integrations.md, "Subtitle providers".
+	SubtitleProviders []SubtitleProvider `json:"subtitle_providers,omitempty"`
+
 	// MemoryLimitMB sets a soft limit on total Go heap (runtime/debug.SetMemoryLimit). 0 = no limit.
 	// When set, segment cache is automatically 80% of this limit.
 	// Use this to stop memory climbing; the runtime will GC more aggressively to stay under the limit.
@@ -1185,6 +1191,13 @@ func (c *Config) EffectiveTVMazeAirDates() bool {
 type CatalogToggle struct {
 	ID      string `json:"id"`
 	Enabled bool   `json:"enabled"`
+}
+
+// SubtitleProvider is one configured subtitle add-on. Name is the non-secret
+// label shown in the UI and used in logs; URL is the add-on's manifest URL.
+type SubtitleProvider struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
 }
 
 type StreamEntry struct {
@@ -2182,6 +2195,11 @@ func (c *Config) RedactForAPI() Config {
 	// Like TrustedProxies: an infrastructure allowlist, kept out of the
 	// dashboard so a compromised session cannot widen the SSRF guard.
 	out.CatalogSourceNetworks = nil
+	// Names stay so a viewer can see which providers exist; the URL is the secret.
+	out.SubtitleProviders = nil
+	for _, provider := range c.SubtitleProviders {
+		out.SubtitleProviders = append(out.SubtitleProviders, SubtitleProvider{Name: provider.Name})
+	}
 	out.NewznabAPIKey = ""
 	out.ProxyAuthUser = ""
 	out.ProxyAuthPass = ""

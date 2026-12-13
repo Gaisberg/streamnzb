@@ -224,3 +224,19 @@ func TestGetMetaDoesNotCacheInvalidResponses(t *testing.T) {
 		t.Fatalf("GetMeta: %v", err)
 	}
 }
+
+func TestGetMetaCarriesTheClaimedType(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "tt0000001") {
+			_, _ = w.Write([]byte(`{"meta":{"imdb_id":"tt0000001","type":"series","name":"A"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"meta":{"imdb_id":"tt0000002","name":"B"}}`))
+	})
+	if m, err := c.GetMeta(context.Background(), "series", "tt0000001"); err != nil || m.Type != "series" {
+		t.Fatalf("type = %+v (%v)", m, err)
+	}
+	if m, err := c.GetMeta(context.Background(), "movie", "tt0000002"); err != nil || m.Type != "" {
+		t.Fatalf("a response that names no type must leave it empty: %+v (%v)", m, err)
+	}
+}

@@ -68,7 +68,7 @@ Browse rows can come from somewhere else: a public Stremio addon manifest, or a 
 
 A pasted row serves its whole list, not just its first page. A source that declares paging is asked for each page; one that hands its entire list over in a single response is paged locally. Both spellings of the manifest's paging contract are read (`extra` and the older `extraSupported`), so a row is not capped at 20 items because its addon uses the older one.
 
-Only catalogs are imported. An external addon's search, streams, subtitles and configuration are never used, no credentials are ever sent, and the artwork and titles shown come from your own metadata sources rather than the pasted source.
+Only catalogs are imported. An external addon's search, streams, subtitles and configuration are never used from a catalog source (subtitles come only from the providers you add under [Subtitle providers](integrations.md#subtitle-providers)), no credentials are ever sent, and the artwork and titles shown come from your own metadata sources rather than the pasted source.
 
 ### Self-hosted catalog sources
 
