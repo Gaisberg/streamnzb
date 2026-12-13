@@ -19,28 +19,33 @@ import (
 // profile, else the first profile, so the admin's own install keeps its
 // catalogs after the profile migration.
 func (s *Server) metadataProfileFor(stream *auth.Stream) *config.MetadataProfileConfig {
-	s.mu.RLock()
-	cfg := s.config
-	s.mu.RUnlock()
+	p, unresolved := metadataProfileIn(s.currentConfig(), stream)
+	if unresolved {
+		logger.Warn("Stream references unknown metadata profile; metadata off for this stream",
+			"stream", streamLogName(stream), "profile", strings.TrimSpace(stream.MetadataProfileName))
+	}
+	return p
+}
+
+// metadataProfileIn is metadataProfileFor against one config view. unresolved
+// reports a stream bound to a profile that view does not have: metadataProfileFor
+// degrades that to metadata-off, a caller that enforces a parental cap must not.
+func metadataProfileIn(cfg *config.Config, stream *auth.Stream) (p *config.MetadataProfileConfig, unresolved bool) {
 	if cfg == nil || !cfg.EffectiveMetadataEnabled() || stream == nil {
-		return nil
+		return nil, false
 	}
 	name := strings.TrimSpace(stream.MetadataProfileName)
 	if name == "" {
 		if stream.Username == cfg.GetAdminUsername() {
 			if p := cfg.MetadataProfileByName(config.DefaultMetadataProfileName); p != nil {
-				return p
+				return p, false
 			}
 			if len(cfg.MetadataProfiles) > 0 {
-				return &cfg.MetadataProfiles[0]
+				return &cfg.MetadataProfiles[0], false
 			}
 		}
-		return nil
+		return nil, false
 	}
-	p := cfg.MetadataProfileByName(name)
-	if p == nil {
-		logger.Warn("Stream references unknown metadata profile; metadata off for this stream",
-			"stream", streamLogName(stream), "profile", name)
-	}
-	return p
+	p = cfg.MetadataProfileByName(name)
+	return p, p == nil
 }

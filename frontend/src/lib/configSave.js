@@ -29,8 +29,11 @@ function trimDeep(value) {
 
 // normalizePatch trims every string and clamps known numeric settings. It
 // returns a new object with the same keys as the patch — no more, no fewer.
+// A precondition is the stored value, compared by the server exactly, so it is
+// sent as it is: trimming it would make a hand-edited config conflict forever.
 export function normalizePatch(patch) {
   const next = trimDeep(patch || {})
+  if (patch && "subtitle_providers_expect" in patch) next.subtitle_providers_expect = patch.subtitle_providers_expect
   for (const [key, range] of Object.entries(NUMERIC_RANGES)) {
     if (!(key in next)) continue
     const number = Number(next[key])
@@ -55,6 +58,7 @@ const NAMED_LISTS = {
   filter_profiles: "Filter profile",
   metadata_profiles: "Metadata profile",
   format_profiles: "Format profile",
+  subtitle_providers: "Subtitle provider",
 }
 
 // summarizeSaveErrors turns the backend's field errors into one sentence for
@@ -71,7 +75,9 @@ export function summarizeSaveErrors(fieldErrors, patch = {}) {
     let line = message
     if (match && NAMED_LISTS[match[1]]) {
       const item = Array.isArray(patch[match[1]]) ? patch[match[1]][Number(match[2])] : null
-      const label = item?.name || item?.host || item?.url || `${NAMED_LISTS[match[1]]} ${Number(match[2]) + 1}`
+      // A subtitle provider's URL is a secret: a row without a name is numbered, never shown by it.
+      const url = match[1] === "subtitle_providers" ? "" : item?.url
+      const label = item?.name || item?.host || url || `${NAMED_LISTS[match[1]]} ${Number(match[2]) + 1}`
       line = `${label}: ${message}`
     }
     if (seen.has(line)) continue

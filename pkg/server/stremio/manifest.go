@@ -2,6 +2,7 @@ package stremio
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"streamnzb/pkg/auth"
@@ -90,6 +91,15 @@ func (m *Manifest) ForProfile(profile *config.MetadataProfileConfig, genres Genr
 		out.Resources = []string{"stream", "catalog", "meta"}
 		out.Catalogs = enabledCatalogs(profile, genres, dropProviders...)
 	}
+	return &out
+}
+
+// WithSubtitles declares the subtitles resource. It is a separate step from
+// ForProfile because it follows the global subtitle provider setting, not the
+// stream's metadata profile. Like ForProfile it never writes the shared slice.
+func (m *Manifest) WithSubtitles() *Manifest {
+	out := *m
+	out.Resources = append(slices.Clone(m.Resources), "subtitles")
 	return &out
 }
 

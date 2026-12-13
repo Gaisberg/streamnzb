@@ -9,6 +9,7 @@ import { LogsPage } from "@/components/LogsPage"
 import { FiltersPage } from "@/components/FiltersPage"
 import { FormattingPage } from "@/components/FormattingPage"
 import { MetadataPage } from "@/components/MetadataPage"
+import { SubtitlesPage } from "@/components/SubtitlesPage"
 import { NZBHistoryPage } from "@/components/NZBHistoryPage"
 import { LibraryPage } from "@/components/LibraryPage"
 import { ProfilePage } from "@/components/ProfilePage"
@@ -440,6 +441,9 @@ function App() {
                   isSaving={isSaving}
                   saveStatus={saveStatus}
                 />
+            )}
+            {activePage === 'subtitles' && (
+              <SubtitlesPage config={config} sendCommand={sendCommand} toast={toast} />
             )}
             {activePage === 'formatting' && (
                 <FormattingPage

@@ -28,6 +28,7 @@ import (
 	"streamnzb/pkg/services/metadata/tmdb"
 	"streamnzb/pkg/services/metadata/tvdb"
 	"streamnzb/pkg/services/metadata/tvmaze"
+	"streamnzb/pkg/services/subtitles"
 	"streamnzb/pkg/session"
 	"streamnzb/pkg/usenet/validation"
 )
@@ -58,6 +59,7 @@ type Server struct {
 	simklClients         *simkl.Registry
 	mdblistClients       *mdblist.Registry
 	kitsuClient          *kitsu.Client
+	subtitles            subtitles.Service // external subtitle lookups; its caches outlive config reloads, keyed by provider
 	tvmazeClient         *tvmaze.Client
 	animeLists           *animelists.Store
 	seadexClient         *seadex.Client

@@ -66,7 +66,7 @@ Packages sit in tiers. **A package may import its own tier or lower, never highe
 2 pkg/media/{loader,unpack}             segment fetching and archive plans over the usenet adapters
   pkg/search/{triage,rules,ranking}     pure release scoring — no IO
 1 pkg/usenet/{nntp,nntp/proxy,pool,speedtest,validation}  pkg/indexer{,/newznab,/easynews}
-  pkg/services/metadata/*  pkg/media/ffprobe          one external system each
+  pkg/services/{metadata/*,subtitles}  pkg/media/ffprobe   one external system each
 0 pkg/core/{config,env,health,httpx,language,logger,metrics,paths,persistence}  pkg/release
   pkg/search/{parser,diag}  pkg/media/{decode,ebml,fileutil,nzb,par2,rar,seek}
   pkg/indexer/httpproxy  pkg/services/useragent  pkg/services/metadata/certification
@@ -98,6 +98,7 @@ The directory doesn't always match the tier: `search/parser` and `search/diag` a
 | Session lifecycle, eviction, stream leases | `pkg/session` |
 | Talking to an indexer | `pkg/indexer/<backend>`, embedding `indexer.ClientCore` |
 | Talking to a metadata provider | `pkg/services/metadata/<provider>`, caching through `metacache` |
+| Looking up external subtitles (Stremio subtitle add-ons) | `pkg/services/subtitles`; the Stremio handler only authorizes and formats |
 | Archive plans, stream mapping | `pkg/media/unpack` |
 | RAR headers/volumes/stored data | `pkg/media/rar` (ours, BSD from nwaples; it does not decompress and must not learn to) |
 | Segment fetching, read-ahead, zero-fill policy | `pkg/media/loader` |

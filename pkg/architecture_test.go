@@ -82,6 +82,7 @@ var tiers = map[string]int{
 	"pkg/services/metadata/tmdb":       tierAdapters,
 	"pkg/services/metadata/tvdb":       tierAdapters,
 	"pkg/services/metadata/tvmaze":     tierAdapters,
+	"pkg/services/subtitles":           tierAdapters,
 
 	"pkg/media/loader":   tierPipeline,
 	"pkg/media/unpack":   tierPipeline,
