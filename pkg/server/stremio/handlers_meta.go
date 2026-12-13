@@ -326,7 +326,7 @@ func applyTMDBCredits(meta *MetaObject, credits *tmdb.Credits) {
 		if member.ProfilePath != "" {
 			photo = tmdbProfileURL + member.ProfilePath
 		}
-		appendCastMember(meta, MetaCastMember{Name: member.Name, Character: member.Character, Photo: photo, TMDBID: member.ID})
+		appendCastMember(meta, MetaCastMember{Name: member.Name, Character: member.Character, Photo: photo, TMDBID: int(member.ID)})
 		if len(meta.Cast) >= metaCastLimit {
 			break
 		}
@@ -337,7 +337,7 @@ func applyTMDBCredits(meta *MetaObject, credits *tmdb.Credits) {
 	}
 	seen := make(map[crewKey]bool)
 	for _, member := range credits.Crew {
-		key := crewKey{member.Job, member.Name, member.ID}
+		key := crewKey{member.Job, member.Name, int(member.ID)}
 		if member.Name == "" || seen[key] {
 			continue
 		}
@@ -345,10 +345,10 @@ func applyTMDBCredits(meta *MetaObject, credits *tmdb.Credits) {
 		switch member.Job {
 		case "Director":
 			meta.Director = append(meta.Director, member.Name)
-			meta.DirectorIDs = append(meta.DirectorIDs, member.ID)
+			meta.DirectorIDs = append(meta.DirectorIDs, int(member.ID))
 		case "Writer", "Screenplay", "Story":
 			meta.Writer = append(meta.Writer, member.Name)
-			meta.WriterIDs = append(meta.WriterIDs, member.ID)
+			meta.WriterIDs = append(meta.WriterIDs, int(member.ID))
 		}
 	}
 }

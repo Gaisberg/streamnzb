@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -1154,17 +1155,63 @@ func (r *ContentRatingsResponse) Certifications() [][2]string {
 // Credits is the appended credits payload shared by movie and TV details.
 type Credits struct {
 	Cast []struct {
-		ID          int    `json:"id"`
-		Name        string `json:"name"`
-		Character   string `json:"character"`
-		ProfilePath string `json:"profile_path"`
-		Order       int    `json:"order"`
+		ID          PersonID `json:"id"`
+		Name        string   `json:"name"`
+		Character   string   `json:"character"`
+		ProfilePath string   `json:"profile_path"`
+		Order       int      `json:"order"`
 	} `json:"cast"`
 	Crew []struct {
-		ID   int    `json:"id"`
-		Name string `json:"name"`
-		Job  string `json:"job"`
+		ID   PersonID `json:"id"`
+		Name string   `json:"name"`
+		Job  string   `json:"job"`
 	} `json:"crew"`
+}
+
+// UnmarshalJSON rebuilds the receiver from nothing. Left to the default, a
+// second decode into a Credits that already holds people (a reused value, a
+// repeated credits key, or a repeated cast or crew key) reuses the old slice
+// elements, and a credit that omits a field, its id included, keeps the
+// previous person's. Each array is kept raw while the object is read, so a
+// repeated key leaves only its last occurrence, then decoded once into a nil
+// slice, whose elements are all new.
+func (c *Credits) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		Cast json.RawMessage `json:"cast"`
+		Crew json.RawMessage `json:"crew"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	var out Credits
+	if len(raw.Cast) > 0 {
+		if err := json.Unmarshal(raw.Cast, &out.Cast); err != nil {
+			return err
+		}
+	}
+	if len(raw.Crew) > 0 {
+		if err := json.Unmarshal(raw.Crew, &out.Crew); err != nil {
+			return err
+		}
+	}
+	*c = out
+	return nil
+}
+
+// PersonID is a credit's TMDB person id, or 0 when the response has none this
+// program can use: absent, null, not an integer, or outside 1..MaxInt32. It
+// never fails the decode, so one odd id cannot take the whole credits payload
+// (and the title's metadata) with it, and it always fits an int, on 32-bit
+// builds too.
+type PersonID int32
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (p *PersonID) UnmarshalJSON(b []byte) error {
+	*p = 0
+	if n, err := strconv.ParseInt(string(b), 10, 64); err == nil && n >= 1 && n <= math.MaxInt32 {
+		*p = PersonID(n)
+	}
+	return nil
 }
 
 // ErrNotFound marks a TMDB 404: the record does not exist, as opposed to a
