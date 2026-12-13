@@ -7,9 +7,9 @@ const A = { name: 'Alpha', url: 'https://a.example.com/apikey=KEY-A/manifest.jso
 const B = { name: 'Beta', url: 'https://b.example.com/apikey=KEY-B/manifest.json' }
 const A2 = { name: 'Alpha', url: 'https://a.example.com/apikey=KEY-A-ROTATED/manifest.json' }
 
-function renderPage(providers, sendCommand = vi.fn().mockResolvedValue({ message: 'Saved.' })) {
+function renderPage(providers, sendCommand = vi.fn().mockResolvedValue({ message: 'Saved.' }), refreshConfig) {
   const toast = { show: vi.fn(), clear: vi.fn() }
-  const view = (list) => <SubtitlesPage config={{ subtitle_providers: list }} sendCommand={sendCommand} toast={toast} />
+  const view = (list) => <SubtitlesPage config={{ subtitle_providers: list }} sendCommand={sendCommand} toast={toast} refreshConfig={refreshConfig} />
   const { rerender } = render(view(providers))
   return { sendCommand, toast, update: (list) => rerender(view(list)) }
 }
@@ -443,6 +443,270 @@ describe('SubtitlesPage', () => {
     fireEvent.blur(urlInput(1))
     await waitFor(() => expect(sendCommand).toHaveBeenCalledTimes(2))
     expect(lastPatch(sendCommand).subtitle_providers_expect).toEqual([A2, B])
+  })
+
+  describe('an edit is cleared only by the save that owns it', () => {
+    const X = 'https://a.example.com/apikey=KEY-X/manifest.json'
+    const Y = 'https://a.example.com/apikey=KEY-Y/manifest.json'
+    const settle = () => new Promise((r) => setTimeout(r, 50))
+
+    it('keeps the last of X, Y, X when its save fails, and a blur retries it', async () => {
+      const saves = [deferred(), deferred(), deferred()]
+      let n = 0
+      const sendCommand = vi.fn(() => (n < saves.length ? saves[n++].promise : Promise.resolve({})))
+      renderPage([A, B], sendCommand)
+      typeInto(urlInput(0), X)
+      await waitFor(() => expect(sendCommand).toHaveBeenCalledTimes(1))
+      typeInto(urlInput(0), Y)
+      typeInto(urlInput(0), X) // all three are queued before the first answer
+      saves[0].resolve({}) // the first X is saved: the newest X is not its edit to clear
+      await waitFor(() => expect(sendCommand).toHaveBeenCalledTimes(2))
+      saves[1].resolve({})
+      await waitFor(() => expect(sendCommand).toHaveBeenCalledTimes(3))
+      saves[2].reject(Object.assign(new Error('Validation failed'), { fieldErrors: { 'subtitle_providers.0.url': 'Must be an https:// manifest URL' } }))
+      await settle()
+      expect(urlInput(0).value).toBe(X) // still the draft, not the Y that was saved before it
+      fireEvent.blur(urlInput(0))
+      await waitFor(() => expect(sendCommand).toHaveBeenCalledTimes(4))
+      expect(lastPatch(sendCommand).subtitle_providers[0].url).toBe(X)
+      expect(lastPatch(sendCommand).subtitle_providers_expect[0].url).toBe(Y)
+    })
+
+    it('does not send a rotated credential back with an edit of another field', async () => {
+      const B1 = 'https://a.example.com/apikey=KEY-A-B/manifest.json'
+      const C1 = 'https://a.example.com/apikey=KEY-A-C/manifest.json'
+      const backend = memoryBackend([A, B], 1) // the authoritative store, as the server holds it
+      const { update } = renderPage([A, B], backend.sendCommand)
+      typeInto(urlInput(0), B1) // saved: held at the server
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(1))
+      fireEvent.change(urlInput(0), { target: { value: 'https://a.example.com/apikey=KEY-A-AWAY/manifest.json' } })
+      fireEvent.change(urlInput(0), { target: { value: B1 } }) // away and back to what is being saved
+      backend.held[0]()
+      await waitFor(() => expect(backend.store[0].url).toBe(B1))
+      await settle()
+      backend.store = [{ name: 'Alpha', url: C1 }, B] // another administrator rotates the credential
+      update(backend.store)
+      await waitFor(() => expect(urlInput(0).value).toBe(C1)) // the page shows it: no draft shadows it
+      typeInto(nameInput(0), 'Alpha 2') // an edit of the other field
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(2))
+      expect(backend.sendCommand.mock.calls[1][1].subtitle_providers[0]).toEqual({ name: 'Alpha 2', url: C1 })
+      expect(backend.store).toEqual([{ name: 'Alpha 2', url: C1 }, B]) // the rotated credential survives
+    })
+
+    it('clears the draft of a save that succeeds, so the row follows the saved value again', async () => {
+      const { sendCommand, update } = renderPage([A, B])
+      typeInto(urlInput(0), X)
+      await waitFor(() => expect(sendCommand).toHaveBeenCalledTimes(1))
+      await settle()
+      update([{ name: 'Alpha', url: Y }, B]) // another administrator changes it afterwards
+      await waitFor(() => expect(urlInput(0).value).toBe(Y))
+      fireEvent.blur(urlInput(0))
+      expect(sendCommand).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('a row saves the field that was left, and nothing else', () => {
+    const settle = () => new Promise((r) => setTimeout(r, 50))
+    const B1 = 'https://a.example.com/apikey=KEY-A-B/manifest.json'
+    const C1 = 'https://a.example.com/apikey=KEY-A-C/manifest.json'
+    const refusal = () => Object.assign(new Error('Validation failed'), { fieldErrors: { 'subtitle_providers.0.url': 'Must be an https:// manifest URL' } })
+
+    // The authoritative store of memoryBackend, which refuses any save the test says to.
+    function store(initial, { hold = 0, refuses = () => false } = {}) {
+      const backend = memoryBackend(initial, hold)
+      const inner = backend.sendCommand
+      backend.sendCommand = vi.fn((command, payload) => (refuses(payload) ? Promise.reject(refusal()) : inner(command, payload)))
+      return backend
+    }
+    const sent = (backend, call) => backend.sendCommand.mock.calls[call][1]
+
+    it('does not send a failed URL draft along with a rename, after the credential was rotated', async () => {
+      let refuseUrl = true
+      const backend = store([A, B], { refuses: (p) => refuseUrl && p.subtitle_providers[0].url === B1 })
+      const { update } = renderPage([A, B], backend.sendCommand)
+      typeInto(urlInput(0), B1) // refused
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(1))
+      await settle()
+      expect(urlInput(0).value).toBe(B1) // the draft stays
+      backend.store = [{ name: 'Alpha', url: C1 }, B] // another administrator rotates the credential
+      update(backend.store)
+      typeInto(nameInput(0), 'Alpha 2') // a rename only
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(2))
+      expect(sent(backend, 1).subtitle_providers[0]).toEqual({ name: 'Alpha 2', url: C1 })
+      expect(sent(backend, 1).subtitle_providers_expect[0].url).toBe(C1)
+      await settle()
+      expect(backend.store[0]).toEqual({ name: 'Alpha 2', url: C1 }) // persisted: the rotated credential
+      expect(urlInput(0).value).toBe(B1) // and the draft is still there to retry
+      refuseUrl = false
+      fireEvent.blur(urlInput(0)) // the explicit retry
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(3))
+      expect(sent(backend, 2).subtitle_providers[0]).toEqual({ name: 'Alpha 2', url: B1 })
+      await waitFor(() => expect(backend.store[0]).toEqual({ name: 'Alpha 2', url: B1 })) // on purpose, this time
+    })
+
+    it('does not send a trimmed duplicate of a saved URL back after the credential was rotated', async () => {
+      const backend = store([A, B], { hold: 1 })
+      const { update } = renderPage([A, B], backend.sendCommand)
+      typeInto(urlInput(0), B1 + '  ') // saved as B1, held at the server
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(1))
+      fireEvent.change(urlInput(0), { target: { value: B1 } }) // typed again, trimmed, and not left yet
+      backend.held[0]()
+      await waitFor(() => expect(backend.store[0].url).toBe(B1))
+      await settle()
+      backend.store = [{ name: 'Alpha', url: C1 }, B]
+      update(backend.store)
+      await waitFor(() => expect(urlInput(0).value).toBe(C1))
+      typeInto(nameInput(0), 'Alpha 2')
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(2))
+      expect(sent(backend, 1).subtitle_providers[0]).toEqual({ name: 'Alpha 2', url: C1 })
+      await waitFor(() => expect(backend.store[0]).toEqual({ name: 'Alpha 2', url: C1 }))
+    })
+
+    it('does not send a failed name draft along with a URL edit', async () => {
+      const backend = store([A, B], { refuses: (p) => p.subtitle_providers[0].name === 'Bad name' })
+      renderPage([A, B], backend.sendCommand)
+      typeInto(nameInput(0), 'Bad name') // refused
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(1))
+      await settle()
+      typeInto(urlInput(0), B1)
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(2))
+      expect(sent(backend, 1).subtitle_providers[0]).toEqual({ name: 'Alpha', url: B1 })
+      await settle()
+      expect(backend.store[0]).toEqual({ name: 'Alpha', url: B1 })
+      expect(nameInput(0).value).toBe('Bad name') // still a draft
+    })
+
+    it('keeps two queued edits of different fields, each sending only its own', async () => {
+      const backend = store([A, B], { hold: 1 })
+      renderPage([A, B], backend.sendCommand)
+      typeInto(nameInput(0), 'Alpha 2') // held at the server
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(1))
+      typeInto(urlInput(0), B1) // queued behind it
+      backend.held[0]()
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(2))
+      expect(sent(backend, 0).subtitle_providers[0]).toEqual({ name: 'Alpha 2', url: A.url })
+      expect(sent(backend, 1).subtitle_providers[0]).toEqual({ name: 'Alpha 2', url: B1 })
+      await waitFor(() => expect(backend.store[0]).toEqual({ name: 'Alpha 2', url: B1 }))
+    })
+
+    it.each([
+      ['typed away and back to the saved value', (input) => { fireEvent.change(input, { target: { value: B1 } }); fireEvent.change(input, { target: { value: A.url } }) }],
+      ['typed with trailing whitespace', (input) => { fireEvent.change(input, { target: { value: A.url + '  ' } }) }],
+    ])('drops a draft that is only the saved value (%s), so a rotation shows and focus alone sends nothing', async (_name, type) => {
+      const backend = store([A, B])
+      const { update } = renderPage([A, B], backend.sendCommand)
+      type(urlInput(0))
+      fireEvent.blur(urlInput(0)) // nothing to save
+      expect(backend.sendCommand).not.toHaveBeenCalled()
+      backend.store = [{ name: 'Alpha', url: C1 }, B] // another administrator rotates the credential
+      update(backend.store)
+      await waitFor(() => expect(urlInput(0).value).toBe(C1)) // no draft shadows it
+      fireEvent.focus(urlInput(0))
+      fireEvent.blur(urlInput(0)) // focus and blur without typing
+      await settle()
+      expect(backend.sendCommand).not.toHaveBeenCalled()
+      expect(backend.store[0]).toEqual({ name: 'Alpha', url: C1 }) // the rotated credential is what is persisted
+    })
+
+    it('keeps a different draft that failed, and retries it on purpose', async () => {
+      let refuseUrl = true
+      const backend = store([A, B], { refuses: (p) => refuseUrl && p.subtitle_providers[0].url === B1 })
+      renderPage([A, B], backend.sendCommand)
+      typeInto(urlInput(0), B1)
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(1))
+      await settle()
+      fireEvent.blur(urlInput(0)) // still refused, still there
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(2))
+      await settle()
+      expect(urlInput(0).value).toBe(B1)
+      refuseUrl = false
+      fireEvent.blur(urlInput(0))
+      await waitFor(() => expect(backend.store[0].url).toBe(B1))
+    })
+
+    it('reverts only the blank field it was left in', async () => {
+      const { sendCommand } = renderPage([A, B])
+      fireEvent.change(nameInput(0), { target: { value: 'Alpha 2' } })
+      fireEvent.change(urlInput(0), { target: { value: '  ' } })
+      fireEvent.blur(urlInput(0))
+      expect(urlInput(0).value).toBe(A.url)
+      expect(nameInput(0).value).toBe('Alpha 2') // the other draft is not touched
+      expect(sendCommand).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('a save refused as stale fetches the current list', () => {
+    const settle = () => new Promise((r) => setTimeout(r, 50))
+    const draft = 'https://b.example.com/apikey=KEY-B2/manifest.json'
+    const fetchStore = (backend) => vi.fn(async () => ({ subtitle_providers: backend.store }))
+
+    it('without any config notification, and waits for the next explicit edit', async () => {
+      const backend = memoryBackend([A2, B]) // another administrator rotated Alpha; the page was never told
+      const refreshConfig = fetchStore(backend)
+      const { toast } = renderPage([A, B], backend.sendCommand, refreshConfig)
+      typeInto(urlInput(1), draft)
+      await waitFor(() => expect(refreshConfig).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(urlInput(0).value).toBe(A2.url)) // the page shows what the server holds
+      await settle()
+      expect(urlInput(1).value).toBe(draft) // and keeps what was typed
+      expect(backend.sendCommand).toHaveBeenCalledTimes(1) // nothing was replayed
+      expect(toast.show).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }))
+      fireEvent.blur(urlInput(1)) // the administrator decides to go ahead
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(2))
+      expect(backend.sendCommand.mock.calls[1][1].subtitle_providers_expect).toEqual([A2, B])
+      await waitFor(() => expect(backend.store).toEqual([A2, { name: 'Beta', url: draft }]))
+    })
+
+    it('never lets a write queued behind it restore the old credential', async () => {
+      const backend = memoryBackend([A, B], 1)
+      const refreshConfig = fetchStore(backend)
+      renderPage([A, B], backend.sendCommand, refreshConfig)
+      typeInto(urlInput(0), 'https://a.example.com/apikey=KEY-A-LATER/manifest.json') // held at the server
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(1))
+      typeInto(urlInput(0), A.url) // the reversal, queued behind it
+      backend.store = [A2, B] // rotated elsewhere; no config reaches the page
+      backend.held[0]() // stale
+      await settle()
+      expect(refreshConfig).toHaveBeenCalledTimes(1)
+      expect(backend.store).toEqual([A2, B])
+      expect(backend.sendCommand).toHaveBeenCalledTimes(1)
+      expect(urlInput(0).value).toBe(A.url)
+    })
+
+    it('does not build a save on the old list while the current one cannot be fetched', async () => {
+      const backend = memoryBackend([A2, B])
+      const refreshConfig = vi.fn()
+        .mockRejectedValueOnce(new Error('network'))
+        .mockRejectedValueOnce(new Error('network'))
+        .mockImplementation(async () => ({ subtitle_providers: backend.store }))
+      const { toast } = renderPage([A, B], backend.sendCommand, refreshConfig)
+      typeInto(urlInput(1), draft)
+      await waitFor(() => expect(refreshConfig).toHaveBeenCalledTimes(1))
+      await settle()
+      fireEvent.blur(urlInput(1)) // still cannot be fetched: nothing is sent
+      await waitFor(() => expect(refreshConfig).toHaveBeenCalledTimes(2))
+      await settle()
+      expect(backend.sendCommand).toHaveBeenCalledTimes(1)
+      expect(toast.show).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'error', message: expect.stringContaining('could not be loaded') }))
+      fireEvent.blur(urlInput(1)) // fetched this time
+      await waitFor(() => expect(backend.sendCommand).toHaveBeenCalledTimes(2))
+      expect(backend.sendCommand.mock.calls[1][1].subtitle_providers_expect).toEqual([A2, B])
+      for (const [message] of toast.show.mock.calls) expect(JSON.stringify(message)).not.toContain('KEY-')
+    })
+
+    it('does not fetch for an ordinary refusal', async () => {
+      const refusal = Object.assign(new Error('Validation failed'), { fieldErrors: { 'subtitle_providers.1.url': 'Must be an https:// manifest URL' } })
+      const refreshConfig = vi.fn()
+      const sendCommand = vi.fn().mockRejectedValueOnce(refusal).mockResolvedValue({})
+      renderPage([A, B], sendCommand, refreshConfig)
+      typeInto(urlInput(1), 'http://b.example.com/apikey=KEY-B2/manifest.json')
+      await waitFor(() => expect(sendCommand).toHaveBeenCalledTimes(1))
+      await settle()
+      fireEvent.blur(urlInput(1))
+      await waitFor(() => expect(sendCommand).toHaveBeenCalledTimes(2))
+      expect(refreshConfig).not.toHaveBeenCalled()
+      expect(lastPatch(sendCommand).subtitle_providers_expect).toEqual([A, B])
+    })
   })
 
   it('removes the right provider after the list was reordered', async () => {

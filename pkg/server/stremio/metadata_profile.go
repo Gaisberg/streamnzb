@@ -31,7 +31,17 @@ func (s *Server) metadataProfileFor(stream *auth.Stream) *config.MetadataProfile
 // reports a stream bound to a profile that view does not have: metadataProfileFor
 // degrades that to metadata-off, a caller that enforces a parental cap must not.
 func metadataProfileIn(cfg *config.Config, stream *auth.Stream) (p *config.MetadataProfileConfig, unresolved bool) {
-	if cfg == nil || !cfg.EffectiveMetadataEnabled() || stream == nil {
+	if cfg == nil || !cfg.EffectiveMetadataEnabled() {
+		return nil, false
+	}
+	return boundProfileIn(cfg, stream)
+}
+
+// boundProfileIn resolves the stream's binding whatever the global metadata
+// switch says. The switch turns metadata presentation off; a caller that
+// enforces a parental cap (subtitles) must not read it as "no cap".
+func boundProfileIn(cfg *config.Config, stream *auth.Stream) (p *config.MetadataProfileConfig, unresolved bool) {
+	if cfg == nil || stream == nil {
 		return nil, false
 	}
 	name := strings.TrimSpace(stream.MetadataProfileName)

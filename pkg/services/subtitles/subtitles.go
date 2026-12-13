@@ -176,7 +176,7 @@ func ValidateProviders(providers []config.SubtitleProvider) map[string]string {
 		switch {
 		case name == "":
 			errs[field("name")] = "Name is required"
-		case len(name) > maxNameLen || !cleanText(name):
+		case utf8.RuneCountInString(name) > maxNameLen || !cleanText(name): // characters, as the form counts them (it counts UTF-16 units, never more than these)
 			errs[field("name")] = fmt.Sprintf("Name must be plain text, up to %d characters", maxNameLen)
 		case names[strings.ToLower(name)]:
 			errs[field("name")] = "Name is already used by another provider"
@@ -679,12 +679,24 @@ func confine(c *http.Client) *http.Client {
 			}
 		}
 		req.Header.Del("Referer")
-		if len(via) > maxRedirects || req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Host != via[0].URL.Host {
+		if len(via) > maxRedirects || req.URL.Scheme != "https" || req.URL.User != nil || !sameOrigin(req.URL, via[0].URL) {
 			return errRedirect
 		}
 		return nil
 	}
 	return &cc
+}
+
+// sameOrigin compares hostname (case-insensitively) and effective port, so an
+// implicit https port and an explicit :443 are one origin. Both URLs are https.
+func sameOrigin(a, b *url.URL) bool {
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		return "443"
+	}
+	return strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
 }
 
 // get performs one guarded GET and hands the body, bounded to limit bytes, to
@@ -980,8 +992,12 @@ func readStrings(dec *json.Decoder) ([]string, error) {
 	}
 	var out []string
 	for dec.More() {
-		var s string
-		if dec.Decode(&s) != nil {
+		var v any
+		if dec.Decode(&v) != nil {
+			return nil, errBadResponse
+		}
+		s, ok := v.(string) // a null or other non-string element is malformed, not an empty prefix that matches every id
+		if !ok {
 			return nil, errBadResponse
 		}
 		if len(out) >= maxDeclItems || len(s) > maxDeclLen {

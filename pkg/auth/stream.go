@@ -525,6 +525,22 @@ func (dm *StreamManager) AuthenticateToken(token string, adminUsername, adminTok
 	return nil, fmt.Errorf("invalid token")
 }
 
+// StreamBinding is the username and metadata profile name of a stream the
+// manager holds, read together under its lock: AuthenticateToken hands out the
+// stored pointer, and RenameStream and UpdateStreamConfig write those fields
+// under that lock, so an unlocked read races with an admin save. stored is false
+// for a stream that is not (or no longer) the manager's record, such as the
+// admin token's synthetic stream; its fields are then the caller's own.
+func (dm *StreamManager) StreamBinding(stream *Stream) (username, profile string, stored bool) {
+	dm.mu.RLock()
+	defer dm.mu.RUnlock()
+	username = stream.Username
+	if dm.streams[username] != stream {
+		return "", "", false
+	}
+	return username, strings.TrimSpace(stream.MetadataProfileName), true
+}
+
 func (dm *StreamManager) GetStream(username string, adminUsername string) (*Stream, error) {
 	dm.mu.RLock()
 	defer dm.mu.RUnlock()

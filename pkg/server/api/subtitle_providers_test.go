@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -312,5 +313,101 @@ func TestSubtitleProvidersExpectationIsMandatory(t *testing.T) {
 func TestSubtitleProvidersExpectationIsCacheNeutral(t *testing.T) {
 	if cacheClearScopeForPatch([]byte(`{"subtitle_providers":[],"subtitle_providers_expect":[]}`)) != cacheClearNone {
 		t.Fatal("the precondition key must not clear caches")
+	}
+}
+
+// CR3: the patch is read into a map, which keeps only the last of a repeated key;
+// a repeated canonical key must be refused before that happens.
+func TestSubtitleProvidersRejectRepeatedKeys(t *testing.T) {
+	js := func(list ...config.SubtitleProvider) string {
+		b, _ := json.Marshal(list)
+		return string(b)
+	}
+	alpha := subA()
+	next := config.SubtitleProvider{Name: "A", URL: "https://a.example.com/apikey=KEY-A2/manifest.json"}
+	bad := `[{"name":"X","url":"http://x.example.com/apikey=BAD-KEY/manifest.json"}]`
+	for name, patch := range map[string]string{
+		"the list twice, the last one valid":         `{"subtitle_providers":` + bad + `,"subtitle_providers":` + js(next) + `,"subtitle_providers_expect":` + js(alpha) + `}`,
+		"the list twice, both valid":                 `{"subtitle_providers":` + js(next) + `,"subtitle_providers":` + js(next) + `,"subtitle_providers_expect":` + js(alpha) + `}`,
+		"the expectation twice, the last one right":  `{"subtitle_providers":` + js(next) + `,"subtitle_providers_expect":` + js() + `,"subtitle_providers_expect":` + js(alpha) + `}`,
+		"the expectation twice, the first one right": `{"subtitle_providers_expect":` + js(alpha) + `,"subtitle_providers":` + js(next) + `,"subtitle_providers_expect":` + js(alpha) + `}`,
+	} {
+		s, path := subtitleSaveServer(t, alpha)
+		if errs, msg := saveSubtitlePatch(t, s, map[string]any{"log_level": "INFO"}); len(errs) != 0 || msg != "" { // put the file on disk
+			t.Fatalf("%s: setup: %v %q", name, errs, msg)
+		}
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, errs, msg := s.applyConfigPatch([]byte(patch))
+		if errs["subtitle_providers"] == "" || msg != "" {
+			t.Errorf("%s: accepted (%v, %q)", name, errs, msg)
+		}
+		for _, m := range errs {
+			if strings.Contains(m, "KEY") || strings.Contains(m, "example.com") {
+				t.Errorf("%s: message echoes a URL: %q", name, m)
+			}
+		}
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Errorf("%s: a refused save changed the file", name)
+		}
+		if !reflect.DeepEqual(s.config.SubtitleProviders, []config.SubtitleProvider{alpha}) {
+			t.Errorf("%s: a refused save changed the live list: %v", name, s.config.SubtitleProviders)
+		}
+	}
+}
+
+// CR4: a replacement row is its own: it must not inherit a field from the row
+// that held its place, and above all not that row's URL, which is a credential.
+func TestSubtitleProviderReplacementRowsDoNotInheritFields(t *testing.T) {
+	url := func(i int) string { return fmt.Sprintf("https://c%d.example.com/apikey=KEY-C%d/manifest.json", i, i) }
+	for name, tc := range map[string]struct {
+		patch string // the replacement list, as sent
+		field string // the field the refusal names
+	}{
+		"a name and no URL": {`[{"name":"A"},{"name":"B2"}]`, "subtitle_providers.0.url"},
+		"a URL and no name": {`[{"url":"` + url(1) + `"},{"name":"B","url":"` + url(2) + `"}]`, "subtitle_providers.0.name"},
+		"a null URL":        {`[{"name":"A","url":null}]`, "subtitle_providers.0.url"},
+	} {
+		s, path := subtitleSaveServer(t, subA(), subB())
+		if errs, msg := saveSubtitlePatch(t, s, map[string]any{"log_level": "INFO"}); len(errs) != 0 || msg != "" {
+			t.Fatalf("%s: setup: %v %q", name, errs, msg)
+		}
+		before, _ := os.ReadFile(path)
+		expect, _ := json.Marshal([]config.SubtitleProvider{subA(), subB()})
+		_, errs, msg := s.applyConfigPatch([]byte(`{"subtitle_providers":` + tc.patch + `,"subtitle_providers_expect":` + string(expect) + `}`))
+		if errs[tc.field] == "" || msg != "" {
+			t.Errorf("%s: want a refusal of %s, got (%v, %q)", name, tc.field, errs, msg)
+		}
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Errorf("%s: a refused save changed the file", name)
+		}
+		if !reflect.DeepEqual(s.config.SubtitleProviders, []config.SubtitleProvider{subA(), subB()}) {
+			t.Errorf("%s: a refused save changed the live list: %v", name, s.config.SubtitleProviders)
+		}
+	}
+
+	// A complete replacement, an explicit empty list and an unrelated save still work,
+	// and the expectation is still required.
+	s, _ := subtitleSaveServer(t, subA(), subB())
+	full := config.SubtitleProvider{Name: "A", URL: url(3)}
+	if errs, msg := saveSubtitlePatch(t, s, listPatch(s, []config.SubtitleProvider{full, subB()})); len(errs) != 0 || msg != "" {
+		t.Fatalf("complete replacement: %v %q", errs, msg)
+	}
+	if !reflect.DeepEqual(s.config.SubtitleProviders, []config.SubtitleProvider{full, subB()}) {
+		t.Fatalf("after the replacement: %v", s.config.SubtitleProviders)
+	}
+	if errs, msg := saveSubtitlePatch(t, s, map[string]any{"log_level": "DEBUG"}); len(errs) != 0 || msg != "" {
+		t.Fatalf("unrelated save: %v %q", errs, msg)
+	}
+	if !reflect.DeepEqual(s.config.SubtitleProviders, []config.SubtitleProvider{full, subB()}) {
+		t.Fatalf("an unrelated save changed the list: %v", s.config.SubtitleProviders)
+	}
+	if errs, _ := saveSubtitlePatch(t, s, map[string]any{"subtitle_providers": []config.SubtitleProvider{subA()}}); errs["subtitle_providers"] == "" {
+		t.Fatalf("a save without the expectation was accepted: %v", errs)
+	}
+	if errs, msg := saveSubtitlePatch(t, s, listPatch(s, []config.SubtitleProvider{})); len(errs) != 0 || msg != "" || len(s.config.SubtitleProviders) != 0 {
+		t.Fatalf("explicit empty list: %v %q %v", errs, msg, s.config.SubtitleProviders)
 	}
 }

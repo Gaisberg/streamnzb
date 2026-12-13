@@ -16,7 +16,9 @@ import (
 // title the request names, which is a parental-control question and nothing more.
 //
 // It follows the profile's own source order and stops at the first source that
-// positively identifies the title as the requested kind of title; that source's
+// positively identifies the title as the requested kind of title (Cinemeta, for a
+// profile that does not allow unrated titles, settles the verdict without a
+// lookup, as the meta resource does, and no later source is tried); that source's
 // certification, or its absence, is then judged by the profile's cap exactly as
 // the meta resource judges it. It reads only the small rating lookups: no
 // episodes, seasons, translations or artwork. A title no source identifies is
@@ -28,7 +30,23 @@ import (
 // nothing new starts once it is done. The caller holds an admission slot until
 // this returns, so abandoned lookups stay counted against the bound.
 func (s *Server) subtitlesAllowed(ctx context.Context, rt serverRuntime, stream *auth.Stream, req subtitles.Request) bool {
-	profile, unresolved := metadataProfileIn(rt.config, stream)
+	// The stream's name and binding are read together under the stream manager's
+	// lock (an admin may be renaming or rebinding it) and only that snapshot is
+	// used from here on; no lock is held for the lookups below. A record the
+	// manager no longer holds is denied, except the admin token's own stream,
+	// which was never a record. The switch that turns metadata off does not lift
+	// the cap: a capped binding stays capped, and one that cannot be resolved gets
+	// nothing.
+	bound := stream
+	if rt.streamManager != nil {
+		if username, profileName, stored := rt.streamManager.StreamBinding(stream); stored {
+			bound = &auth.Stream{Username: username, MetadataProfileName: profileName}
+		} else if stream.Token == "" || stream.Token != rt.config.AdminToken {
+			logger.Debug("Subtitle request denied: the stream is no longer configured")
+			return false
+		}
+	}
+	profile, unresolved := boundProfileIn(rt.config, bound)
 	if unresolved {
 		logger.Debug("Subtitle request denied: the stream's metadata profile does not exist")
 		return false
@@ -155,7 +173,11 @@ func (s *Server) cinemetaRating(ctx context.Context, rt serverRuntime, profile *
 		return 0, false, true
 	}
 	imdbID := id.IMDbID
-	if n, _ := strconv.Atoi(id.TMDBID); imdbID == "" && n > 0 && rt.tmdbClient != nil && ctx.Err() == nil {
+	n, _ := strconv.Atoi(id.TMDBID)
+	if imdbID == "" && n == 0 && kind == "tv" && ctx.Err() == nil {
+		n = tmdbTitleID(ctx, rt, id, false) // a TVDB id: TMDB's typed TV result for it
+	}
+	if imdbID == "" && n > 0 && rt.tmdbClient != nil && ctx.Err() == nil {
 		if ext, err := rt.tmdbClient.GetExternalIDs(n, kind); err == nil && ext.ID == n {
 			imdbID = ext.IMDbID
 		}

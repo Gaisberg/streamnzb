@@ -708,17 +708,18 @@ func TestQueuedRequestRechecksBackoff(t *testing.T) {
 	}
 	p, _ := newProvider(prov("A", "a.example.com"))
 	done := make(chan error, 1)
+	// get has no check before it queues for the outbound slot, so however late this
+	// goroutine runs, the only backoff check it can reach is the one after the slot
+	// is won, and the slots stay taken until the backoff is installed.
 	go func() {
-		_, err := svc.lookupOne(t.Context(), p, movie("tt1"), "")
-		done <- err
+		done <- svc.get(t.Context(), p, p.manifest.String(), maxManifest, func(io.Reader) error { return nil })
 	}()
-	time.Sleep(50 * time.Millisecond)
 	svc.backOff(p.key, "60") // another lookup got a 429 while this one queued
 	for range maxInFlight {
 		<-svc.sem
 	}
-	if err := <-done; err == nil {
-		t.Fatal("the queued lookup went ahead during the backoff")
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "backing off") {
+		t.Fatalf("the queued lookup went ahead during the backoff: %v", err)
 	}
 	if n := len(st.requests()); n != 0 {
 		t.Fatalf("%d requests sent during a backoff", n)
@@ -820,7 +821,7 @@ func TestAdmit(t *testing.T) {
 	go func() {
 		rel, err := s.Admit(t.Context())
 		if err == nil {
-			defer rel()
+			rel() // before the test is told, so its capacity count cannot see this slot
 		}
 		got <- err
 	}()
@@ -1415,16 +1416,25 @@ func TestOverlappingRateLimitsEndToEnd(t *testing.T) {
 			if i == 2 {
 				close(release)
 			}
-			<-release
+			select {
+			case <-release:
+			case <-r.Context().Done(): // the other request never came: let the server shut down
+				return
+			}
 			w.Header().Set("Retry-After", order[i-1])
 			http.Error(w, "slow down", http.StatusTooManyRequests)
 		})
 		svc := st.service()
 		var wg sync.WaitGroup
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		for _, id := range []string{"tt1", "tt2"} {
-			wg.Go(func() { svc.Lookup(t.Context(), oneProv("a.example.com"), movie(id)) })
+			wg.Go(func() { svc.Lookup(ctx, oneProv("a.example.com"), movie(id)) })
 		}
 		wg.Wait()
+		cancel()
+		if n.Load() != 2 {
+			t.Fatalf("order %v: the two resource requests did not overlap (%d reached the provider)", order, n.Load())
+		}
 		*clock = clock.Add(2 * time.Minute)
 		if got := svc.Lookup(t.Context(), oneProv("a.example.com"), movie("tt3")); len(got) != 0 || st.resourceCalls() != 2 {
 			t.Fatalf("order %v: provider queried again inside the longer restriction (resource calls %d)", order, st.resourceCalls())
@@ -1476,5 +1486,116 @@ func TestLookupStartsNothingAfterCancellation(t *testing.T) {
 	}
 	if n := len(st.requests()); n != 0 {
 		t.Fatalf("%d requests after cancellation", n)
+	}
+}
+
+// CR12: a null (or any non-string) member of a scope list is a malformed manifest,
+// not an empty prefix that matches every id.
+func TestManifestScopeListsRejectNonStrings(t *testing.T) {
+	for name, body := range map[string]string{
+		"null prefix, object resource": `{"resources":[{"name":"subtitles","types":["movie"],"idPrefixes":[null,"tt"]}]}`,
+		"null prefix, manifest":        `{"resources":["subtitles"],"types":["movie"],"idPrefixes":[null,"tt"]}`,
+		"null type":                    `{"resources":[{"name":"subtitles","types":[null],"idPrefixes":["tt"]}]}`,
+		"number":                       `{"resources":["subtitles"],"types":["movie"],"idPrefixes":[1]}`,
+		"object":                       `{"resources":["subtitles"],"types":["movie"],"idPrefixes":[{}]}`,
+		"nested list":                  `{"resources":["subtitles"],"types":["movie"],"idPrefixes":[["tt"]]}`,
+	} {
+		if _, err := parseManifest(strings.NewReader(body)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// A whole-list null, an omitted list and a list of strings keep their meaning.
+	for _, tc := range []struct {
+		name, body, id string
+		want           bool
+	}{
+		{"strings match their prefix", `{"resources":[{"name":"subtitles","types":["movie"],"idPrefixes":["tt"]}]}`, "tt1", true},
+		{"strings do not match another id", `{"resources":[{"name":"subtitles","types":["movie"],"idPrefixes":["tt"]}]}`, "tmdb:603", false},
+		{"omitted prefixes match every id", `{"resources":[{"name":"subtitles","types":["movie"]}]}`, "tmdb:603", true},
+		{"a null list is an omitted list", `{"resources":[{"name":"subtitles","types":["movie"],"idPrefixes":null}]}`, "tmdb:603", true},
+	} {
+		m, err := parseManifest(strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := m.supports("movie", tc.id); got != tc.want {
+			t.Errorf("%s: supports = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// And a provider with such a manifest is never asked for subtitles.
+	st := newStub(t, serve(`{"resources":[{"name":"subtitles","types":["movie"],"idPrefixes":[null,"tt"]}]}`, list(sub("1", "https://cdn.example.org/1.srt", "eng"))))
+	if got := st.service().Lookup(t.Context(), oneProv("a.example.com"), Request{Type: "movie", ID: "tmdb:603"}); len(got) != 0 || st.resourceCalls() != 0 {
+		t.Fatalf("got %v, %d resource requests", got, st.resourceCalls())
+	}
+}
+
+// CR10: the name limit counts characters, as the form does, not UTF-8 bytes.
+func TestProviderNameLimitCountsCharacters(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ok   bool
+	}{
+		{strings.Repeat("a", maxNameLen), true},
+		{strings.Repeat("a", maxNameLen+1), false},
+		{strings.Repeat("é", maxNameLen), true}, // 80 bytes
+		{strings.Repeat("é", maxNameLen+1), false},
+		{strings.Repeat("語", maxNameLen), true},
+		{strings.Repeat("語", maxNameLen+1), false},
+		{"  " + strings.Repeat("é", maxNameLen) + "  ", true}, // trimmed first
+		{"bad\x00name", false},
+		{"bad\xffname", false},
+	} {
+		errs := ValidateProviders([]config.SubtitleProvider{{Name: tc.name, URL: "https://subs.example.com/manifest.json"}})
+		if ok := len(errs) == 0; ok != tc.ok {
+			t.Errorf("%d characters %q: accepted=%v, want %v (%v)", len([]rune(tc.name)), tc.name, ok, tc.ok, errs)
+		}
+	}
+	// Uniqueness is unchanged: the same name in another letter case is a duplicate.
+	errs := ValidateProviders([]config.SubtitleProvider{
+		{Name: "Éa", URL: "https://a.example.com/manifest.json"}, {Name: "éa", URL: "https://b.example.com/manifest.json"},
+	})
+	if errs["subtitle_providers.1.name"] == "" {
+		t.Errorf("duplicate name accepted: %v", errs)
+	}
+}
+
+// CR11: an implicit https port and an explicit :443 are one origin, and the
+// hostname is compared without regard to case; another port or host is not.
+func TestRedirectsStayOnTheEffectiveOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name, location string
+		follow         bool
+	}{
+		{"explicit default port", "https://a.example.com:443/next", true},
+		{"hostname in another case", "https://A.Example.COM/next", true},
+		{"explicit port and another case", "https://A.EXAMPLE.com:443/next", true},
+		{"the same, relative", "/next", true},
+		{"another port", "https://a.example.com:8443/next", false},
+		{"another host", "https://b.example.com/next", false},
+		{"a subdomain", "https://x.a.example.com/next", false},
+		{"plain http", "http://a.example.com/next", false},
+		{"userinfo", "https://user:pw@a.example.com/next", false},
+	} {
+		st := newStub(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/start" {
+				http.Redirect(w, r, tc.location, http.StatusFound)
+				return
+			}
+			_, _ = w.Write([]byte("{}"))
+		})
+		p, _ := newProvider(prov("A", "a.example.com"))
+		err := st.service().get(t.Context(), p, "https://a.example.com/start", maxManifest, func(io.Reader) error { return nil })
+		followed := st.count("/next") == 1
+		if followed != tc.follow || (err == nil) != tc.follow {
+			t.Errorf("%s: followed=%v err=%v, want followed=%v", tc.name, followed, err, tc.follow)
+		}
+		if err != nil && (strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "example.com")) {
+			t.Errorf("%s: error leaks the URL: %v", tc.name, err)
+		}
+		for _, r := range st.requests() {
+			if r.Header.Get("Referer") != "" {
+				t.Errorf("%s: a Referer was sent", tc.name)
+			}
+		}
 	}
 }
