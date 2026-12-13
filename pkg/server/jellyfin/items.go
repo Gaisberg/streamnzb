@@ -995,7 +995,9 @@ func (s *Server) writeItemError(w http.ResponseWriter, rq *request, raw string, 
 
 func (s *Server) itemByRawID(rq *request, raw string) *baseItem {
 	id, err := decodeItemID(raw)
-	if err != nil {
+	if err != nil || id.Kind == kindPerson {
+		// A list is sized by the client, and a person costs a TMDB request, so
+		// persons open only on their own route.
 		return nil
 	}
 	item, err := s.itemByID(rq, id)
@@ -1035,6 +1037,15 @@ func (s *Server) itemByID(rq *request, id itemID) (*baseItem, error) {
 			return nil, nil
 		}
 		return s.genreItem(id.ContentType, name), nil
+	case kindPerson:
+		p, err := s.opts.Catalog.Person(rq.stream, int(id.Number))
+		if errors.Is(err, stremio.ErrPersonNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return s.personItem(id, p), nil
 	}
 	meta, err := s.meta(rq.Context(), rq, id)
 	if err != nil {

@@ -326,22 +326,29 @@ func applyTMDBCredits(meta *MetaObject, credits *tmdb.Credits) {
 		if member.ProfilePath != "" {
 			photo = tmdbProfileURL + member.ProfilePath
 		}
-		appendCastMember(meta, MetaCastMember{Name: member.Name, Character: member.Character, Photo: photo})
+		appendCastMember(meta, MetaCastMember{Name: member.Name, Character: member.Character, Photo: photo, TMDBID: member.ID})
 		if len(meta.Cast) >= metaCastLimit {
 			break
 		}
 	}
-	seen := make(map[string]bool)
+	type crewKey struct {
+		job, name string
+		id        int
+	}
+	seen := make(map[crewKey]bool)
 	for _, member := range credits.Crew {
-		if member.Name == "" || seen[member.Job+member.Name] {
+		key := crewKey{member.Job, member.Name, member.ID}
+		if member.Name == "" || seen[key] {
 			continue
 		}
-		seen[member.Job+member.Name] = true
+		seen[key] = true
 		switch member.Job {
 		case "Director":
 			meta.Director = append(meta.Director, member.Name)
+			meta.DirectorIDs = append(meta.DirectorIDs, member.ID)
 		case "Writer", "Screenplay", "Story":
 			meta.Writer = append(meta.Writer, member.Name)
+			meta.WriterIDs = append(meta.WriterIDs, member.ID)
 		}
 	}
 }

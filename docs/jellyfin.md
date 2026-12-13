@@ -56,6 +56,18 @@ stream never sees another's.
 - **Movies and series** — with seasons, episodes, overviews, years and ratings
   from the same metadata providers the addon uses, with cast and crew, photos
   included.
+- **Person pages** — TMDB-backed cast and crew entries carry a stable person id
+  (the TMDB person id, so two people with the same name stay apart and an id
+  keeps working after a restart). Opening one shows the name, biography and
+  photo, read from TMDB in the stream's metadata language; the biography is
+  blank when TMDB has none in that language. A person is looked up by
+  `GET /Items/{personId}`, and by an authenticated primary-image or thumbnail
+  request this server has no cached image for. A bulk `/Items?Ids=...` list
+  never looks one up, and nothing starts a search or lists a filmography.
+  Name-only credits (TVDB, Cinemeta) keep showing as before, photos included,
+  but get no TMDB-backed person page. A title's metadata refresh replaces an
+  older name-derived id only where TMDB identifies the person, and a link
+  cached from before may keep answering 404 until then.
 - **Search** — the client's search box runs the addon's search carriers
   (TMDB movies, TMDB series, Kitsu anime) in parallel.
 - **Images** — posters and backdrops are fetched from the provider's CDN and
@@ -400,8 +412,8 @@ stream never sees another's.
   blank) answers an empty result with the requested `StartIndex`, whatever
   else it asks for (`ParentId`, `Ids`, a search, favourites), instead of the
   unfiltered library, and runs no catalog, metadata or play-state call. Person
-  ids are one-way hashes of a name and the metadata carries no studio, so there
-  is nothing to filter on, and an unfiltered answer would show unrelated
+  pages carry no filmography and the metadata carries no studio, so there is
+  nothing to filter on, and an unfiltered answer would show unrelated
   titles as a person's filmography. A blank or absent parameter changes
   nothing, and `PersonTypes` alone is not a filter.
 

@@ -327,6 +327,9 @@ func requestJSON[T any](c *Client, endpoint string, params url.Values, label str
 		return nil, fmt.Errorf("TMDB %s request failed: %w", label, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: TMDB returned status: %d", ErrNotFound, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("TMDB returned status: %d", resp.StatusCode)
 	}
@@ -1151,15 +1154,39 @@ func (r *ContentRatingsResponse) Certifications() [][2]string {
 // Credits is the appended credits payload shared by movie and TV details.
 type Credits struct {
 	Cast []struct {
+		ID          int    `json:"id"`
 		Name        string `json:"name"`
 		Character   string `json:"character"`
 		ProfilePath string `json:"profile_path"`
 		Order       int    `json:"order"`
 	} `json:"cast"`
 	Crew []struct {
+		ID   int    `json:"id"`
 		Name string `json:"name"`
 		Job  string `json:"job"`
 	} `json:"crew"`
+}
+
+// ErrNotFound marks a TMDB 404: the record does not exist, as opposed to a
+// request that failed.
+var ErrNotFound = errors.New("TMDB record not found")
+
+// PersonDetails is /person/{id}: what a person's own page renders.
+type PersonDetails struct {
+	ID          int    `json:"id"`
+	Name        string `json:"name"`
+	Biography   string `json:"biography"`
+	ProfilePath string `json:"profile_path"`
+}
+
+// GetPersonDetails fetches one person. lang is the display language tag; ""
+// keeps the English default and the parameter-free cache key.
+func (c *Client) GetPersonDetails(personID int, lang string) (*PersonDetails, error) {
+	params := url.Values{}
+	if lang != "" {
+		params.Set("language", lang)
+	}
+	return getJSON[PersonDetails](c, fmt.Sprintf(c.BaseURL+"/person/%d", personID), params, "person details")
 }
 
 // appendedLanguages lists the languages appended images and videos are

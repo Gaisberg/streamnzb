@@ -93,6 +93,11 @@ type fakeCatalog struct {
 	// genreLists replaces Genres' English lists, keyed by content type, as
 	// a stream with another metadata language sees TMDB's.
 	genreLists map[string][]stremio.Genre
+	// people are TMDB persons by id; personErr fails every Person call, and
+	// personCalls counts them.
+	people      map[int]*stremio.PersonDetails
+	personErr   error
+	personCalls int
 }
 
 // releaseCaps is what ffprobe measured on the candidate that played: a
@@ -189,6 +194,22 @@ func (f *fakeCatalog) Meta(ctx context.Context, _ *auth.Stream, contentType, id 
 		return nil, fmt.Errorf("no meta for %s/%s", contentType, id)
 	}
 	return meta, nil
+}
+
+func (f *fakeCatalog) Person(_ *auth.Stream, tmdbID int) (*stremio.PersonDetails, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.personCalls++
+	if f.personErr != nil {
+		return nil, f.personErr
+	}
+	if f.disabled {
+		return nil, stremio.ErrMetadataDisabled
+	}
+	if p, ok := f.people[tmdbID]; ok {
+		return p, nil
+	}
+	return nil, stremio.ErrPersonNotFound
 }
 
 func (f *fakeCatalog) Playlist(context.Context, *auth.Stream, string, string) (*stremio.PlaylistView, error) {
