@@ -198,6 +198,16 @@ func (s *Server) resolveImage(rq *request, rawID, kind string) string {
 	if err != nil || id.Kind == kindView || id.Kind == kindGenre {
 		return ""
 	}
+	if id.Kind == kindPerson {
+		if rq.stream == nil || (kind != "primary" && kind != "thumb") {
+			return ""
+		}
+		p, err := s.opts.Catalog.Person(rq.stream, int(id.Number))
+		if err != nil || p.Photo == "" {
+			return ""
+		}
+		return rewriteImageSize(p.Photo, "person")
+	}
 	// Resolving reads metadata, which is per-stream. An image request that
 	// carried no token has the tag path and nothing else.
 	if rq.stream == nil {

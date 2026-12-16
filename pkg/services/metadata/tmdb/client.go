@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -327,6 +328,9 @@ func requestJSON[T any](c *Client, endpoint string, params url.Values, label str
 		return nil, fmt.Errorf("TMDB %s request failed: %w", label, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: TMDB returned status: %d", ErrNotFound, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("TMDB returned status: %d", resp.StatusCode)
 	}
@@ -1151,15 +1155,85 @@ func (r *ContentRatingsResponse) Certifications() [][2]string {
 // Credits is the appended credits payload shared by movie and TV details.
 type Credits struct {
 	Cast []struct {
-		Name        string `json:"name"`
-		Character   string `json:"character"`
-		ProfilePath string `json:"profile_path"`
-		Order       int    `json:"order"`
+		ID          PersonID `json:"id"`
+		Name        string   `json:"name"`
+		Character   string   `json:"character"`
+		ProfilePath string   `json:"profile_path"`
+		Order       int      `json:"order"`
 	} `json:"cast"`
 	Crew []struct {
-		Name string `json:"name"`
-		Job  string `json:"job"`
+		ID   PersonID `json:"id"`
+		Name string   `json:"name"`
+		Job  string   `json:"job"`
 	} `json:"crew"`
+}
+
+// UnmarshalJSON rebuilds the receiver from nothing. Left to the default, a
+// second decode into a Credits that already holds people (a reused value, a
+// repeated credits key, or a repeated cast or crew key) reuses the old slice
+// elements, and a credit that omits a field, its id included, keeps the
+// previous person's. Each array is kept raw while the object is read, so a
+// repeated key leaves only its last occurrence, then decoded once into a nil
+// slice, whose elements are all new.
+func (c *Credits) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		Cast json.RawMessage `json:"cast"`
+		Crew json.RawMessage `json:"crew"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	var out Credits
+	if len(raw.Cast) > 0 {
+		if err := json.Unmarshal(raw.Cast, &out.Cast); err != nil {
+			return err
+		}
+	}
+	if len(raw.Crew) > 0 {
+		if err := json.Unmarshal(raw.Crew, &out.Crew); err != nil {
+			return err
+		}
+	}
+	*c = out
+	return nil
+}
+
+// PersonID is a credit's TMDB person id, or 0 when the response has none this
+// program can use: absent, null, not an integer, or outside 1..MaxInt32. It
+// never fails the decode, so one odd id cannot take the whole credits payload
+// (and the title's metadata) with it, and it always fits an int, on 32-bit
+// builds too.
+type PersonID int32
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (p *PersonID) UnmarshalJSON(b []byte) error {
+	*p = 0
+	if n, err := strconv.ParseInt(string(b), 10, 64); err == nil && n >= 1 && n <= math.MaxInt32 {
+		*p = PersonID(n)
+	}
+	return nil
+}
+
+// ErrNotFound marks a TMDB 404: the record does not exist, as opposed to a
+// request that failed.
+var ErrNotFound = errors.New("TMDB record not found")
+
+// PersonDetails is /person/{id}: what a person's own page renders.
+type PersonDetails struct {
+	ID          int    `json:"id"`
+	Name        string `json:"name"`
+	Biography   string `json:"biography"`
+	ProfilePath string `json:"profile_path"`
+}
+
+// GetPersonDetails fetches one person. lang is the display language tag; ""
+// keeps the English default and the parameter-free cache key.
+func (c *Client) GetPersonDetails(personID int, lang string) (*PersonDetails, error) {
+	params := url.Values{}
+	if lang != "" {
+		params.Set("language", lang)
+	}
+	return getJSON[PersonDetails](c, fmt.Sprintf(c.BaseURL+"/person/%d", personID), params, "person details")
 }
 
 // appendedLanguages lists the languages appended images and videos are

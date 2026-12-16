@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -33,7 +34,9 @@ import (
 // A view (a library folder) has no numeric identity: [1..14] hold a hash of
 // the catalog id, resolved by scanning the registry. A genre keeps its
 // content type in [1] and a hash of its lower-cased name in [2..14],
-// resolved against the genre names the stream's metadata knows.
+// resolved against the genre names the stream's metadata knows. A person has
+// no content type: [2] is the tmdb scheme and [3..8] the TMDB person id, so
+// it decodes with no lookup at all.
 
 type itemKind byte
 
@@ -47,6 +50,9 @@ const (
 	// episode. It carries the movie's or episode's id plus the slot index.
 	kindSource
 	kindGenre
+	// kindPerson is a TMDB person: scheme tmdb and the person id in the numeric
+	// field, nothing else. Two people who share a name differ in the number.
+	kindPerson
 )
 
 type idScheme byte
@@ -120,7 +126,9 @@ func (id itemID) encode() string {
 // decodeItemID reads an id back. Dashes are tolerated because some clients
 // render GUIDs in their canonical hyphenated form.
 func decodeItemID(s string) (itemID, error) {
-	s = strings.ReplaceAll(strings.TrimSpace(s), "-", "")
+	s = strings.TrimSpace(s)
+	canonical := canonicalGUID(s)
+	s = strings.ReplaceAll(s, "-", "")
 	b, err := hex.DecodeString(s)
 	if err != nil || len(b) != 16 || checksum(b) != b[15] {
 		return itemID{}, errBadItemID
@@ -148,6 +156,18 @@ func decodeItemID(s string) (itemID, error) {
 		id.GenreKey = hex.EncodeToString(b)
 		return id, nil
 	}
+	if id.Kind == kindPerson {
+		var n [8]byte
+		copy(n[2:], b[3:9])
+		id.Number = binary.BigEndian.Uint64(n[:])
+		// Everything but the scheme and number is zero, so a GUID that merely
+		// passes the checksum is not a person.
+		id.Scheme = idScheme(b[2])
+		if !canonical || id.Scheme != schemeTMDB || !validPersonNumber(id.Number) || b[1] != 0 || !allZero(b[9:15]) {
+			return itemID{}, errBadItemID
+		}
+		return id, nil
+	}
 	if id.Kind < kindMovie || id.Kind > kindSource {
 		return itemID{}, errBadItemID
 	}
@@ -163,6 +183,45 @@ func decodeItemID(s string) (itemID, error) {
 	id.Season = int(binary.BigEndian.Uint16(b[11:13]))
 	id.Episode = int(binary.BigEndian.Uint16(b[13:15]))
 	return id, nil
+}
+
+// validPersonNumber is TMDB's person id range: positive, and no wider than a
+// signed 32-bit integer.
+func validPersonNumber(n uint64) bool { return n >= 1 && n <= math.MaxInt32 }
+
+// personID is the id of a TMDB person, "" for a number TMDB has no person
+// under, which would otherwise be truncated into another person's id.
+func personID(tmdbID int) string {
+	if tmdbID < 1 || !validPersonNumber(uint64(tmdbID)) {
+		return ""
+	}
+	return itemID{Kind: kindPerson, Scheme: schemeTMDB, Number: uint64(tmdbID)}.encode()
+}
+
+// canonicalGUID reports whether s is 32 hex digits, or the same with hyphens
+// at the 8-4-4-4-12 positions and nowhere else.
+func canonicalGUID(s string) bool {
+	switch len(s) {
+	case 32:
+	case 36:
+		if s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
+			return false
+		}
+		s = strings.ReplaceAll(s, "-", "")
+	default:
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func allZero(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // genreID is the id of a genre of a content type.

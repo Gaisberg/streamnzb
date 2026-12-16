@@ -64,6 +64,8 @@ type Catalog interface {
 	Genres(stream *auth.Stream, contentType string) ([]stremio.Genre, error)
 	Catalog(ctx context.Context, stream *auth.Stream, catalogID, contentType, search string, skip int) ([]stremio.MetaPreview, error)
 	Meta(ctx context.Context, stream *auth.Stream, contentType, id string) (*stremio.MetaObject, error)
+	// Person reads a TMDB person; stremio.ErrPersonNotFound when there is none.
+	Person(stream *auth.Stream, tmdbID int) (*stremio.PersonDetails, error)
 	Playlist(ctx context.Context, stream *auth.Stream, contentType, id string) (*stremio.PlaylistView, error)
 	PlaylistCached(stream *auth.Stream, contentType, id string) (*stremio.PlaylistView, bool)
 	ServePlay(w http.ResponseWriter, r *http.Request, stream *auth.Stream, slotPath string, opts stremio.PlayServeOptions)

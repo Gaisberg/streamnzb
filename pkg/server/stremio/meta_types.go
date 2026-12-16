@@ -39,6 +39,11 @@ type MetaObject struct {
 	Trailers    []MetaTrailer  `json:"trailers,omitempty"`
 	Videos      []MetaVideo    `json:"videos,omitempty"`
 	AppExtras   *MetaAppExtras `json:"app_extras,omitempty"`
+	// DirectorIDs and WriterIDs are the TMDB person ids of Director and Writer,
+	// index for index, set only where the TMDB credits wrote the names (else
+	// empty). Stremio clients never see them.
+	DirectorIDs []int `json:"-"`
+	WriterIDs   []int `json:"-"`
 	// GenreIDs are the title's TMDB genres, as MetaPreview.GenreIDs names a
 	// row's, whichever source wrote Genres: a TVDB or Cinemeta name need not
 	// be TMDB's, nor in the stream's language. Set wherever the build already
@@ -58,6 +63,9 @@ type MetaCastMember struct {
 	Name      string `json:"name"`
 	Character string `json:"character,omitempty"`
 	Photo     string `json:"photo,omitempty"`
+	// TMDBID is the person's TMDB id, 0 when the source has none. Not part of
+	// the Stremio payload.
+	TMDBID int `json:"-"`
 }
 
 // MetaTrailer is one trailer entry; Source is a YouTube video id.

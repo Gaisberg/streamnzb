@@ -10,6 +10,7 @@ import (
 	"streamnzb/pkg/auth"
 	"streamnzb/pkg/release"
 	"streamnzb/pkg/search/query"
+	"streamnzb/pkg/services/metadata/tmdb"
 )
 
 // This file is the addon's surface for other HTTP layers in the process — the
@@ -163,6 +164,43 @@ func (s *Server) Meta(ctx context.Context, stream *auth.Stream, contentType, id 
 	ctx, cancel := context.WithTimeout(ctx, metaRequestTimeout)
 	defer cancel()
 	return s.buildMeta(ctx, profile, contentType, id)
+}
+
+// ErrPersonNotFound is returned by Person for an id TMDB does not have, or
+// when the server has no TMDB to ask.
+var ErrPersonNotFound = errors.New("stremio: person not found")
+
+// PersonDetails is what a person's own page shows. Photo is an image URL, ""
+// when TMDB has none; Biography may be empty too.
+type PersonDetails struct {
+	Name      string
+	Biography string
+	Photo     string
+}
+
+// Person reads one TMDB person in the stream's metadata language, through the
+// TMDB client's response cache.
+func (s *Server) Person(stream *auth.Stream, tmdbID int) (*PersonDetails, error) {
+	profile := s.metadataProfileFor(stream)
+	if profile == nil {
+		return nil, ErrMetadataDisabled
+	}
+	rt := s.runtime()
+	if rt.tmdbClient == nil {
+		return nil, ErrPersonNotFound
+	}
+	p, err := rt.tmdbClient.GetPersonDetails(tmdbID, profile.EffectiveLanguage())
+	if errors.Is(err, tmdb.ErrNotFound) {
+		return nil, ErrPersonNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := &PersonDetails{Name: p.Name, Biography: p.Biography}
+	if p.ProfilePath != "" {
+		out.Photo = tmdbProfileURL + p.ProfilePath
+	}
+	return out, nil
 }
 
 // RecentPlayed lists the distinct titles the stream successfully played,

@@ -410,39 +410,75 @@ func (s *Server) metaItem(id itemID, meta *stremio.MetaObject) *baseItem {
 
 // people renders cast and crew. Plain metadata carries names only; app_extras
 // cast members also carry a TMDB or TVDB headshot, which becomes the person's
-// PrimaryImageTag so a client's cast row shows faces instead of initials. Ids
-// are derived from the name so clients can key on them.
+// PrimaryImageTag so a client's cast row shows faces instead of initials. A
+// credit with a TMDB person id is keyed on it, so it opens a person page and
+// two people sharing a name stay apart; one without is keyed on its name.
 func (s *Server) people(meta *stremio.MetaObject) []person {
 	var out []person
-	add := func(name, role, kind, photo string) {
+	add := func(name, role, kind, photo string, tmdbID int) {
 		if name = strings.TrimSpace(name); name == "" {
 			return
 		}
 		p := person{Name: name, ID: userID("person:" + name), Role: role, Type: kind}
+		pid := personID(tmdbID)
+		if pid != "" {
+			p.ID = pid
+		}
 		if photo = strings.TrimSpace(photo); photo != "" {
 			// Registered at a fixed size, not "original": a cast row renders
 			// dozens of these at once, and nothing here ever asks for a
 			// bigger one.
-			p.PrimaryImageTag = s.images.register(rewriteImageSize(photo, "person"))
+			if pid != "" {
+				p.PrimaryImageTag = s.images.registerFor(p.ID, "primary", rewriteImageSize(photo, "person"))
+			} else {
+				p.PrimaryImageTag = s.images.register(rewriteImageSize(photo, "person"))
+			}
 		}
 		out = append(out, p)
 	}
 	if meta.AppExtras != nil && len(meta.AppExtras.Cast) > 0 {
 		for _, c := range meta.AppExtras.Cast {
-			add(c.Name, c.Character, "Actor", c.Photo)
+			add(c.Name, c.Character, "Actor", c.Photo, c.TMDBID)
 		}
 	} else {
 		for _, name := range meta.Cast {
-			add(name, "", "Actor", "")
+			add(name, "", "Actor", "", 0)
 		}
 	}
-	for _, name := range meta.Director {
-		add(name, "", "Director", "")
+	for i, name := range meta.Director {
+		add(name, "", "Director", "", idAt(meta.DirectorIDs, i))
 	}
-	for _, name := range meta.Writer {
-		add(name, "", "Writer", "")
+	for i, name := range meta.Writer {
+		add(name, "", "Writer", "", idAt(meta.WriterIDs, i))
 	}
 	return out
+}
+
+// personItem is a TMDB person's own page: name, biography and photo, no
+// playback and no filmography.
+func (s *Server) personItem(id itemID, p *stremio.PersonDetails) *baseItem {
+	item := &baseItem{
+		Name:        p.Name,
+		ServerID:    s.serverID(),
+		ID:          id.encode(),
+		SortName:    strings.ToLower(p.Name),
+		Overview:    p.Biography,
+		Type:        "Person",
+		ProviderIDs: providerIDs(id),
+	}
+	if p.Photo != "" {
+		s.setImages(item, id, rewriteImageSize(p.Photo, "person"), "", "")
+	}
+	s.setIdentity(item, "/person/"+id.baseStremioID())
+	return item
+}
+
+// idAt is ids[i], 0 when the source wrote no ids.
+func idAt(ids []int, i int) int {
+	if i < len(ids) {
+		return ids[i]
+	}
+	return 0
 }
 
 // seasonItem renders one season of a series.
