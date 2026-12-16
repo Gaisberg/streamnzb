@@ -155,10 +155,11 @@ func TestValidateProviders(t *testing.T) {
 		{"port 0", bad("https://subs.example.com:0/manifest.json"), "subtitle_providers.0.url"},
 		{"empty port", bad("https://subs.example.com:/manifest.json"), "subtitle_providers.0.url"},
 		{"non-numeric port", bad("https://subs.example.com:abc/manifest.json"), "subtitle_providers.0.url"},
-		{"loopback name", bad("https://localhost/manifest.json"), "subtitle_providers.0.url"},
-		{"private literal", bad("https://192.168.1.5/manifest.json"), "subtitle_providers.0.url"},
-		{"public literal", bad("https://8.8.8.8/manifest.json"), "subtitle_providers.0.url"},
-		{"dotless", bad("https://subs/manifest.json"), "subtitle_providers.0.url"},
+		{"local name", bad("https://localhost/manifest.json"), ""},
+		{"LAN literal", bad("https://192.168.1.5:7000/manifest.json"), ""},
+		{"IPv6 literal", bad("https://[fd00::5]/manifest.json"), ""},
+		{"dotless name", bad("https://subs/manifest.json"), ""},
+		{"host too long", bad("https://" + strings.Repeat("a", 254) + "/manifest.json"), "subtitle_providers.0.url"},
 		{"too long", bad("https://subs.example.com/" + strings.Repeat("a", 3000) + "/manifest.json"), "subtitle_providers.0.url"},
 		{"fragment", bad("https://subs.example.com/manifest.json#x"), "subtitle_providers.0.url"},
 		{"empty url", bad(""), "subtitle_providers.0.url"},
@@ -205,44 +206,30 @@ func TestValidateProvidersMaximum(t *testing.T) {
 	}
 }
 
-// F10: hostnames are normalised before the local-name and literal checks.
-func TestPublicHost(t *testing.T) {
-	for _, h := range []string{"cdn.example.org", "CDN.Example.ORG.", "a-b.example.co.uk", "xn--bcher-kva.example", "a.example.com"} {
-		if !publicHost(h) {
-			t.Errorf("%q rejected", h)
-		}
-	}
-	for _, h := range []string{
-		"localhost", "localhost.", "foo.localhost", "foo.localhost.", "printer.local", "printer.local.", "nas.internal.",
-		"x.lan", "x.home.arpa", "x.localdomain", "intranet", "",
-		"10.0.0.1", "192.168.1.1", "127.0.0.1", "8.8.8.8", "8.8.8.8.", "::1", "2001:4860:4860::8888", "fe80::1", "127.1", "0x7f.1", "1.2.3.4.5",
-		"bad_host.example.com", "-a.example.com", "a-.example.com", "a..example.com", ".example.com", "exa mple.com", "ex%61mple.com",
-		strings.Repeat("a", 64) + ".example.com", strings.Repeat("a.", 130) + "com",
-	} {
-		if publicHost(h) {
-			t.Errorf("%q accepted", h)
-		}
-	}
-}
-
 func TestSafeSubtitleURL(t *testing.T) {
 	for raw, want := range map[string]bool{
-		"https://cdn.example.org/a.srt?x=1#f":                  true,
-		"https://cdn.example.org:8443/a.srt":                   true,
-		"https://cdn.example.org:443/a.srt":                    true,
-		"https://cdn.example.org:65536/a.srt":                  false,
-		"https://cdn.example.org:0/a.srt":                      false,
-		"https://cdn.example.org:99999999999/a.srt":            false,
-		"https://cdn.example.org:/a.srt":                       false,
-		"http://cdn.example.org/a.srt":                         false,
-		"https://user:pw@cdn.example.org/a":                    false,
-		"https://cdn.local./a.srt":                             false,
-		"https://localhost./a.srt":                             false,
-		"https://[2001:db8::1]/a.srt":                          false,
-		"https://8.8.8.8/a.srt":                                false,
-		"javascript:alert(1)":                                  false,
-		"https://cdn.example.org/a\x00.srt":                    false,
-		"https://cdn.example.org/" + strings.Repeat("a", 2048): false,
+		"https://cdn.example.org/a.srt?x=1#f":                        true,
+		"https://cdn.example.org:8443/a.srt":                         true,
+		"https://cdn.example.org:443/a.srt":                          true,
+		"https://cdn.example.org:65536/a.srt":                        false,
+		"https://cdn.example.org:0/a.srt":                            false,
+		"https://cdn.example.org:99999999999/a.srt":                  false,
+		"https://cdn.example.org:/a.srt":                             false,
+		"http://cdn.example.org/a.srt":                               false,
+		"https://user:pw@cdn.example.org/a":                          false,
+		"https:///a.srt":                                             false,
+		"https:/file.srt":                                            false,
+		"https://:443/a.srt":                                         false,
+		"https://:8443/a.srt":                                        false,
+		"https://[::1]/a.srt":                                        true,
+		"https://nas/a.srt":                                          true,
+		"https://cdn.local./a.srt":                                   true, // a self-hosted file is the player's to reach
+		"https://192.168.1.5:8443/a.srt":                             true,
+		"https://[2001:db8::1]/a.srt":                                true,
+		"https://" + strings.Repeat("a", 254) + ".example.org/a.srt": false,
+		"javascript:alert(1)":                                        false,
+		"https://cdn.example.org/a\x00.srt":                          false,
+		"https://cdn.example.org/" + strings.Repeat("a", 2048):       false,
 		"": false,
 	} {
 		if got := safeSubtitleURL(raw); got != want {
@@ -325,7 +312,7 @@ func TestManifestSelection(t *testing.T) {
 func TestLookupBuildsRequestsAndSendsNothingFromTheClient(t *testing.T) {
 	st := newStub(t, serve(stringManifest, list(sub("1", "https://cdn.example.org/1.srt", "eng"))))
 	svc := st.service()
-	subs := svc.Lookup(t.Context(), oneProv("subs.example.com"),
+	subs := svc.Lookup(t.Context(), oneProv("subs.example.com"), nil,
 		Request{Type: "series", ID: "tt0903747:1:2", VideoHash: "8e245d9679d31e12", VideoSize: "999", Filename: "x.mkv"})
 	if len(subs) != 1 {
 		t.Fatalf("subs = %v", subs)
@@ -358,10 +345,10 @@ func TestLookupFiltersAndAggregates(t *testing.T) {
 	body := list(
 		`{"id":"1","url":"`+good+`","lang":"pob","label":"Brazil","SubEncoding":"UTF-8","m":"i","extra":{"x":1}}`,
 		sub("2", "http://cdn.example.org/plain.srt", "eng"),             // not https
-		sub("3", "https://10.0.0.5/x.srt", "eng"),                       // private literal
+		sub("3", "https://10.0.0.5/x.srt", "eng"),                       // self-hosted: the player reaches it, or does not
 		sub("4", "https://user:pw@cdn.example.org/x.srt", "eng"),        // userinfo
-		sub("5", "https://localhost/x.srt", "eng"),                      // local name
-		sub("5b", "https://printer.local./x.srt", "eng"),                // absolute local name
+		sub("5", "https://localhost/x.srt", "eng"),                      // self-hosted local name
+		sub("5b", "https://printer.local./x.srt", "eng"),                // self-hosted absolute local name
 		sub("6", "javascript:alert(1)", "eng"),                          // scheme
 		sub("7", "https://cdn.example.org/"+secret+"/x.srt", "eng"),     // leaks configuration
 		sub("8", "https://cdn.example.org/noLang.srt", ""),              // missing lang
@@ -383,7 +370,7 @@ func TestLookupFiltersAndAggregates(t *testing.T) {
 		}
 	})
 	svc := st.service()
-	subs := svc.Lookup(t.Context(), []config.SubtitleProvider{prov("A", "a.example.com"), prov("B", "b.example.com")}, movie("tt1"))
+	subs := svc.Lookup(t.Context(), []config.SubtitleProvider{prov("A", "a.example.com"), prov("B", "b.example.com")}, nil, movie("tt1"))
 
 	byURL := map[string]Subtitle{}
 	ids := map[string]bool{}
@@ -394,8 +381,13 @@ func TestLookupFiltersAndAggregates(t *testing.T) {
 		ids[s.ID] = true
 		byURL[s.URL] = s
 	}
-	if len(subs) != 3 {
-		t.Fatalf("want 3 subtitles (good, same-id-other-url, other provider), got %d: %v", len(subs), subs)
+	if len(subs) != 6 {
+		t.Fatalf("want 6 subtitles (good, same-id-other-url, other provider, three self-hosted), got %d: %v", len(subs), subs)
+	}
+	for _, selfHosted := range []string{"https://10.0.0.5/x.srt", "https://localhost/x.srt", "https://printer.local./x.srt"} {
+		if byURL[selfHosted].URL == "" {
+			t.Errorf("a valid self-hosted subtitle URL was dropped: %s", selfHosted)
+		}
 	}
 	if s := byURL[good]; s.Lang != "pob" || s.ID != localID(good) {
 		t.Fatalf("language or derived id wrong: %+v", s)
@@ -415,8 +407,8 @@ func TestLocalIDsAreDeterministic(t *testing.T) {
 		entries = append(entries, sub("same-provider-id", fmt.Sprintf("https://cdn.example.org/%d.srt", i), "eng"))
 	}
 	st := newStub(t, serve(stringManifest, list(entries...)))
-	first := st.service().Lookup(t.Context(), oneProv("a.example.com"), movie("tt1"))
-	again := st.service().Lookup(t.Context(), oneProv("a.example.com"), movie("tt1"))
+	first := st.service().Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1"))
+	again := st.service().Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1"))
 	if len(first) != maxPerProvider || len(again) != maxPerProvider {
 		t.Fatalf("got %d and %d subtitles", len(first), len(again))
 	}
@@ -436,8 +428,8 @@ func TestLocalIDsAreDeterministic(t *testing.T) {
 		_, _ = w.Write([]byte(list(sub("1", "https://cdn.example.org/"+r.Host+".srt", "eng"))))
 	})
 	a, b := prov("A", "a.example.com"), prov("B", "b.example.com")
-	ab := st2.service().Lookup(t.Context(), []config.SubtitleProvider{a, b}, movie("tt1"))
-	ba := st2.service().Lookup(t.Context(), []config.SubtitleProvider{b, a}, movie("tt1"))
+	ab := st2.service().Lookup(t.Context(), []config.SubtitleProvider{a, b}, nil, movie("tt1"))
+	ba := st2.service().Lookup(t.Context(), []config.SubtitleProvider{b, a}, nil, movie("tt1"))
 	if len(ab) != 2 || len(ba) != 2 || ab[0].ID != ba[1].ID || ab[1].ID != ba[0].ID || ab[0].ID == ab[1].ID {
 		t.Fatalf("ids changed with provider order: %v vs %v", ab, ba)
 	}
@@ -471,7 +463,7 @@ func TestLookupFailureIsolation(t *testing.T) {
 		prov("Big", "big.example.com"), prov("Good", "good.example.com"),
 	}
 	start := time.Now()
-	subs := svc.Lookup(ctx, providers, movie("tt1"))
+	subs := svc.Lookup(ctx, providers, nil, movie("tt1"))
 	if len(subs) != 1 || subs[0].URL != "https://cdn.example.org/ok.srt" {
 		t.Fatalf("partial results lost: %v", subs)
 	}
@@ -480,7 +472,7 @@ func TestLookupFailureIsolation(t *testing.T) {
 	}
 
 	// Every provider failing is a valid, empty answer.
-	all := svc.Lookup(t.Context(), providers[:2], Request{Type: "movie", ID: "tt2"})
+	all := svc.Lookup(t.Context(), providers[:2], nil, Request{Type: "movie", ID: "tt2"})
 	if all == nil || len(all) != 0 {
 		t.Fatalf("all-failed lookup = %#v, want empty non-nil", all)
 	}
@@ -491,11 +483,11 @@ func TestLookupHonorsCancellationAndBadRequests(t *testing.T) {
 	svc := st.service()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if subs := svc.Lookup(ctx, oneProv("a.example.com"), movie("tt1")); len(subs) != 0 {
+	if subs := svc.Lookup(ctx, oneProv("a.example.com"), nil, movie("tt1")); len(subs) != 0 {
 		t.Fatalf("canceled lookup returned %v", subs)
 	}
 	for _, req := range []Request{{Type: "Movie!", ID: "tt1"}, {Type: "movie", ID: "tt1/../x"}, {Type: "movie", ID: ""}, {Type: "movie", ID: strings.Repeat("t", 65)}} {
-		if subs := svc.Lookup(t.Context(), oneProv("a.example.com"), req); len(subs) != 0 {
+		if subs := svc.Lookup(t.Context(), oneProv("a.example.com"), nil, req); len(subs) != 0 {
 			t.Fatalf("%+v returned %v", req, subs)
 		}
 	}
@@ -507,7 +499,7 @@ func TestLookupHonorsCancellationAndBadRequests(t *testing.T) {
 func TestLookupSkipsProvidersThatDoNotCoverTheTitle(t *testing.T) {
 	st := newStub(t, serve(stringManifest, list(sub("1", "https://cdn.example.org/1.srt", "eng"))))
 	svc := st.service()
-	if subs := svc.Lookup(t.Context(), oneProv("a.example.com"), Request{Type: "anime", ID: "kitsu:1:1"}); len(subs) != 0 {
+	if subs := svc.Lookup(t.Context(), oneProv("a.example.com"), nil, Request{Type: "anime", ID: "kitsu:1:1"}); len(subs) != 0 {
 		t.Fatalf("got %v", subs)
 	}
 	if st.resourceCalls() != 0 {
@@ -586,7 +578,7 @@ func TestRedirectPolicy(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newStub(t, handler(tc.redirect))
-			subs := st.service().Lookup(t.Context(), oneProv("a.example.com"), movie("tt1"))
+			subs := st.service().Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1"))
 			if len(subs) != tc.want {
 				t.Fatalf("got %d subtitles, want %d", len(subs), tc.want)
 			}
@@ -615,7 +607,7 @@ func TestRedirectPolicy(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(list(sub("1", "https://cdn.example.org/1.srt", "eng"))))
 		})
-		if got := len(st.service().Lookup(t.Context(), oneProv("a.example.com"), movie("tt1"))); got != want {
+		if got := len(st.service().Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1"))); got != want {
 			t.Errorf("%d redirects: %d subtitles, want %d", hops, got, want)
 		}
 	}
@@ -742,9 +734,9 @@ func TestRateLimitBacksOff(t *testing.T) {
 		_, _ = w.Write([]byte(list(sub("1", "https://cdn.example.org/1.srt", "eng"))))
 	})
 	svc := st.service()
-	svc.Lookup(t.Context(), oneProv("a.example.com"), movie("tt1"))
+	svc.Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1"))
 	limited.Store(false)
-	if subs := svc.Lookup(t.Context(), oneProv("a.example.com"), movie("tt2")); len(subs) != 0 {
+	if subs := svc.Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt2")); len(subs) != 0 {
 		t.Fatalf("provider queried during back-off: %v", subs)
 	}
 	if n := st.resourceCalls(); n != 1 {
@@ -773,7 +765,7 @@ func TestOutboundConcurrencyIsBounded(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for i := range 12 {
-		wg.Go(func() { svc.Lookup(t.Context(), providers, movie(fmt.Sprintf("tt%d", i))) })
+		wg.Go(func() { svc.Lookup(t.Context(), providers, nil, movie(fmt.Sprintf("tt%d", i))) })
 	}
 	wg.Wait()
 	if p := peak.Load(); p > maxInFlight {
@@ -864,6 +856,46 @@ func TestPublicOnlyAndErrorsCarryNoURL(t *testing.T) {
 	}
 }
 
+// A self-hosted provider is reached only through the operator's existing
+// catalog_source_networks allowlist, read for each request: a listed network is
+// dialled (the stub's self-signed certificate is then refused, which is how this
+// test tells "reached" from "refused at dial"), an unlisted one is not, and a
+// malformed list opens nothing.
+func TestSelfHostedProvidersFollowTheNetworkAllowlist(t *testing.T) {
+	local := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("{}")) }))
+	defer local.Close()
+	allowed := func(networks ...string) []*net.IPNet {
+		return (&config.Config{CatalogSourceNetworks: networks}).CatalogSourceAllowedNetworks()
+	}
+	reach := func(nets []*net.IPNet) string {
+		p, _ := newProvider(prov("A", "a.example.com"))
+		p.allowPrivate = nets
+		err := (&Service{}).get(t.Context(), p, local.URL+"/apikey="+secret+"/manifest.json", maxManifest, func(io.Reader) error { return nil })
+		if err == nil {
+			t.Fatal("the stub's certificate was trusted")
+		}
+		return err.Error()
+	}
+	const refused, reached = "not a public address", "TLS failure"
+	// In order, on one service: each request sees the list it was given, so an edit applies at once and a retraction too.
+	for _, tc := range []struct {
+		name string
+		nets []*net.IPNet
+		want string
+	}{
+		{"no allowlist", allowed(), refused},
+		{"the network is added", allowed("127.0.0.0/8"), reached},
+		{"it is replaced by another", allowed("10.0.0.0/8"), refused},
+		{"it is added back", allowed("127.0.0.0/8"), reached},
+		{"the list becomes malformed", allowed("not-a-network"), refused},
+		{"a good entry beside a bad one", allowed("127.0.0.0/8", "not-a-network"), refused},
+	} {
+		if got := reach(tc.nets); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %q, want it to contain %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestSanitizeStripsURLs(t *testing.T) {
 	err := &url.Error{Op: "Get", URL: "https://x.example.com/" + secret, Err: errors.New("boom " + secret)}
 	if got := sanitize(err); strings.Contains(got.Error(), secret) {
@@ -918,7 +950,7 @@ func TestLookupLogsOnlyAFailureCategory(t *testing.T) {
 			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Name: host, Err: "no such host", IsNotFound: true}}
 		})}
 	}}
-	svc.Lookup(t.Context(), []config.SubtitleProvider{{Name: "Hosty", URL: "https://" + host + "/apikey=" + secret + "/manifest.json?token=" + secret}}, movie("tt1"))
+	svc.Lookup(t.Context(), []config.SubtitleProvider{{Name: "Hosty", URL: "https://" + host + "/apikey=" + secret + "/manifest.json?token=" + secret}}, nil, movie("tt1"))
 	var saw bool
 	for _, line := range logger.GetHistory() {
 		for _, leak := range []string{host, "tokenhost", secret, "/manifest.json", "apikey"} {
@@ -949,7 +981,7 @@ func TestOpaqueConfigurationIsPreserved(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			st := newStub(t, serve(stringManifest, list(sub("1", "https://cdn.example.org/1.srt", "eng"))))
 			cfg := []config.SubtitleProvider{{Name: "A", URL: "https://a.example.com" + cfgPath + "/manifest.json?x=1"}}
-			if subs := st.service().Lookup(t.Context(), cfg, movie("tt1")); len(subs) != 1 {
+			if subs := st.service().Lookup(t.Context(), cfg, nil, movie("tt1")); len(subs) != 1 {
 				t.Fatalf("got %v", subs)
 			}
 			for _, r := range st.requests() {
@@ -1029,7 +1061,7 @@ func TestEchoFilteringKeepsSafeEntries(t *testing.T) {
 		sub("3", "https://cdn.example.org/ok/3.srt", "fre"),
 		sub("4", "https://cdn.example.org/ok/4.srt", secret),
 	)))
-	subs := st.service().Lookup(t.Context(), oneProv("a.example.com"), movie("tt1"))
+	subs := st.service().Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1"))
 	if len(subs) != 2 || subs[0].Lang != "eng" || subs[1].Lang != "fre" {
 		t.Fatalf("got %+v", subs)
 	}
@@ -1044,7 +1076,7 @@ func TestLookupLogsCarryNoConfiguration(t *testing.T) {
 	})
 	svc := st.service()
 	bad := config.SubtitleProvider{Name: "Bad", URL: "http://a.example.com/" + secret + "/manifest.json"} // skipped: not https
-	svc.Lookup(t.Context(), []config.SubtitleProvider{prov("A", "a.example.com"), bad}, movie("tt1"))
+	svc.Lookup(t.Context(), []config.SubtitleProvider{prov("A", "a.example.com"), bad}, nil, movie("tt1"))
 	for _, line := range logger.GetHistory() {
 		if strings.Contains(line, secret) {
 			t.Fatalf("log line carries the configuration: %s", line)
@@ -1071,7 +1103,7 @@ func TestEveryLookupAsksTheProviderAgain(t *testing.T) {
 		_, _ = w.Write([]byte(list(sub("1", fmt.Sprintf("https://cdn.example.org/v%d.srt", version.Load()), "eng"))))
 	})
 	svc := st.service()
-	lookup := func() []Subtitle { return svc.Lookup(t.Context(), oneProv("a.example.com"), movie("tt1")) }
+	lookup := func() []Subtitle { return svc.Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1")) }
 
 	for range 3 {
 		if got := lookup(); len(got) != 1 || got[0].URL != "https://cdn.example.org/v1.srt" {
@@ -1099,7 +1131,7 @@ func TestEveryLookupAsksTheProviderAgain(t *testing.T) {
 	}
 
 	// Removing and re-adding a provider cannot bring back an older answer.
-	if got := svc.Lookup(t.Context(), nil, movie("tt1")); len(got) != 0 {
+	if got := svc.Lookup(t.Context(), nil, nil, movie("tt1")); len(got) != 0 {
 		t.Fatalf("no providers returned %v", got)
 	}
 	version.Store(3)
@@ -1121,7 +1153,7 @@ func TestServiceKeepsOnlyOperationalState(t *testing.T) {
 	var svc Service
 	st := newStub(t, serve(stringManifest, list(sub("1", "https://cdn.example.org/1.srt", "eng"))))
 	svc.HTTPClient = st.client
-	svc.Lookup(t.Context(), oneProv("a.example.com"), movie("tt1"))
+	svc.Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1"))
 	if len(svc.backoff) != 0 {
 		t.Fatalf("a successful lookup left state behind: %v", svc.backoff)
 	}
@@ -1182,7 +1214,7 @@ func TestMalformedEntriesDoNotDiscardTheList(t *testing.T) {
 		`{"id":"b","url":{"x":1},"lang":"eng"}`,
 		sub("c", "https://cdn.example.org/c.srt", "fre"),
 	)))
-	subs := st.service().Lookup(t.Context(), oneProv("a.example.com"), movie("tt1"))
+	subs := st.service().Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1"))
 	if len(subs) != 2 || subs[0].Lang != "eng" || subs[1].Lang != "fre" {
 		t.Fatalf("got %+v", subs)
 	}
@@ -1200,11 +1232,11 @@ func TestRecoveryAfterAMalformedResponse(t *testing.T) {
 		serve(stringManifest, list(sub("1", "https://cdn.example.org/1.srt", "eng")))(w, r)
 	})
 	svc := st.service()
-	if got := svc.Lookup(t.Context(), oneProv("a.example.com"), movie("tt1")); len(got) != 0 {
+	if got := svc.Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1")); len(got) != 0 {
 		t.Fatalf("malformed manifest served %v", got)
 	}
 	bad.Store(false)
-	if got := svc.Lookup(t.Context(), oneProv("a.example.com"), movie("tt1")); len(got) != 1 {
+	if got := svc.Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1")); len(got) != 1 {
 		t.Fatalf("no recovery: %v", got)
 	}
 }
@@ -1261,11 +1293,11 @@ func TestDuplicateRequiredMembersAreRejected(t *testing.T) {
 		}
 	})
 	svc := st.service()
-	if got := svc.Lookup(t.Context(), oneProv("a.example.com"), movie("tt1")); len(got) != 0 {
+	if got := svc.Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1")); len(got) != 0 {
 		t.Fatalf("a duplicate-member manifest served %v", got)
 	}
 	dup.Store(false)
-	if got := svc.Lookup(t.Context(), oneProv("a.example.com"), movie("tt1")); len(got) != 1 {
+	if got := svc.Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1")); len(got) != 1 {
 		t.Fatalf("no recovery after the rejection: %v", got)
 	}
 }
@@ -1332,7 +1364,7 @@ func TestSubtitleListIsBounded(t *testing.T) {
 		entries = append(entries, sub("id", fmt.Sprintf("https://cdn.example.org/%d.srt", i), "eng"))
 	}
 	st := newStub(t, serve(stringManifest, list(entries...)))
-	if n := len(st.service().Lookup(t.Context(), oneProv("a.example.com"), movie("tt1"))); n != maxPerProvider {
+	if n := len(st.service().Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1"))); n != maxPerProvider {
 		t.Fatalf("kept %d subtitles, want %d", n, maxPerProvider)
 	}
 	// Invalid entries use up the scan budget but cannot hide a valid list.
@@ -1341,7 +1373,7 @@ func TestSubtitleListIsBounded(t *testing.T) {
 		invalid = append(invalid, `{"id":"x"}`)
 	}
 	st2 := newStub(t, serve(stringManifest, list(append(invalid, sub("late", "https://cdn.example.org/late.srt", "eng"))...)))
-	if n := len(st2.service().Lookup(t.Context(), oneProv("a.example.com"), movie("tt1"))); n != 0 {
+	if n := len(st2.service().Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1"))); n != 0 {
 		t.Fatalf("an entry past the scan limit was kept: %d", n)
 	}
 }
@@ -1428,7 +1460,7 @@ func TestOverlappingRateLimitsEndToEnd(t *testing.T) {
 		var wg sync.WaitGroup
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		for _, id := range []string{"tt1", "tt2"} {
-			wg.Go(func() { svc.Lookup(ctx, oneProv("a.example.com"), movie(id)) })
+			wg.Go(func() { svc.Lookup(ctx, oneProv("a.example.com"), nil, movie(id)) })
 		}
 		wg.Wait()
 		cancel()
@@ -1436,7 +1468,7 @@ func TestOverlappingRateLimitsEndToEnd(t *testing.T) {
 			t.Fatalf("order %v: the two resource requests did not overlap (%d reached the provider)", order, n.Load())
 		}
 		*clock = clock.Add(2 * time.Minute)
-		if got := svc.Lookup(t.Context(), oneProv("a.example.com"), movie("tt3")); len(got) != 0 || st.resourceCalls() != 2 {
+		if got := svc.Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt3")); len(got) != 0 || st.resourceCalls() != 2 {
 			t.Fatalf("order %v: provider queried again inside the longer restriction (resource calls %d)", order, st.resourceCalls())
 		}
 	}
@@ -1475,7 +1507,7 @@ func TestLookupStartsNothingAfterCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan []Subtitle, 1)
-	go func() { done <- svc.Lookup(ctx, oneProv("a.example.com"), movie("tt1")) }()
+	go func() { done <- svc.Lookup(ctx, oneProv("a.example.com"), nil, movie("tt1")) }()
 	time.Sleep(50 * time.Millisecond)
 	cancel()
 	if got := <-done; len(got) != 0 {
@@ -1524,7 +1556,7 @@ func TestManifestScopeListsRejectNonStrings(t *testing.T) {
 	}
 	// And a provider with such a manifest is never asked for subtitles.
 	st := newStub(t, serve(`{"resources":[{"name":"subtitles","types":["movie"],"idPrefixes":[null,"tt"]}]}`, list(sub("1", "https://cdn.example.org/1.srt", "eng"))))
-	if got := st.service().Lookup(t.Context(), oneProv("a.example.com"), Request{Type: "movie", ID: "tmdb:603"}); len(got) != 0 || st.resourceCalls() != 0 {
+	if got := st.service().Lookup(t.Context(), oneProv("a.example.com"), nil, Request{Type: "movie", ID: "tmdb:603"}); len(got) != 0 || st.resourceCalls() != 0 {
 		t.Fatalf("got %v, %d resource requests", got, st.resourceCalls())
 	}
 }
@@ -1567,6 +1599,8 @@ func TestRedirectsStayOnTheEffectiveOrigin(t *testing.T) {
 		follow         bool
 	}{
 		{"explicit default port", "https://a.example.com:443/next", true},
+		{"zero-padded default port", "https://a.example.com:0443/next", true},
+		{"zero-padded other port", "https://a.example.com:08443/next", false},
 		{"hostname in another case", "https://A.Example.COM/next", true},
 		{"explicit port and another case", "https://A.EXAMPLE.com:443/next", true},
 		{"the same, relative", "/next", true},

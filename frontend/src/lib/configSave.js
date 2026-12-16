@@ -29,11 +29,8 @@ function trimDeep(value) {
 
 // normalizePatch trims every string and clamps known numeric settings. It
 // returns a new object with the same keys as the patch — no more, no fewer.
-// A precondition is the stored value, compared by the server exactly, so it is
-// sent as it is: trimming it would make a hand-edited config conflict forever.
 export function normalizePatch(patch) {
   const next = trimDeep(patch || {})
-  if (patch && "subtitle_providers_expect" in patch) next.subtitle_providers_expect = patch.subtitle_providers_expect
   for (const [key, range] of Object.entries(NUMERIC_RANGES)) {
     if (!(key in next)) continue
     const number = Number(next[key])

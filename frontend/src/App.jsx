@@ -122,8 +122,6 @@ function App() {
     refreshComponentHealth,
     nzbAttemptsRefreshTrigger,
     sendCommand,
-    refreshConfig,
-    getSession,
   } = useAdminRuntime({
     authenticated,
     hasLoggedOutRef,
@@ -445,7 +443,7 @@ function App() {
                 />
             )}
             {activePage === 'subtitles' && (
-              <SubtitlesPage config={config} sendCommand={sendCommand} toast={toast} refreshConfig={refreshConfig} getSession={getSession} />
+              <SubtitlesPage config={config} sendCommand={sendCommand} toast={toast} />
             )}
             {activePage === 'formatting' && (
                 <FormattingPage

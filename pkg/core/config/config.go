@@ -1027,7 +1027,8 @@ type Config struct {
 	// becomes reachable — "192.168.1.0/24", or the single host it runs on.
 	// Entries are CIDRs or bare addresses, exactly like TrustedProxies, and a
 	// catch-all such as 0.0.0.0/0 is rejected rather than silently disabling
-	// the check. See docs/metadata.md, "Self-hosted catalog sources".
+	// the check. Subtitle providers on the LAN use the same list. See docs/metadata.md,
+	// "Self-hosted catalog sources".
 	CatalogSourceNetworks []string `json:"catalog_source_networks,omitempty"`
 
 	// SubtitleProviders are Stremio-compatible subtitle add-ons the Stremio

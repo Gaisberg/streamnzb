@@ -1103,7 +1103,6 @@ type MovieDetails struct {
 // ReleaseDatesResponse carries per-country movie certifications from
 // /movie/{id}/release_dates (standalone or appended).
 type ReleaseDatesResponse struct {
-	ID      int `json:"id"` // the movie answered for: an empty or unrelated body is not an answer
 	Results []struct {
 		ISO3166_1    string `json:"iso_3166_1"`
 		ReleaseDates []struct {
@@ -1132,7 +1131,6 @@ func (r *ReleaseDatesResponse) Certifications() [][2]string {
 // ContentRatingsResponse carries per-country TV certifications from
 // /tv/{id}/content_ratings (standalone or appended).
 type ContentRatingsResponse struct {
-	ID      int `json:"id"` // the series answered for
 	Results []struct {
 		ISO3166_1 string `json:"iso_3166_1"`
 		Rating    string `json:"rating"`

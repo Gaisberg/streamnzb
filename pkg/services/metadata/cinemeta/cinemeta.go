@@ -76,10 +76,7 @@ type Trailer struct {
 // carries names only — Cinemeta has no per-actor character or photo, unlike
 // TMDB's credits payload.
 type Meta struct {
-	IMDbID string
-	// Type is the media type the response claims ("movie", "series"), empty when it
-	// names none.
-	Type        string
+	IMDbID      string
 	Name        string
 	Description string
 	Poster      string
@@ -102,7 +99,6 @@ type rawMeta struct {
 	// same thing imdb_id.
 	ID          string   `json:"id"`
 	IMDbID      string   `json:"imdb_id"`
-	Type        string   `json:"type"`
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Poster      string   `json:"poster"`
@@ -250,7 +246,6 @@ func normalizeReleaseInfoDash(releaseInfo string) string {
 func mapMeta(raw *rawMeta) *Meta {
 	m := &Meta{
 		IMDbID:      raw.IMDbID,
-		Type:        raw.Type,
 		Name:        raw.Name,
 		Description: raw.Description,
 		Poster:      raw.Poster,

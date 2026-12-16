@@ -63,9 +63,7 @@ export async function apiFetch(path, options = {}) {
     textError = await readTextError(res)
   }
   if (!res.ok) {
-    // isCurrent: a request bound to a session says whether that session still is
-    // the current one; the 401 of one that has ended must not log out its successor.
-    if (res.status === 401 && !options.skipAuthNotify && (options.isCurrent?.() ?? true)) {
+    if (res.status === 401 && !options.skipAuthNotify) {
       notifyUnauthorized({ path, status: res.status })
     }
     const err = new Error((data && (data.error || data.message)) || textError || res.statusText)
