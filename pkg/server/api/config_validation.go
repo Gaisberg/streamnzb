@@ -149,7 +149,6 @@ var patchKeysNoCacheImpact = map[string]bool{
 	"database_driver":                     true,
 	"database_url":                        true,
 	"subtitle_providers":                  true,
-	"subtitle_providers_expect":           true,
 	// Result formatting is applied when a response is rendered from the
 	// cached playlist, so profile edits need no cache invalidation.
 	"format_profiles": true,

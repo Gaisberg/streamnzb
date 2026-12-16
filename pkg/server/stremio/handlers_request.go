@@ -33,6 +33,7 @@ func (s *Server) SetupRoutes(mux *http.ServeMux) {
 
 		path := r.URL.Path
 		var authenticatedStream *auth.Stream
+		var authenticatedToken string // the token as submitted: the stored record's own Token can be rotated in place
 
 		if (path == "/error/failure.mp4" || path == "/error/failure_muted.mp4") && webHandler != nil {
 			webHandler.ServeHTTP(w, r)
@@ -63,6 +64,7 @@ func (s *Server) SetupRoutes(mux *http.ServeMux) {
 				stream, err := streamManager.AuthenticateToken(token, cfg.GetAdminUsername(), cfg.AdminToken)
 				if err == nil && stream != nil {
 					authenticatedStream = stream
+					authenticatedToken = token
 
 					stripTokenSegment(r.URL)
 					path = r.URL.Path
@@ -98,7 +100,7 @@ func (s *Server) SetupRoutes(mux *http.ServeMux) {
 		} else if strings.HasPrefix(path, "/catalog/") {
 			s.handleCatalog(w, r)
 		} else if strings.HasPrefix(path, "/subtitles/") {
-			s.handleSubtitles(w, r)
+			s.handleSubtitles(w, r, authenticatedStream, authenticatedToken)
 		} else if strings.HasPrefix(path, "/play/") {
 			s.handlePlay(w, r, authenticatedStream)
 		} else if strings.HasPrefix(path, "/next/") {

@@ -110,42 +110,6 @@ describe('apiFetch', () => {
     expect(seen).not.toHaveBeenCalled()
     window.removeEventListener(UNAUTHORIZED_EVENT, seen)
   })
-
-  describe('a request bound to a session', () => {
-    const answer401 = () => globalThis.fetch.mockResolvedValue(jsonResponse({ error: 'Unauthorized' }, { ok: false, status: 401 }))
-    const unauthorized = async (options) => {
-      const seen = vi.fn()
-      window.addEventListener(UNAUTHORIZED_EVENT, seen)
-      answer401()
-      await expect(apiFetch('/api/config', options)).rejects.toMatchObject({ status: 401 }) // the error is thrown either way
-      window.removeEventListener(UNAUTHORIZED_EVENT, seen)
-      return seen.mock.calls.length
-    }
-
-    it('announces a 401 while its session is current', async () => {
-      expect(await unauthorized({ isCurrent: () => true })).toBe(1)
-    })
-
-    it('keeps a 401 to itself once its session has ended', async () => {
-      expect(await unauthorized({ isCurrent: () => false })).toBe(0)
-    })
-
-    it('asks whether the session is current when the answer arrives, not when it was sent', async () => {
-      let current = true
-      const options = { isCurrent: () => current }
-      const seen = vi.fn()
-      window.addEventListener(UNAUTHORIZED_EVENT, seen)
-      globalThis.fetch.mockImplementation(async () => { current = false; return jsonResponse({}, { ok: false, status: 401 }) })
-      await expect(apiFetch('/api/config', options)).rejects.toThrow()
-      window.removeEventListener(UNAUTHORIZED_EVENT, seen)
-      expect(seen).not.toHaveBeenCalled()
-    })
-
-    it('leaves callers that name no session as they were', async () => {
-      expect(await unauthorized({})).toBe(1)
-      expect(await unauthorized({ skipAuthNotify: true })).toBe(0)
-    })
-  })
 })
 
 describe('getApiUrl', () => {

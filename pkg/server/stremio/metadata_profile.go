@@ -19,43 +19,28 @@ import (
 // profile, else the first profile, so the admin's own install keeps its
 // catalogs after the profile migration.
 func (s *Server) metadataProfileFor(stream *auth.Stream) *config.MetadataProfileConfig {
-	p, unresolved := metadataProfileIn(s.currentConfig(), stream)
-	if unresolved {
-		logger.Warn("Stream references unknown metadata profile; metadata off for this stream",
-			"stream", streamLogName(stream), "profile", strings.TrimSpace(stream.MetadataProfileName))
-	}
-	return p
-}
-
-// metadataProfileIn is metadataProfileFor against one config view. unresolved
-// reports a stream bound to a profile that view does not have: metadataProfileFor
-// degrades that to metadata-off, a caller that enforces a parental cap must not.
-func metadataProfileIn(cfg *config.Config, stream *auth.Stream) (p *config.MetadataProfileConfig, unresolved bool) {
-	if cfg == nil || !cfg.EffectiveMetadataEnabled() {
-		return nil, false
-	}
-	return boundProfileIn(cfg, stream)
-}
-
-// boundProfileIn resolves the stream's binding whatever the global metadata
-// switch says. The switch turns metadata presentation off; a caller that
-// enforces a parental cap (subtitles) must not read it as "no cap".
-func boundProfileIn(cfg *config.Config, stream *auth.Stream) (p *config.MetadataProfileConfig, unresolved bool) {
-	if cfg == nil || stream == nil {
-		return nil, false
+	s.mu.RLock()
+	cfg := s.config
+	s.mu.RUnlock()
+	if cfg == nil || !cfg.EffectiveMetadataEnabled() || stream == nil {
+		return nil
 	}
 	name := strings.TrimSpace(stream.MetadataProfileName)
 	if name == "" {
 		if stream.Username == cfg.GetAdminUsername() {
 			if p := cfg.MetadataProfileByName(config.DefaultMetadataProfileName); p != nil {
-				return p, false
+				return p
 			}
 			if len(cfg.MetadataProfiles) > 0 {
-				return &cfg.MetadataProfiles[0], false
+				return &cfg.MetadataProfiles[0]
 			}
 		}
-		return nil, false
+		return nil
 	}
-	p = cfg.MetadataProfileByName(name)
-	return p, p == nil
+	p := cfg.MetadataProfileByName(name)
+	if p == nil {
+		logger.Warn("Stream references unknown metadata profile; metadata off for this stream",
+			"stream", streamLogName(stream), "profile", name)
+	}
+	return p
 }

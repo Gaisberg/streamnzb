@@ -86,7 +86,6 @@ var (
 	typeRe     = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 	idRe       = regexp.MustCompile(`^[A-Za-z0-9:._-]{1,64}$`)
 	videoHashR = regexp.MustCompile(`^[0-9a-fA-F]{16}$`)
-	hostLabel  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
 // now is replaceable in tests.
@@ -209,7 +208,7 @@ func parseManifestURL(raw string) (*url.URL, error) {
 		return nil, errors.New("URL is too long")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.Fragment != "" {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || len(u.Hostname()) > maxHostLen || u.Fragment != "" {
 		return nil, errors.New("Must be an https:// manifest URL")
 	}
 	if u.User != nil {
@@ -221,9 +220,6 @@ func parseManifestURL(raw string) (*url.URL, error) {
 	}
 	if !validPort(u) {
 		return nil, errors.New("Port must be between 1 and 65535")
-	}
-	if !publicHost(u.Hostname()) {
-		return nil, errors.New("Must be a public DNS host name")
 	}
 	return u, nil
 }
@@ -242,35 +238,6 @@ func validPort(u *url.URL) bool {
 	return err == nil && n >= 1 && n <= 65535
 }
 
-// publicHost accepts only DNS host names that are not local by name. It is a
-// static check: where a public name resolves is for the dial guard (manifests,
-// metadata) or the player (subtitle files) to decide. IP literals are not accepted.
-func publicHost(host string) bool {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	if host == "" || len(host) > maxHostLen || net.ParseIP(host) != nil {
-		return false
-	}
-	labels := strings.Split(host, ".")
-	if len(labels) < 2 {
-		return false
-	}
-	for _, l := range labels {
-		if !hostLabel.MatchString(l) {
-			return false
-		}
-	}
-	// A numeric last label is an IP in disguise ("127.1"); "0x7f.1" is caught by hostLabel's allowed set too.
-	if last := labels[len(labels)-1]; strings.Trim(last, "0123456789") == "" || strings.HasPrefix(last, "0x") {
-		return false
-	}
-	for _, local := range []string{"localhost", "local", "internal", "localdomain", "lan", "home.arpa"} {
-		if host == local || strings.HasSuffix(host, "."+local) {
-			return false
-		}
-	}
-	return true
-}
-
 func cleanText(s string) bool {
 	if !utf8.ValidString(s) {
 		return false
@@ -285,10 +252,11 @@ func cleanText(s string) bool {
 
 // provider is one validated configuration entry.
 type provider struct {
-	name     string
-	manifest *url.URL
-	key      string   // sha256 of the manifest URL: identifies the config for backoff without exposing it
-	values   []string // lower-case configuration values, see configValues
+	name         string
+	manifest     *url.URL
+	allowPrivate []*net.IPNet // networks the operator allows for self-hosted providers (catalog_source_networks), read per lookup
+	key          string       // sha256 of the manifest URL: identifies the config for backoff without exposing it
+	values       []string     // lower-case configuration values, see configValues
 }
 
 func newProvider(p config.SubtitleProvider) (provider, bool) {
@@ -437,8 +405,10 @@ func encodeExtras(req Request) string {
 // for this type and id, in parallel, and returns what they gave. A provider
 // that fails, times out or answers badly contributes nothing and never affects
 // the others; the result is never nil. The caller must have authorized the
-// request before calling: nothing here consults a parental cap.
-func (s *Service) Lookup(ctx context.Context, configured []config.SubtitleProvider, req Request) []Subtitle {
+// request before calling: nothing here consults a parental cap. allowPrivate is
+// the operator's catalog_source_networks, read by the caller for this request:
+// the networks a provider may be reached on besides public addresses.
+func (s *Service) Lookup(ctx context.Context, configured []config.SubtitleProvider, allowPrivate []*net.IPNet, req Request) []Subtitle {
 	out := []Subtitle{}
 	if ctx.Err() != nil || !typeRe.MatchString(req.Type) || !idRe.MatchString(req.ID) {
 		return out
@@ -449,6 +419,7 @@ func (s *Service) Lookup(ctx context.Context, configured []config.SubtitleProvid
 			break
 		}
 		if p, ok := newProvider(c); ok {
+			p.allowPrivate = allowPrivate
 			providers = append(providers, p)
 		} else {
 			logger.Debug("Subtitle provider skipped: its URL is invalid", "provider", c.Name)
@@ -654,15 +625,17 @@ func (p provider) entry(raw json.RawMessage) (Subtitle, bool) {
 	return Subtitle{ID: localID(e.URL), URL: e.URL, Lang: e.Lang}, true
 }
 
-// safeSubtitleURL accepts only URLs a client may fetch directly. The host check
-// is static: it cannot see where a public name resolves, so the player's own
-// DNS and redirects remain a trust boundary (see docs/integrations.md).
+// safeSubtitleURL accepts only well-formed https URLs a client may fetch directly.
+// The host is not restricted: a self-hosted provider may return a file on its own
+// network, and StreamNZB never fetches it. Where the host resolves is for the
+// player's own network to decide, so that remains a trust boundary (see
+// docs/integrations.md).
 func safeSubtitleURL(raw string) bool {
 	if raw == "" || len(raw) > maxURLLen || !cleanText(raw) {
 		return false
 	}
 	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "https" && u.User == nil && validPort(u) && publicHost(u.Hostname())
+	return err == nil && u.Scheme == "https" && u.User == nil && u.Hostname() != "" && len(u.Hostname()) <= maxHostLen && validPort(u)
 }
 
 // confine copies a client and limits its redirects: bounded hops, https only,
@@ -688,13 +661,14 @@ func confine(c *http.Client) *http.Client {
 }
 
 // sameOrigin compares hostname (case-insensitively) and effective port, so an
-// implicit https port and an explicit :443 are one origin. Both URLs are https.
+// implicit https port, an explicit :443 and ":0443" are one origin. Both URLs
+// are https.
 func sameOrigin(a, b *url.URL) bool {
-	port := func(u *url.URL) string {
-		if p := u.Port(); p != "" {
-			return p
+	port := func(u *url.URL) int {
+		if n, err := strconv.Atoi(u.Port()); err == nil {
+			return n
 		}
-		return "443"
+		return 443 // url.Parse guarantees a numeric port, so this is the absent one
 	}
 	return strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
 }
@@ -728,8 +702,7 @@ func (s *Service) get(ctx context.Context, p provider, rawURL string, limit int6
 	if s.HTTPClient != nil {
 		client = s.HTTPClient()
 	} else {
-		// Subtitle providers never get a private-network allowlist.
-		client = httpx.GuardedClient(providerTimeout, nil)
+		client = httpx.GuardedClient(providerTimeout, p.allowPrivate)
 	}
 	resp, err := confine(client).Do(httpReq)
 	if err != nil {

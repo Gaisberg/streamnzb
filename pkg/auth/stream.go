@@ -516,29 +516,37 @@ func (dm *StreamManager) AuthenticateToken(token string, adminUsername, adminTok
 
 	dm.mu.RLock()
 	defer dm.mu.RUnlock()
-	for _, stream := range dm.streams {
-		if subtle.ConstantTimeCompare([]byte(stream.Token), []byte(token)) == 1 {
-			return stream, nil
-		}
+	if stream := dm.streamByTokenLocked(token); stream != nil {
+		return stream, nil
 	}
 
 	return nil, fmt.Errorf("invalid token")
 }
 
-// StreamBinding is the username and metadata profile name of a stream the
-// manager holds, read together under its lock: AuthenticateToken hands out the
-// stored pointer, and RenameStream and UpdateStreamConfig write those fields
-// under that lock, so an unlocked read races with an admin save. stored is false
-// for a stream that is not (or no longer) the manager's record, such as the
-// admin token's synthetic stream; its fields are then the caller's own.
-func (dm *StreamManager) StreamBinding(stream *Stream) (username, profile string, stored bool) {
+// streamByTokenLocked is the stored stream holding token; dm.mu must be held.
+func (dm *StreamManager) streamByTokenLocked(token string) *Stream {
+	for _, stream := range dm.streams {
+		if subtle.ConstantTimeCompare([]byte(stream.Token), []byte(token)) == 1 {
+			return stream
+		}
+	}
+	return nil
+}
+
+// StreamBinding is the current username and metadata profile name of the stored
+// stream that holds token, read together under the manager lock: AuthenticateToken
+// hands out the stored pointer, and RenameStream and UpdateStreamConfig write
+// these fields under that lock, so an unlocked read races with an admin save.
+// Resolving by token rather than by pointer means a record that a config reload
+// replaced still resolves, while a deleted stream or a rotated token does not.
+func (dm *StreamManager) StreamBinding(token string) (username, profile string, ok bool) {
 	dm.mu.RLock()
 	defer dm.mu.RUnlock()
-	username = stream.Username
-	if dm.streams[username] != stream {
+	stream := dm.streamByTokenLocked(token)
+	if stream == nil {
 		return "", "", false
 	}
-	return username, strings.TrimSpace(stream.MetadataProfileName), true
+	return stream.Username, stream.MetadataProfileName, true
 }
 
 func (dm *StreamManager) GetStream(username string, adminUsername string) (*Stream, error) {

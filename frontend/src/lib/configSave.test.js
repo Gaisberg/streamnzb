@@ -12,13 +12,6 @@ describe('normalizePatch', () => {
       .toEqual({ addon_base_url: 'http://x', providers: [{ host: 'news.example' }] })
   })
 
-  it('sends a precondition exactly as stored, while still trimming the values it guards', () => {
-    const stored = [{ name: ' Alpha ', url: 'https://a.example.com/manifest.json ' }]
-    const patch = normalizePatch({ subtitle_providers: stored, subtitle_providers_expect: stored })
-    expect(patch.subtitle_providers).toEqual([{ name: 'Alpha', url: 'https://a.example.com/manifest.json' }])
-    expect(patch.subtitle_providers_expect).toEqual(stored)
-  })
-
   it('clamps numeric settings into range, with a fallback for non-numbers', () => {
     expect(normalizePatch({ keep_log_files: 500 }).keep_log_files).toBe(50)
     expect(normalizePatch({ keep_log_files: 'abc' }).keep_log_files).toBe(9)

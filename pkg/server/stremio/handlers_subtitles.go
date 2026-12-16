@@ -2,6 +2,7 @@ package stremio
 
 import (
 	"context"
+	"crypto/subtle"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"streamnzb/pkg/auth"
+	"streamnzb/pkg/core/logger"
 	"streamnzb/pkg/services/subtitles"
 )
 
@@ -30,20 +32,19 @@ var (
 
 // handleSubtitles serves /subtitles/{type}/{id}[/{extras}].json from the
 // configured external providers. Without providers the resource does not
-// exist (404), matching a manifest that never declared it. A blocked, invalid
-// or unresolvable title 404s the same way. Provider failures are not errors: the
+// exist (404), matching a manifest that never declared it. A blocked or
+// invalid title 404s the same way. Provider failures are not errors: the
 // client gets whatever the others returned, possibly nothing.
 //
 // Every response, success or error, is "no-store": it was authorized for this
 // profile and must not be replayed from a client or proxy cache.
-func (s *Server) handleSubtitles(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSubtitles(w http.ResponseWriter, r *http.Request, stream *auth.Stream, token string) {
 	w.Header().Set("Cache-Control", "no-store")
 	rt := s.runtime() // one configuration view for providers, profile and metadata clients
 	if len(rt.config.SubtitleProviders) == 0 {
 		http.NotFound(w, r)
 		return
 	}
-	stream, _ := auth.StreamFromContext(r)
 	if stream == nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
@@ -68,14 +69,59 @@ func (s *Server) handleSubtitles(w http.ResponseWriter, r *http.Request) {
 	defer release()
 
 	// Authorization before any provider: a denied request reaches none.
-	if !s.subtitlesAllowed(ctx, rt, stream, req) {
+	if !s.subtitlesAllowed(ctx, rt, stream, token, req) {
 		http.NotFound(w, r)
 		return
 	}
-	subs := s.subtitles.Lookup(ctx, rt.config.SubtitleProviders, req)
+	subs := s.subtitles.Lookup(ctx, rt.config.SubtitleProviders, rt.config.CatalogSourceAllowedNetworks(), req)
 	writeJSON(w, http.StatusOK, struct {
 		Subtitles []subtitles.Subtitle `json:"subtitles"`
 	}{subs})
+}
+
+// subtitlesAllowed applies the playback rating gate to a subtitle request, so the
+// two cannot drift apart: the stream's metadata profile resolves as it does for
+// playback (metadata off, or a binding to a profile that no longer exists, means
+// no cap), and a capped profile is judged by the certification playback itself
+// would resolve for the title (buildSearchParamsBase, resolveSearchCertification,
+// cap.Allows), including its handling of unknown titles.
+//
+// The stream's name and binding are read under the stream manager's lock, by
+// the token the request authenticated with (an admin may be renaming, rebinding
+// or rotating it in place, and a config reload may have replaced its record). The
+// record's own Token is never reread: it may already be a replacement. No lock is held
+// for the lookups. A token the manager no longer holds is denied, except the admin token, which has no record. The
+// metadata clients take no context, so a started lookup runs to its own timeout;
+// nothing new starts once ctx is done, and the caller keeps its admission slot
+// until this returns.
+func (s *Server) subtitlesAllowed(ctx context.Context, rt serverRuntime, stream *auth.Stream, token string, req subtitles.Request) bool {
+	bound := stream
+	isAdmin := rt.config.AdminToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(rt.config.AdminToken)) == 1
+	if rt.streamManager != nil && !isAdmin {
+		username, profileName, ok := rt.streamManager.StreamBinding(token)
+		if !ok {
+			logger.Debug("Subtitle request denied: the stream is no longer configured")
+			return false
+		}
+		bound = &auth.Stream{Username: username, MetadataProfileName: profileName}
+	}
+	cap, capped := capForProfile(s.metadataProfileFor(bound))
+	if !capped {
+		return true
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	params, err := s.buildSearchParamsBaseCtx(ctx, req.Type, req.ID, nil)
+	if err != nil || ctx.Err() != nil {
+		return false
+	}
+	age, known := s.resolveSearchCertification(req.Type, params)
+	allowed := ctx.Err() == nil && cap.Allows(age, known)
+	if !allowed {
+		logger.Debug("Subtitle request denied by the certification cap", "type", req.Type)
+	}
+	return allowed
 }
 
 // parseSubtitlesRequest reads {type}/{id}[/{extras}].json from the escaped path

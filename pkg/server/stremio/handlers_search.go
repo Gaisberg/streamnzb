@@ -1049,6 +1049,16 @@ func logMetadataResolutionState(contentType, requestID, resolver string, attrs .
 }
 
 func (s *Server) buildSearchParamsBase(contentType, id string, searchQuery *config.SearchQueryConfig) (*query.SearchParams, error) {
+	return s.buildSearchParamsBaseCtx(context.Background(), contentType, id, searchQuery)
+}
+
+// buildSearchParamsBaseCtx is buildSearchParamsBase for a caller that can be
+// canceled (a subtitle request). The metadata clients take no context, so a
+// lookup already started runs to its own end; ctx is checked between the stages
+// so a canceled caller starts no further one, and gets ctx's error instead of a
+// half-resolved result. A background context never errs, which is every
+// playback and search caller's case.
+func (s *Server) buildSearchParamsBaseCtx(ctx context.Context, contentType, id string, searchQuery *config.SearchQueryConfig) (*query.SearchParams, error) {
 	rt := s.runtime()
 	const searchLimit = 0
 	params := &query.SearchParams{
@@ -1129,12 +1139,16 @@ func (s *Server) buildSearchParamsBase(contentType, id string, searchQuery *conf
 		req.Cat = "5000"
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	// Every Kitsu request fetches the entry details: the entry's subtype is the
 	// only signal that tells a film apart from episodic anime — the Stremio
 	// type is "anime" for both — and the movie/series split below depends on
 	// it. The response is cached, so mapped requests pay one lookup at most.
 	if kitsuID != "" && s.kitsuClient != nil {
-		if details, err := s.kitsuClient.GetAnimeDetails(context.Background(), kitsuID); err == nil && details != nil {
+		if details, err := s.kitsuClient.GetAnimeDetails(ctx, kitsuID); err == nil && details != nil {
 			logMetadataResolutionState(contentType, id, "kitsu_details", "kitsu_id", kitsuID, "status", "success", "title", details.CanonicalTitle, "show_type", details.ShowType)
 			// A film's Kitsu titles are the film's actual titles, so they may
 			// drive queries and validation. Mapped episodic entries keep Kitsu
@@ -1217,6 +1231,9 @@ func (s *Server) buildSearchParamsBase(contentType, id string, searchQuery *conf
 	// series endpoints lands on whatever unrelated show shares the number.
 	movieLike := query.MovieLike(params.Metadata, contentType)
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if req.TMDBID == "" && req.IMDbID != "" {
 		if rt.tmdbClient == nil {
 			logMetadataResolutionState(contentType, id, "tmdb_find", "imdb_id", req.IMDbID, "status", "skipped", "reason", "tmdb_client_unconfigured")
@@ -1245,6 +1262,9 @@ func (s *Server) buildSearchParamsBase(contentType, id string, searchQuery *conf
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if req.TMDBID == "" && req.TVDBID != "" {
 		if rt.tmdbClient == nil {
 			logMetadataResolutionState(contentType, id, "tmdb_find_tvdb", "tvdb_id", req.TVDBID, "status", "skipped", "reason", "tmdb_client_unconfigured")
@@ -1269,6 +1289,9 @@ func (s *Server) buildSearchParamsBase(contentType, id string, searchQuery *conf
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	isSeriesLike := !movieLike && (contentType == "series" || contentType == "anime" || contentType == "tv" || (req.Season != "" && req.Episode != ""))
 	if isSeriesLike {
 		if req.TMDBID != "" {
@@ -1329,6 +1352,9 @@ func (s *Server) buildSearchParamsBase(contentType, id string, searchQuery *conf
 				logMetadataResolutionState(contentType, id, "tmdb_series_details", "tmdb_id", req.TMDBID, "status", "failed", "err", err)
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if req.IMDbID != "" && req.TVDBID == "" {
 			if rt.tvdbClient == nil {
 				logMetadataResolutionState(contentType, id, "tvdb_resolve", "imdb_id", req.IMDbID, "status", "skipped", "reason", "tvdb_client_unconfigured")
@@ -1342,6 +1368,9 @@ func (s *Server) buildSearchParamsBase(contentType, id string, searchQuery *conf
 					logMetadataResolutionState(contentType, id, "tvdb_resolve", "imdb_id", req.IMDbID, "status", "empty")
 				}
 			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if req.TVDBID == "" && rt.tmdbClient != nil {
 				if tvdbID, err := rt.tmdbClient.ResolveTVDBID(req.IMDbID); err == nil && tvdbID != "" {
 					req.TVDBID = tvdbID
@@ -1353,6 +1382,9 @@ func (s *Server) buildSearchParamsBase(contentType, id string, searchQuery *conf
 			} else if req.TVDBID == "" && rt.tmdbClient == nil {
 				logMetadataResolutionState(contentType, id, "tmdb_resolve_tvdb", "imdb_id", req.IMDbID, "status", "skipped", "reason", "tmdb_client_unconfigured")
 			}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		if req.TMDBID == "" && req.TVDBID != "" && rt.tvdbClient != nil {
 			if tvdbDetails, err := rt.tvdbClient.GetSeriesDetails(req.TVDBID); err == nil && tvdbDetails != nil {
@@ -1372,6 +1404,9 @@ func (s *Server) buildSearchParamsBase(contentType, id string, searchQuery *conf
 	}
 	episodeNum, _ := strconv.Atoi(req.Episode)
 	contentIDs := &session.AvailReportMeta{ImdbID: req.IMDbID, TmdbID: req.TMDBID, TvdbID: req.TVDBID, KitsuID: req.KitsuID, Season: seasonNum, Seasonless: seasonless, Episode: episodeNum}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if movieLike && req.TMDBID != "" && rt.tmdbClient != nil {
 		if tmdbIDNum, err := strconv.Atoi(req.TMDBID); err == nil {
 			var movieDetails *tmdb.MovieDetails

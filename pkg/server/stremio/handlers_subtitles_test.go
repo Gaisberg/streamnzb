@@ -3,13 +3,15 @@ package stremio
 import (
 	"context"
 	"crypto/tls"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,11 +20,19 @@ import (
 
 	"streamnzb/pkg/auth"
 	"streamnzb/pkg/core/config"
+	"streamnzb/pkg/core/persistence"
+	"streamnzb/pkg/services/metadata/kitsu"
+	"streamnzb/pkg/services/metadata/metacache"
 	"streamnzb/pkg/services/metadata/tvdb"
 	"streamnzb/pkg/services/subtitles"
+
+	sqlite "modernc.org/sqlite"
 )
 
 const subtitleKey = "KEY-sEcReT-123456"
+
+// adminToken is the administrator token subtitleDispatch configures.
+const adminToken = "admin-token-0123456789"
 
 // subtitleProvider stands in for a subtitle add-on: it records every request
 // and answers one subtitle for any title, marking it cacheable (which nothing
@@ -77,10 +87,12 @@ func (p *subtitleProvider) resourceRequests() []*http.Request {
 
 // upstream records every call the metadata stubs receive, as "source path".
 type upstream struct {
-	mu       sync.Mutex
-	seen     []string
-	tmdbDown bool          // every TMDB request fails
-	tmdbHold chan struct{} // TMDB find waits for this to close
+	mu         sync.Mutex
+	seen       []string
+	tmdbDown   bool          // every TMDB request fails
+	tmdbHold   chan struct{} // TMDB requests under tmdbHoldAt wait for this to close
+	tmdbHoldAt string        // path prefix held; "/find/" when empty
+	held       chan struct{} // receives once for every request that starts waiting (buffered, never blocks the stub)
 }
 
 func (u *upstream) note(source, path string) {
@@ -122,49 +134,18 @@ func tmdbTV(id int, rating string) string {
 	return fmt.Sprintf(`{"id":%d,"results":[{"iso_3166_1":"US","rating":%q}]}`, id, rating)
 }
 
-// cinemetaMeta is a Cinemeta meta object for the title it was asked for. typ is
-// what it claims to be ("" claims nothing); id "" leaves the IMDb id out.
-func cinemetaMeta(id, typ string) string {
-	fields := `"name":"Title"`
-	if id != "" {
-		fields += `,"imdb_id":"` + id + `"`
-	}
-	if typ != "" {
-		fields += `,"type":"` + typ + `"`
-	}
-	return `{"meta":{` + fields + `}}`
-}
-
 // subtitleServer wires a Server with one configured provider and these profiles,
 // all but Default capped at 13 (PG-13):
 //
-//	Default            uncapped
-//	Kids               TMDB for movies and series, Kitsu for anime; unrated denied
-//	KidsUnrated        the same, unrated allowed
-//	KidsTVDB           series from TVDB
-//	KidsTVDBFirst      series from TVDB, then TMDB
-//	KidsTMDBFirst      series from TMDB, then TVDB
-//	KidsCinemetaStrict movies and series from Cinemeta, unrated denied
-//	KidsCinemeta       the same, unrated allowed
-//	KidsFallback       movies from TMDB, then Cinemeta
-//	KidsCinemetaFirst  movies from Cinemeta, then TMDB, unrated denied
-//	KidsAnimeTVDB      anime from TVDB (through the anime-lists mapping)
+//	Default      uncapped
+//	Kids         unrated titles denied
+//	KidsUnrated  unrated titles allowed
 //
-// TMDB knows: movies 603 PG-13, 604 R, 605 unrated, 606/607/608 answering with
-// an empty body, null and another movie's id; TV 700 TV-PG, 701 and 1396 TV-MA,
-// 709 answering with an empty body, and a harmless TV 603 and movie 700 (the traps
-// for an id read as the wrong kind of title). IMDb tt…603/604/605/606/607/608/800
-// are movies, tt…700/701/709 are TV. TVDB 7001 is TV-PG (TMDB: 1396, TV-MA); TVDB
-// 8001 answers as 7001, and TMDB maps that id to a movie; TVDB 355480 is TV-PG and
-// is Kitsu 49016. Kitsu 1 is G, 2 is R, 3 does not exist, 4 is unrated, 5 stalls.
-// IMDb tt…720 and tt…721 are TV that TVDB's own IMDb mapping does not know: TMDB
-// finds them as TV 720 (TV-PG) and 721 (TV-MA), and names TVDB 7201 (TV-MA) and
-// 7211 (TV-PG) as their series, so TVDB and TMDB disagree about both.
-// TVDB 7301 is TMDB TV 730, whose IMDb id tt…730 Cinemeta has as a series; TVDB
-// 7302 is TMDB TV 731, whose IMDb id tt…731 Cinemeta does not have.
-// Cinemeta has tt…603, tt…610, tt…614, tt…700 and tt…730 as themselves, and these traps:
-// tt…611 names no IMDb id, tt…612 another one, tt…613 claims to be a series
-// when asked as a movie, tt…615 a movie when asked as a series.
+// TMDB knows: movies 603 PG-13, 604 R, 605 unrated, 606/607/608 answering with an
+// empty body, null and another movie's id; TV 700 TV-PG, 701 and 1396 TV-MA, 709
+// answering with an empty body. IMDb tt…603/604/605/606/607/608 are movies, tt…700/701/709
+// are TV. TVDB 7001 is TMDB TV 1396 (TV-MA); TVDB 355480 is TV-PG and unknown to TMDB.
+// Kitsu 49016 maps to TMDB TV 88046 (TV-PG). Kitsu 1 is G, 2 is R, 3 does not exist, 4 is unrated.
 func subtitleServer(t *testing.T) (*Server, *subtitleProvider, *upstream) {
 	t.Helper()
 	up := &upstream{}
@@ -172,18 +153,27 @@ func subtitleServer(t *testing.T) (*Server, *subtitleProvider, *upstream) {
 		path := r.URL.Path
 		up.note("tmdb", path)
 		up.mu.Lock()
-		down, hold := up.tmdbDown, up.tmdbHold
+		down, hold, holdAt, held := up.tmdbDown, up.tmdbHold, up.tmdbHoldAt, up.held
 		up.mu.Unlock()
+		if holdAt == "" {
+			holdAt = "/find/"
+		}
 		if down {
 			http.Error(w, "unavailable", http.StatusInternalServerError)
 			return
 		}
 		write := func(s string) { _, _ = w.Write([]byte(s)) }
+		if hold != nil && strings.HasPrefix(path, holdAt) {
+			if held != nil {
+				select {
+				case held <- struct{}{}:
+				default:
+				}
+			}
+			<-hold
+		}
 		switch {
 		case strings.HasPrefix(path, "/find/"):
-			if hold != nil {
-				<-hold
-			}
 			switch r.URL.Query().Get("external_source") + ":" + strings.TrimPrefix(path, "/find/") {
 			case "imdb_id:tt0000603", "imdb_id:tt0000800":
 				write(`{"movie_results":[{"id":603}]}`)
@@ -201,22 +191,10 @@ func subtitleServer(t *testing.T) (*Server, *subtitleProvider, *upstream) {
 				write(`{"tv_results":[{"id":700}]}`)
 			case "imdb_id:tt0000701":
 				write(`{"tv_results":[{"id":701}]}`)
-			case "imdb_id:tt0000720":
-				write(`{"tv_results":[{"id":720}]}`)
-			case "imdb_id:tt0000721":
-				write(`{"tv_results":[{"id":721}]}`)
 			case "imdb_id:tt0000709":
 				write(`{"tv_results":[{"id":709}]}`)
 			case "tvdb_id:7001":
 				write(`{"tv_results":[{"id":1396}]}`)
-			case "tvdb_id:8001":
-				write(`{"movie_results":[{"id":604}]}`)
-			case "tvdb_id:7301":
-				write(`{"tv_results":[{"id":730}]}`)
-			case "tvdb_id:7302":
-				write(`{"tv_results":[{"id":731}]}`)
-			case "imdb_id:tt0000500":
-				http.Error(w, "unavailable", http.StatusInternalServerError)
 			default:
 				write(`{}`)
 			}
@@ -236,30 +214,16 @@ func subtitleServer(t *testing.T) (*Server, *subtitleProvider, *upstream) {
 			write(tmdbMovie(700, "PG"))
 		case path == "/tv/700/content_ratings":
 			write(tmdbTV(700, "TV-PG"))
-		case path == "/tv/720/content_ratings":
-			write(tmdbTV(720, "TV-PG"))
-		case path == "/tv/721/content_ratings":
-			write(tmdbTV(721, "TV-MA"))
-		case path == "/tv/720/external_ids":
-			write(`{"id":720,"tvdb_id":7201}`)
-		case path == "/tv/721/external_ids":
-			write(`{"id":721,"tvdb_id":7211}`)
 		case path == "/tv/701/content_ratings":
 			write(tmdbTV(701, "TV-MA"))
 		case path == "/tv/1396/content_ratings":
 			write(tmdbTV(1396, "TV-MA"))
 		case path == "/tv/603/content_ratings":
 			write(tmdbTV(603, "TV-Y"))
+		case path == "/tv/88046/content_ratings": // what the anime-lists fixture maps Kitsu 49016 to
+			write(tmdbTV(88046, "TV-PG"))
 		case path == "/tv/709/content_ratings":
 			write(`{}`)
-		case path == "/movie/603/external_ids":
-			write(`{"id":603,"imdb_id":"tt0000603"}`)
-		case path == "/tv/700/external_ids":
-			write(`{"id":700,"tvdb_id":7001}`)
-		case path == "/tv/730/external_ids":
-			write(`{"id":730,"imdb_id":"tt0000730"}`)
-		case path == "/tv/731/external_ids":
-			write(`{"id":731,"imdb_id":"tt0000731"}`)
 		default:
 			http.Error(w, "unavailable", http.StatusInternalServerError)
 		}
@@ -272,8 +236,6 @@ func subtitleServer(t *testing.T) (*Server, *subtitleProvider, *upstream) {
 			_, _ = w.Write([]byte(`{"data":{"id":"2","attributes":{"canonicalTitle":"A","ageRating":"R","showType":"TV"}}}`))
 		case strings.HasSuffix(r.URL.Path, "/anime/4"):
 			_, _ = w.Write([]byte(`{"data":{"id":"4","attributes":{"canonicalTitle":"A","showType":"TV"}}}`))
-		case strings.HasSuffix(r.URL.Path, "/anime/5"):
-			<-r.Context().Done()
 		default:
 			http.NotFound(w, r)
 		}
@@ -286,16 +248,8 @@ func subtitleServer(t *testing.T) (*Server, *subtitleProvider, *upstream) {
 			_, _ = w.Write([]byte(`{"status":"success","data":{"token":"t"}}`))
 		case "/series/7001/extended":
 			_, _ = w.Write([]byte(`{"status":"success","data":{"id":7001,"name":"S","contentRatings":[{"name":"TV-PG","country":"usa"}]}}`))
-		case "/series/8001/extended": // some other record than the one asked for
-			_, _ = w.Write([]byte(`{"status":"success","data":{"id":7001,"name":"S","contentRatings":[{"name":"TV-PG","country":"usa"}]}}`))
-		case "/series/7201/extended":
-			_, _ = w.Write([]byte(`{"status":"success","data":{"id":7201,"name":"S","contentRatings":[{"name":"TV-MA","country":"usa"}]}}`))
-		case "/series/7211/extended":
-			_, _ = w.Write([]byte(`{"status":"success","data":{"id":7211,"name":"S","contentRatings":[{"name":"TV-PG","country":"usa"}]}}`))
 		case "/series/355480/extended":
 			_, _ = w.Write([]byte(`{"status":"success","data":{"id":355480,"name":"S","contentRatings":[{"name":"TV-PG","country":"usa"}]}}`))
-		case "/search/remoteid/tt0000700":
-			_, _ = w.Write([]byte(`{"status":"success","data":[{"series":{"id":7001}}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -303,29 +257,6 @@ func subtitleServer(t *testing.T) (*Server, *subtitleProvider, *upstream) {
 	t.Cleanup(tvdbSrv.Close)
 	srv.tvdbClient = tvdb.NewClient("test-key", t.TempDir())
 	srv.tvdbClient.BaseURL = tvdbSrv.URL
-	withCinemetaStub(t, srv, func(w http.ResponseWriter, r *http.Request) {
-		up.note("cinemeta", r.URL.Path)
-		switch r.URL.Path {
-		case "/meta/movie/tt0000603.json", "/meta/movie/tt0000610.json":
-			_, _ = w.Write([]byte(cinemetaMeta(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/meta/movie/"), ".json"), "movie")))
-		case "/meta/movie/tt0000614.json":
-			_, _ = w.Write([]byte(cinemetaMeta("tt0000614", "")))
-		case "/meta/series/tt0000700.json":
-			_, _ = w.Write([]byte(cinemetaMeta("tt0000700", "series")))
-		case "/meta/series/tt0000730.json":
-			_, _ = w.Write([]byte(cinemetaMeta("tt0000730", "series")))
-		case "/meta/movie/tt0000611.json":
-			_, _ = w.Write([]byte(cinemetaMeta("", "movie")))
-		case "/meta/movie/tt0000612.json":
-			_, _ = w.Write([]byte(cinemetaMeta("tt0000999", "movie")))
-		case "/meta/movie/tt0000613.json":
-			_, _ = w.Write([]byte(cinemetaMeta("tt0000613", "series")))
-		case "/meta/series/tt0000615.json":
-			_, _ = w.Write([]byte(cinemetaMeta("tt0000615", "movie")))
-		default:
-			http.NotFound(w, r)
-		}
-	})
 	srv.animeLists = animeListsStore(t)
 
 	provider := &subtitleProvider{}
@@ -348,27 +279,11 @@ func subtitleServer(t *testing.T) (*Server, *subtitleProvider, *upstream) {
 		}
 		return p
 	}
-	with := func(p config.MetadataProfileConfig, edit func(*config.MetadataProfileConfig)) config.MetadataProfileConfig {
-		edit(&p)
-		return p
-	}
 	srv.config.SubtitleProviders = []config.SubtitleProvider{{Name: "Subs", URL: "https://subs.example.com/apikey=" + subtitleKey + "/manifest.json"}}
 	srv.config.MetadataProfiles = []config.MetadataProfileConfig{
 		{Name: "Default"},
 		cap13("Kids", false),
 		cap13("KidsUnrated", true),
-		with(cap13("KidsTVDB", true), func(p *config.MetadataProfileConfig) { p.SeriesSources = []string{"tvdb"} }),
-		with(cap13("KidsTVDBFirst", true), func(p *config.MetadataProfileConfig) { p.SeriesSources = []string{"tvdb", "tmdb"} }),
-		with(cap13("KidsTMDBFirst", true), func(p *config.MetadataProfileConfig) { p.SeriesSources = []string{"tmdb", "tvdb"} }),
-		with(cap13("KidsCinemetaStrict", false), func(p *config.MetadataProfileConfig) {
-			p.MovieSources, p.SeriesSources = []string{"cinemeta"}, []string{"cinemeta"}
-		}),
-		with(cap13("KidsCinemeta", true), func(p *config.MetadataProfileConfig) {
-			p.MovieSources, p.SeriesSources = []string{"cinemeta"}, []string{"cinemeta"}
-		}),
-		with(cap13("KidsFallback", true), func(p *config.MetadataProfileConfig) { p.MovieSources = []string{"tmdb", "cinemeta"} }),
-		with(cap13("KidsCinemetaFirst", false), func(p *config.MetadataProfileConfig) { p.MovieSources = []string{"cinemeta", "tmdb"} }),
-		with(cap13("KidsAnimeTVDB", true), func(p *config.MetadataProfileConfig) { p.AnimeSources = []string{"tvdb"} }),
 	}
 	return srv, provider, up
 }
@@ -378,11 +293,12 @@ func subtitleRequestCtx(ctx context.Context, srv *Server, stream *auth.Stream, t
 	req.Header.Set("Authorization", "Bearer inbound-secret")
 	req.Header.Set("Cookie", "session=inbound-secret")
 	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	token := ""
 	if stream != nil {
-		req = req.WithContext(auth.ContextWithStream(req.Context(), stream))
+		token = stream.Token // fixtures here are not stored records, so it cannot change
 	}
 	rec := httptest.NewRecorder()
-	srv.handleSubtitles(rec, req)
+	srv.handleSubtitles(rec, req, stream, token)
 	return rec
 }
 
@@ -548,9 +464,8 @@ func TestHandleSubtitlesRejectsBadRequests(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", target, err)
 		}
-		req = req.WithContext(auth.ContextWithStream(context.Background(), kidsStream))
 		rec := httptest.NewRecorder()
-		srv.handleSubtitles(rec, req)
+		srv.handleSubtitles(rec, req, kidsStream, kidsStream.Token)
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("%.80s: status %d, want 404", target, rec.Code)
 		}
@@ -616,11 +531,13 @@ func TestHandleSubtitlesProviderFailureIsAnEmptyList(t *testing.T) {
 	}
 }
 
-// F3: the parental cap follows the profile's own metadata policy for the title
-// the id names, and a title no source identifies is never served.
-func TestHandleSubtitlesCertificationCap(t *testing.T) {
+// A capped stream gets subtitles exactly when playback would let it stream the
+// title: the same profile resolution and the same certification lookup
+// (buildSearchParamsBase, resolveSearchCertification, Cap.Allows), including
+// what each does with a title no source identifies.
+func TestHandleSubtitlesFollowPlaybackCertification(t *testing.T) {
 	ok, no := http.StatusOK, http.StatusNotFound
-	cases := []struct {
+	for _, tc := range []struct {
 		name    string
 		profile string // "" is a stream bound to none
 		target  string
@@ -628,82 +545,34 @@ func TestHandleSubtitlesCertificationCap(t *testing.T) {
 	}{
 		{"uncapped profile, R movie", "Default", "movie/tt0000604", ok},
 		{"no profile bound", "", "movie/tt0000604", ok},
+		{"binding to a profile that does not exist", "Gone", "movie/tt0000604", ok},
 
 		{"movie within the cap", "Kids", "movie/tt0000603", ok},
 		{"movie over the cap", "Kids", "movie/tt0000604", no},
 		{"TMDB movie id within the cap", "Kids", "movie/tmdb:603", ok},
 		{"TMDB movie id over the cap", "Kids", "movie/tmdb:604", no},
-		{"TMDB id with leading zeros is the same title", "Kids", "movie/tmdb:0604", no},
 		{"identified but unrated, unrated denied", "Kids", "movie/tt0000605", no},
 		{"identified but unrated, unrated allowed", "KidsUnrated", "movie/tt0000605", ok},
 
-		{"empty answer, unrated allowed", "KidsUnrated", "movie/tt0000606", no},
-		{"null answer, unrated allowed", "KidsUnrated", "movie/tt0000607", no},
-		{"answer for another title, unrated allowed", "KidsUnrated", "movie/tt0000608", no},
-		{"empty series answer, unrated allowed", "KidsUnrated", "series/tt0000709", no},
-		{"unresolvable IMDb id, unrated allowed", "KidsUnrated", "movie/tt0000999", no},
-		{"unresolvable TMDB id, unrated allowed", "KidsUnrated", "movie/tmdb:999", no},
-		{"metadata lookup failing, unrated allowed", "KidsUnrated", "movie/tt0000500", no},
+		{"unknown title, unrated denied", "Kids", "movie/tt0000999", no},
+		{"unknown title, unrated allowed", "KidsUnrated", "movie/tt0000999", ok},
+		{"unknown TMDB id, unrated allowed", "KidsUnrated", "movie/tmdb:998", ok},
+		{"empty answer, unrated allowed", "KidsUnrated", "movie/tt0000606", ok},
+		{"empty answer, unrated denied", "Kids", "movie/tt0000606", no},
+		{"answer for another title, unrated allowed", "KidsUnrated", "movie/tt0000608", ok},
 
 		{"series episode within the cap", "Kids", "series/tt0000700:1:2", ok},
 		{"series episode over the cap", "Kids", "series/tt0000701:1:2", no},
-		{"series title over the cap", "Kids", "series/tt0000701", no},
-		{"TMDB series episode within the cap", "Kids", "series/tmdb:700:1:2", ok},
-		{"TMDB series episode over the cap", "Kids", "series/tmdb:701:3:4", no},
-		{"TMDB series id is a series, not the movie of that number", "Kids", "series/tmdb:603", ok},
+		{"TMDB series over the cap", "Kids", "series/tmdb:701:3:4", no},
+		{"TVDB id TMDB maps to a TV-MA series", "KidsUnrated", "series/tvdb:7001:1:1", no},
+		{"TVDB id only TVDB knows", "Kids", "series/tvdb:355480:1:1", ok},
 
-		{"movie id requested as a series", "KidsUnrated", "series/tt0000603", no},
-		{"series id requested as a movie", "KidsUnrated", "movie/tt0000700", no},
-
-		{"TVDB id, TMDB policy: TV-MA", "Kids", "series/tvdb:7001:1:1", no},
-		{"TVDB id, TVDB policy: TV-PG", "KidsTVDB", "series/tvdb:7001:1:1", ok},
-		{"TVDB source answers for another record", "KidsTVDB", "series/tvdb:8001:1:1", no},
-		{"TVDB id that no TVDB series has", "KidsTVDB", "series/tvdb:603:1:1", no},
-		{"IMDb id, TVDB policy", "KidsTVDB", "series/tt0000700:1:1", ok},
-		{"TMDB id, TVDB policy", "KidsTVDB", "series/tmdb:700:1:1", ok},
-		{"TMDB id TMDB cannot map to TVDB", "KidsTVDB", "series/tmdb:701:1:1", no},
-		{"TVDB first: TV-PG decides", "KidsTVDBFirst", "series/tvdb:7001:1:1", ok},
-		{"TMDB first: TV-MA decides", "KidsTMDBFirst", "series/tvdb:7001:1:1", no},
-
-		{"kitsu episode within the cap", "Kids", "anime/kitsu:1:3", ok},
-		{"kitsu episode over the cap", "Kids", "anime/kitsu:2:1", no},
-		{"kitsu title that does not exist", "KidsUnrated", "anime/kitsu:3:1", no},
+		{"kitsu within the cap", "Kids", "anime/kitsu:1:3", ok},
+		{"kitsu over the cap", "Kids", "anime/kitsu:2:1", no},
 		{"kitsu unrated, unrated denied", "Kids", "anime/kitsu:4:1", no},
 		{"kitsu unrated, unrated allowed", "KidsUnrated", "anime/kitsu:4:1", ok},
-		{"kitsu through TVDB", "KidsAnimeTVDB", "anime/kitsu:49016:1", ok},
-		{"kitsu TVDB cannot place", "KidsAnimeTVDB", "anime/kitsu:1:1", no},
-
-		{"Cinemeta only, unrated denied", "KidsCinemetaStrict", "movie/tt0000603", no},
-		{"Cinemeta only, title exists", "KidsCinemeta", "movie/tt0000603", ok},
-		{"Cinemeta only, TMDB id", "KidsCinemeta", "movie/tmdb:603", ok},
-		{"Cinemeta only, no such title", "KidsCinemeta", "movie/tt0000999", no},
-		{"Cinemeta series", "KidsCinemeta", "series/tt0000700:1:1", ok},
-		{"TMDB then Cinemeta: TMDB identifies", "KidsFallback", "movie/tt0000605", ok},
-		{"TMDB then Cinemeta: only Cinemeta identifies", "KidsFallback", "movie/tt0000610", ok},
-		{"TMDB then Cinemeta: nobody identifies", "KidsFallback", "movie/tt0000999", no},
-		{"TMDB then Cinemeta: over the cap is final", "KidsFallback", "movie/tt0000604", no},
-
-		{"Cinemeta names the title and a type, as asked", "KidsCinemeta", "movie/tt0000610", ok},
-		{"Cinemeta names the title and no type", "KidsCinemeta", "movie/tt0000614", ok},
-		{"Cinemeta answers with no IMDb id", "KidsCinemeta", "movie/tt0000611", no},
-		{"Cinemeta answers with another IMDb id", "KidsCinemeta", "movie/tt0000612", no},
-		{"Cinemeta claims a series when a movie is asked", "KidsCinemeta", "movie/tt0000613", no},
-		{"Cinemeta claims a movie when a series is asked", "KidsCinemeta", "series/tt0000615:1:1", no},
-		{"Cinemeta answers wrongly, TMDB then Cinemeta", "KidsFallback", "movie/tt0000612", no},
-
-		{"TVDB misses the IMDb id, TMDB names a TV-MA series: TVDB decides", "KidsTVDBFirst", "series/tt0000720:1:1", no},
-		{"the same with TVDB as the only source", "KidsTVDB", "series/tt0000720:1:1", no},
-		{"TVDB misses the IMDb id, the series it names is within the cap", "KidsTVDBFirst", "series/tt0000721:1:1", ok},
-		{"the same with TVDB as the only source, though TMDB says TV-MA", "KidsTVDB", "series/tt0000721:1:1", ok},
-		{"an IMDb movie asked as a series is no TVDB series", "KidsTVDB", "series/tt0000603", no},
-
-		{"Cinemeta only, TVDB id: TMDB's TV result names the IMDb id Cinemeta confirms", "KidsCinemeta", "series/tvdb:7301:1:1", ok},
-		{"Cinemeta only, TVDB id: Cinemeta does not have the IMDb id TMDB names", "KidsCinemeta", "series/tvdb:7302:1:1", no},
-		{"Cinemeta only, TVDB id TMDB knows only as a movie", "KidsCinemeta", "series/tvdb:8001:1:1", no},
-		{"Cinemeta only, TVDB id nobody knows", "KidsCinemeta", "series/tvdb:9999:1:1", no},
-		{"Cinemeta only, TVDB id, unrated denied", "KidsCinemetaStrict", "series/tvdb:7301:1:1", no},
-	}
-	for _, tc := range cases {
+		{"kitsu mapped to a TMDB series", "Kids", "anime/kitsu:49016:1", ok},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, provider, _ := subtitleServer(t)
 			stream := noProfileStream
@@ -715,300 +584,53 @@ func TestHandleSubtitlesCertificationCap(t *testing.T) {
 				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
 			}
 			assertNoStore(t, rec, tc.name)
-			if tc.want == http.StatusNotFound && provider.calls() != 0 {
+			if tc.want == no && provider.calls() != 0 {
 				t.Fatalf("a denied request reached a provider (%d requests)", provider.calls())
 			}
 		})
 	}
 }
 
-// F3: the source policy decides how much is asked and of whom.
-func TestSubtitleAuthorizationFollowsTheSourcePolicy(t *testing.T) {
-	check := func(t *testing.T, up *upstream, want map[string]int) {
-		t.Helper()
-		for prefix, n := range want {
-			if got := up.count(prefix); got != n {
-				t.Errorf("%q calls = %d, want %d (all: %v)", prefix, got, n, up.all())
-			}
-		}
-	}
-	t.Run("an over-cap title from the first source is final", func(t *testing.T) {
-		srv, _, up := subtitleServer(t)
-		if rec := subtitleRequest(srv, profileStream("KidsFallback"), "/subtitles/movie/tt0000604.json"); rec.Code != http.StatusNotFound {
-			t.Fatalf("status %d", rec.Code)
-		}
-		check(t, up, map[string]int{"cinemeta": 0})
-	})
-	// The meta resource blocks before the Cinemeta lookup too, and a certification
-	// block is never a reason to try the next source: a title is not handed to a
-	// source that has no rating data because the first one cannot rate it.
-	t.Run("Cinemeta first without unrated settles the verdict, as the meta resource does", func(t *testing.T) {
-		srv, provider, up := subtitleServer(t)
-		if rec := subtitleRequest(srv, profileStream("KidsCinemetaFirst"), "/subtitles/movie/tt0000603.json"); rec.Code != http.StatusNotFound {
-			t.Fatalf("status %d", rec.Code)
-		}
-		check(t, up, map[string]int{"cinemeta": 0, "tmdb": 0})
-		if provider.calls() != 0 {
-			t.Fatal("a denied request reached a provider")
-		}
-	})
-	t.Run("Cinemeta without unrated is settled without a request", func(t *testing.T) {
-		srv, _, up := subtitleServer(t)
-		if rec := subtitleRequest(srv, profileStream("KidsCinemetaStrict"), "/subtitles/movie/tt0000603.json"); rec.Code != http.StatusNotFound {
-			t.Fatalf("status %d", rec.Code)
-		}
-		check(t, up, map[string]int{"cinemeta": 0, "tmdb": 0})
-	})
-	t.Run("TVDB policy never asks TMDB for a TVDB or IMDb id", func(t *testing.T) {
-		srv, _, up := subtitleServer(t)
-		for _, target := range []string{"series/tvdb:7001:1:1", "series/tt0000700:1:1"} {
-			if rec := subtitleRequest(srv, profileStream("KidsTVDB"), "/subtitles/"+target+".json"); rec.Code != http.StatusOK {
-				t.Fatalf("%s: status %d", target, rec.Code)
-			}
-		}
-		check(t, up, map[string]int{"tmdb": 0})
-	})
-	t.Run("a TVDB id no TVDB series has is not read as a TMDB movie", func(t *testing.T) {
-		srv, _, up := subtitleServer(t)
-		if rec := subtitleRequest(srv, profileStream("KidsTVDB"), "/subtitles/series/tvdb:603:1:1.json"); rec.Code != http.StatusNotFound {
-			t.Fatalf("status %d", rec.Code)
-		}
-		check(t, up, map[string]int{"tmdb": 0, "tvdb /series/603": 1})
-	})
-	t.Run("TMDB find failing does not deny a title TVDB identifies", func(t *testing.T) {
-		srv, provider, up := subtitleServer(t)
-		up.setTMDBDown(true)
-		for _, target := range []string{"series/tvdb:7001:1:1", "series/tt0000700:1:1"} {
-			if rec := subtitleRequest(srv, profileStream("KidsTVDB"), "/subtitles/"+target+".json"); rec.Code != http.StatusOK {
-				t.Fatalf("%s: status %d", target, rec.Code)
-			}
-		}
-		if rec := subtitleRequest(srv, profileStream("KidsTVDBFirst"), "/subtitles/series/tvdb:7001:1:1.json"); rec.Code != http.StatusOK {
-			t.Fatalf("TVDB first, TMDB down: status %d", rec.Code)
-		}
-		if rec := subtitleRequest(srv, kidsStream, "/subtitles/series/tvdb:7001:1:1.json"); rec.Code != http.StatusNotFound {
-			t.Fatalf("a TMDB-only profile with TMDB down: status %d", rec.Code)
-		}
-		if provider.calls() == 0 {
-			t.Fatal("the authorized requests never reached the provider")
-		}
-	})
-	t.Run("a title the first source cannot place falls to the next", func(t *testing.T) {
-		srv, _, up := subtitleServer(t)
-		if rec := subtitleRequest(srv, profileStream("KidsTMDBFirst"), "/subtitles/series/tt0000700:1:1.json"); rec.Code != http.StatusOK {
-			t.Fatalf("status %d", rec.Code)
-		}
-		if up.count("tmdb /tv/700/content_ratings") != 1 || up.count("tvdb") != 0 {
-			t.Fatalf("TMDB, the first source, should have decided alone: %v", up.all())
-		}
-	})
-	t.Run("TMDB down: the next source decides", func(t *testing.T) {
-		// A fresh fixture with TMDB down before the first request: the TMDB client
-		// caches what it has answered, so a repeated request would never reach the
-		// outage, and passing would prove nothing about the fallback.
-		srv, _, up := subtitleServer(t)
-		up.setTMDBDown(true)
-		if rec := subtitleRequest(srv, profileStream("KidsTMDBFirst"), "/subtitles/series/tt0000700:1:1.json"); rec.Code != http.StatusOK {
-			t.Fatalf("TMDB down, TVDB identifies: status %d", rec.Code)
-		}
-		if up.count("tmdb /find/") == 0 {
-			t.Fatalf("TMDB, the first source, was never tried: %v", up.all())
-		}
-		if up.count("tmdb /tv/") != 0 {
-			t.Fatalf("TMDB rated the title during its outage: %v", up.all())
-		}
-		if up.count("tvdb /series/7001/extended") != 1 {
-			t.Fatalf("TVDB, the next source, did not rate the series: %v", up.all())
-		}
-	})
-}
-
-// B1: when TVDB's own IMDb mapping misses, TMDB identifies the TVDB series by
-// its typed external ids, as the meta resource does, and TVDB's rating decides.
-func TestSubtitleAuthorizationTVDBExternalIDFallback(t *testing.T) {
-	check := func(t *testing.T, up *upstream, want map[string]int) {
-		t.Helper()
-		for prefix, n := range want {
-			if got := up.count(prefix); got != n {
-				t.Errorf("%q calls = %d, want %d (all: %v)", prefix, got, n, up.all())
-			}
-		}
-	}
-	t.Run("a direct hit needs no TMDB", func(t *testing.T) {
-		srv, _, up := subtitleServer(t)
-		if rec := subtitleRequest(srv, profileStream("KidsTVDBFirst"), "/subtitles/series/tt0000700:1:1.json"); rec.Code != http.StatusOK {
-			t.Fatalf("status %d", rec.Code)
-		}
-		check(t, up, map[string]int{"tmdb": 0, "tvdb /series/7001": 1})
-	})
-	t.Run("a direct hit with TMDB down is allowed", func(t *testing.T) {
-		srv, _, up := subtitleServer(t)
-		up.setTMDBDown(true)
-		if rec := subtitleRequest(srv, profileStream("KidsTVDBFirst"), "/subtitles/series/tt0000700:1:1.json"); rec.Code != http.StatusOK {
-			t.Fatalf("status %d", rec.Code)
-		}
-	})
-	t.Run("the fallback asks only for the series' ids and TVDB's rating", func(t *testing.T) {
-		srv, provider, up := subtitleServer(t)
-		if rec := subtitleRequest(srv, profileStream("KidsTVDBFirst"), "/subtitles/series/tt0000720:1:1.json"); rec.Code != http.StatusNotFound {
-			t.Fatalf("status %d: TMDB's TV-PG must not outvote TVDB's TV-MA", rec.Code)
-		}
-		check(t, up, map[string]int{
-			"tvdb /search/remoteid/tt0000720": 1, "tmdb /find/tt0000720": 1, "tmdb /tv/720/external_ids": 1,
-			"tvdb /series/7201": 1, "tmdb /tv/720/content_ratings": 0,
-		})
-		if provider.calls() != 0 {
-			t.Fatal("a denied request reached a provider")
-		}
-	})
-	t.Run("a title TVDB identifies is not handed to the next source", func(t *testing.T) {
-		srv, _, up := subtitleServer(t)
-		if rec := subtitleRequest(srv, profileStream("KidsTVDBFirst"), "/subtitles/series/tt0000721:1:1.json"); rec.Code != http.StatusOK {
-			t.Fatalf("status %d", rec.Code)
-		}
-		check(t, up, map[string]int{"tmdb /tv/721/content_ratings": 0, "tvdb /series/7211": 1})
-	})
-	t.Run("a title TMDB knows only as a movie is not a TVDB series", func(t *testing.T) {
-		srv, _, up := subtitleServer(t)
-		if rec := subtitleRequest(srv, profileStream("KidsTVDB"), "/subtitles/series/tt0000603.json"); rec.Code != http.StatusNotFound {
-			t.Fatalf("status %d", rec.Code)
-		}
-		check(t, up, map[string]int{"tmdb /find/tt0000603": 1, "tmdb /movie": 0, "tmdb /tv": 0, "tvdb /series": 0})
-	})
-	t.Run("no further lookup starts after the request is canceled", func(t *testing.T) {
-		srv, provider, up := subtitleServer(t)
-		hold := make(chan struct{})
-		up.tmdbHold = hold
-		go func() { time.Sleep(400 * time.Millisecond); close(hold) }()
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		if rec := subtitleRequestCtx(ctx, srv, profileStream("KidsTVDBFirst"), "/subtitles/series/tt0000720:1:1.json"); rec.Code != http.StatusNotFound {
-			t.Fatalf("status %d", rec.Code)
-		}
-		check(t, up, map[string]int{"tmdb /find": 1, "tmdb /tv": 0, "tvdb /series": 0})
-		if provider.calls() != 0 {
-			t.Fatal("a canceled request reached a provider")
-		}
-	})
-}
-
-// F3: only the small rating lookups are made: no seasons, episodes, translations
-// or artwork.
-func TestSubtitleAuthorizationReadsOnlyRatings(t *testing.T) {
+// With metadata switched off playback applies no cap, so subtitles do not either.
+func TestHandleSubtitlesWithMetadataOffAreUncapped(t *testing.T) {
 	srv, _, up := subtitleServer(t)
-	for _, c := range []struct{ profile, target string }{
-		{"Kids", "movie/tt0000603"}, {"Kids", "movie/tmdb:603"}, {"Kids", "series/tt0000700:2:3"}, {"Kids", "series/tmdb:700:2:3"},
-		{"Kids", "anime/kitsu:1:3"}, {"KidsTVDB", "series/tvdb:7001:1:1"}, {"KidsTVDB", "series/tt0000700:1:1"},
-		{"KidsTVDB", "series/tmdb:700:1:1"}, {"KidsAnimeTVDB", "anime/kitsu:49016:1"}, {"KidsCinemeta", "movie/tmdb:603"},
-		{"Kids", "movie/tt0000604"}, {"Kids", "series/tvdb:7001:1:1"},
-	} {
-		subtitleRequest(srv, profileStream(c.profile), "/subtitles/"+c.target+".json")
+	off := false
+	srv.config.Metadata.Enabled = &off
+	if rec := subtitleRequest(srv, kidsStream, "/subtitles/movie/tt0000604.json"); rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
 	}
-	allowed := regexp.MustCompile(`^(tmdb /(find/\w+|movie/\d+/(release_dates|external_ids)|tv/\d+/(content_ratings|external_ids))|` +
-		`tvdb /(login|series/\d+/extended|search/remoteid/\w+)|kitsu /anime/\d+|cinemeta /meta/(movie|series)/tt\d+\.json)$`)
-	seen := up.all()
-	if len(seen) == 0 {
-		t.Fatal("nothing was looked up")
-	}
-	for _, call := range seen {
-		if !allowed.MatchString(call) {
-			t.Errorf("authorization made a call beyond the rating lookups: %s", call)
-		}
+	if n := len(up.all()); n != 0 {
+		t.Fatalf("%d metadata lookups for a stream with no cap: %v", n, up.all())
 	}
 }
 
-// F3: a stream bound to a profile the request's configuration lacks is denied,
-// not served as if it had no profile, including while a rename is half applied.
-func TestHandleSubtitlesProfileResolution(t *testing.T) {
+// An uncapped stream costs no certification lookups at all.
+func TestHandleSubtitlesUncappedStreamsLookNothingUp(t *testing.T) {
 	srv, provider, up := subtitleServer(t)
-	if rec := subtitleRequest(srv, profileStream("Gone"), "/subtitles/movie/tt0000604.json"); rec.Code != http.StatusNotFound {
-		t.Fatalf("a stream bound to a missing profile: status %d", rec.Code)
+	for _, stream := range []*auth.Stream{openStream, noProfileStream} {
+		if rec := subtitleRequest(srv, stream, "/subtitles/movie/tt0000604.json"); rec.Code != http.StatusOK {
+			t.Fatalf("status %d", rec.Code)
+		}
 	}
-	if rec := subtitleRequest(srv, noProfileStream, "/subtitles/movie/tt0000604.json"); rec.Code != http.StatusOK {
-		t.Fatalf("an unbound stream stays uncapped: status %d", rec.Code)
+	if n := len(up.all()); n != 0 || len(provider.resourceRequests()) != 2 {
+		t.Fatalf("%d metadata lookups, %d provider lookups: %v", n, len(provider.resourceRequests()), up.all())
 	}
-	if provider.calls() != 2 || up.count("tmdb") != 0 {
-		t.Fatalf("provider calls %d, tmdb calls %d", provider.calls(), up.count("tmdb"))
-	}
+}
 
-	// The rename lands in the configuration before the streams that name it.
+// A profile renamed in the configuration before the streams that name it: the
+// old name no longer resolves, which playback reads as "no profile".
+func TestHandleSubtitlesProfileRenamed(t *testing.T) {
+	srv, _, _ := subtitleServer(t)
 	for i := range srv.config.MetadataProfiles {
 		if srv.config.MetadataProfiles[i].Name == "Kids" {
 			srv.config.MetadataProfiles[i].Name = "Children"
 		}
-	}
-	if rec := subtitleRequest(srv, kidsStream, "/subtitles/movie/tt0000604.json"); rec.Code != http.StatusNotFound {
-		t.Fatalf("stream still bound to the old name: status %d, want 404", rec.Code)
 	}
 	if rec := subtitleRequest(srv, profileStream("Children"), "/subtitles/movie/tt0000604.json"); rec.Code != http.StatusNotFound {
 		t.Fatalf("renamed profile over the cap: status %d", rec.Code)
 	}
 	if rec := subtitleRequest(srv, profileStream("Children"), "/subtitles/movie/tt0000603.json"); rec.Code != http.StatusOK {
 		t.Fatalf("renamed profile within the cap: status %d", rec.Code)
-	}
-
-}
-
-// The global metadata switch turns metadata presentation off; it does not lift a
-// parental cap an administrator bound to a stream, and a binding that cannot be
-// resolved still gets nothing. Streams with no cap are unaffected and cost no lookups.
-func TestSubtitleCapsSurviveTheMetadataSwitch(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		stream *auth.Stream
-		target string
-		want   int
-	}{
-		{"capped binding, over the cap", kidsStream, "movie/tt0000604", http.StatusNotFound},
-		{"capped binding, within the cap", kidsStream, "movie/tt0000603", http.StatusOK},
-		{"capped binding, title nobody identifies", kidsStream, "movie/tt0000999", http.StatusNotFound},
-		{"capped binding, anime over the cap", kidsStream, "anime/kitsu:2:1", http.StatusNotFound},
-		{"binding to a missing profile", profileStream("Gone"), "movie/tt0000603", http.StatusNotFound},
-		{"uncapped profile", openStream, "movie/tt0000604", http.StatusOK},
-		{"no binding", noProfileStream, "movie/tt0000604", http.StatusOK},
-	} {
-		for _, enabled := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, metadata enabled=%v", tc.name, enabled), func(t *testing.T) {
-				srv, provider, up := subtitleServer(t)
-				srv.config.Metadata.Enabled = &enabled
-				rec := subtitleRequest(srv, tc.stream, "/subtitles/"+tc.target+".json")
-				if rec.Code != tc.want {
-					t.Fatalf("status %d, want %d", rec.Code, tc.want)
-				}
-				if tc.want == http.StatusNotFound && provider.calls() != 0 {
-					t.Fatalf("a denied request reached a provider (%d requests)", provider.calls())
-				}
-				if tc.stream == openStream || tc.stream == noProfileStream {
-					if n := len(up.all()); n != 0 {
-						t.Fatalf("an uncapped stream cost %d metadata lookups: %v", n, up.all())
-					}
-				}
-			})
-		}
-	}
-}
-
-// The shared profile resolution keeps its behaviour for every other caller.
-func TestMetadataProfileIn(t *testing.T) {
-	cfg := &config.Config{MetadataProfiles: []config.MetadataProfileConfig{{Name: "Default"}, {Name: "Kids"}}}
-	for _, tc := range []struct {
-		name       string
-		stream     *auth.Stream
-		want       string
-		unresolved bool
-	}{
-		{"bound", &auth.Stream{Username: "u", MetadataProfileName: " Kids "}, "Kids", false},
-		{"bound to a missing profile", &auth.Stream{Username: "u", MetadataProfileName: "Gone"}, "", true},
-		{"unbound", &auth.Stream{Username: "u"}, "", false},
-		{"no stream", nil, "", false},
-	} {
-		p, unresolved := metadataProfileIn(cfg, tc.stream)
-		if unresolved != tc.unresolved || (p == nil) != (tc.want == "") || p != nil && p.Name != tc.want {
-			t.Errorf("%s: got %v, %v", tc.name, p, unresolved)
-		}
-	}
-	if p, unresolved := metadataProfileIn(nil, &auth.Stream{MetadataProfileName: "Kids"}); p != nil || unresolved {
-		t.Error("a missing config must resolve to nothing, without a verdict")
 	}
 }
 
@@ -1095,22 +717,6 @@ func TestHandleSubtitlesCancellation(t *testing.T) {
 			t.Fatalf("status %d after %v", rec.Code, time.Since(start))
 		}
 	})
-	t.Run("during a context-aware lookup", func(t *testing.T) {
-		srv, provider, up := subtitleServer(t)
-		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-		defer cancel()
-		start := time.Now()
-		rec := subtitleRequestCtx(ctx, srv, unratedStream, "/subtitles/anime/kitsu:5:1.json") // Kitsu 5 stalls
-		if rec.Code != http.StatusNotFound || time.Since(start) > 3*time.Second {
-			t.Fatalf("status %d after %v", rec.Code, time.Since(start))
-		}
-		if provider.calls() != 0 || up.count("kitsu") == 0 {
-			t.Fatalf("provider calls %d, kitsu calls %d", provider.calls(), up.count("kitsu"))
-		}
-		if rec := subtitleRequest(srv, unratedStream, "/subtitles/anime/kitsu:1:1.json"); rec.Code != http.StatusOK {
-			t.Fatalf("capacity not released: %d", rec.Code)
-		}
-	})
 	t.Run("during a lookup that takes no context", func(t *testing.T) {
 		srv, provider, up := subtitleServer(t)
 		hold := make(chan struct{})
@@ -1125,9 +731,6 @@ func TestHandleSubtitlesCancellation(t *testing.T) {
 		}
 		if took := time.Since(start); took < 350*time.Millisecond {
 			t.Fatalf("returned after %v: the started lookup was abandoned while it still held its slot", took)
-		}
-		if n := up.count("tmdb"); n != 1 {
-			t.Fatalf("%d TMDB calls: a stage began after the cancellation (%v)", n, up.all())
 		}
 		if provider.calls() != 0 {
 			t.Fatal("a canceled request reached a provider")
@@ -1229,27 +832,6 @@ func TestWithSubtitlesLeavesTheBaseManifestAlone(t *testing.T) {
 	}
 }
 
-// CR8: a TVDB alias is resolved through TMDB's typed TV result and its external
-// ids, and no further once the request is done.
-func TestSubtitleTVDBAliasForCinemetaStopsWhenCanceled(t *testing.T) {
-	srv, provider, up := subtitleServer(t)
-	hold := make(chan struct{})
-	up.tmdbHold = hold // TMDB find waits, and takes no context
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(hold) }) }
-	t.Cleanup(release)
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	time.AfterFunc(300*time.Millisecond, release)
-	rec := subtitleRequestCtx(ctx, srv, profileStream("KidsCinemeta"), "/subtitles/series/tvdb:7301:1:1.json")
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status %d", rec.Code)
-	}
-	if up.count("tmdb /tv/") != 0 || up.count("cinemeta") != 0 || provider.calls() != 0 {
-		t.Fatalf("a stage began after the cancellation: %v (provider calls %d)", up.all(), provider.calls())
-	}
-}
-
 // CR6: an administrator saving a stream's metadata profile while its subtitle
 // requests are authorized. The stored stream is written under the manager's lock,
 // so the binding must be read under it too; run with -race.
@@ -1284,7 +866,7 @@ func TestSubtitleAuthorizationReadsTheBindingUnderTheManagerLock(t *testing.T) {
 	for range 4 {
 		readers.Go(func() {
 			for range 50 {
-				srv.subtitlesAllowed(context.Background(), srv.runtime(), stream, req) // either binding allows this title
+				srv.subtitlesAllowed(context.Background(), srv.runtime(), stream, "tok-kids", req) // either binding allows this title
 			}
 		})
 	}
@@ -1328,10 +910,10 @@ func TestSubtitleAuthorizationSurvivesConcurrentRenames(t *testing.T) {
 		readers.Go(func() {
 			for range 100 { // the authorization path itself, in a tight loop
 				rt := srv.runtime()
-				if srv.subtitlesAllowed(context.Background(), rt, stream, subtitles.Request{Type: "movie", ID: "tt0000604"}) {
+				if srv.subtitlesAllowed(context.Background(), rt, stream, "tok-kids", subtitles.Request{Type: "movie", ID: "tt0000604"}) {
 					t.Error("a title over the cap was allowed")
 				}
-				if !srv.subtitlesAllowed(context.Background(), rt, stream, subtitles.Request{Type: "movie", ID: "tt0000603"}) {
+				if !srv.subtitlesAllowed(context.Background(), rt, stream, "tok-kids", subtitles.Request{Type: "movie", ID: "tt0000603"}) {
 					t.Error("a title within the cap was denied")
 				}
 			}
@@ -1367,26 +949,357 @@ func TestSubtitleAuthorizationNeedsAStoredStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !srv.subtitlesAllowed(context.Background(), rt, stored, req) {
+	if !srv.subtitlesAllowed(context.Background(), rt, stored, "tok-open", req) {
 		t.Fatal("a stored stream bound to an uncapped profile was denied")
 	}
 	if err := srv.streamManager.DeleteStream("open"); err != nil {
 		t.Fatal(err)
 	}
-	if srv.subtitlesAllowed(context.Background(), rt, stored, req) {
+	if srv.subtitlesAllowed(context.Background(), rt, stored, "tok-open", req) {
 		t.Fatal("a stream deleted since it authenticated was allowed")
 	}
-	if srv.subtitlesAllowed(context.Background(), rt, &auth.Stream{Username: "ghost", Token: "tok-ghost"}, req) {
+	if srv.subtitlesAllowed(context.Background(), rt, &auth.Stream{Username: "ghost", Token: "tok-ghost"}, "tok-ghost", req) {
 		t.Fatal("a stream that is no record was allowed")
 	}
 	admin, err := srv.streamManager.AuthenticateToken("admin-token-0123456789", "admin", "admin-token-0123456789")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !srv.subtitlesAllowed(context.Background(), rt, admin, req) {
+	if !srv.subtitlesAllowed(context.Background(), rt, admin, adminToken, req) {
 		t.Fatal("the admin token's stream was denied")
 	}
 	if provider.calls() != 0 {
 		t.Fatal("authorization alone reached a provider")
+	}
+}
+
+// CR26: a configuration reload replaces every stream record. A request that
+// authenticated against the old record is still a valid stream and is judged by
+// the current one; a rotated token is not.
+func TestSubtitleAuthorizationSurvivesRecordReplacementAndNotRotation(t *testing.T) {
+	srv, _, _ := subtitleDispatch(t)
+	srv.config.LoadedPath = filepath.Join(t.TempDir(), "config.json")
+	rt := srv.runtime()
+	over := subtitles.Request{Type: "movie", ID: "tt0000604"}
+	within := subtitles.Request{Type: "movie", ID: "tt0000603"}
+	kids, err := srv.streamManager.AuthenticateToken("tok-kids", "admin", "admin-token-0123456789")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.streamManager.SetConfig(srv.config, nil) // the reload: new records for every stream
+	if cur, _ := srv.streamManager.AuthenticateToken("tok-kids", "admin", "admin-token-0123456789"); cur == kids {
+		t.Fatal("the reload kept the old record")
+	}
+	if !srv.subtitlesAllowed(context.Background(), rt, kids, "tok-kids", within) {
+		t.Error("a valid stream was denied because a reload replaced its record")
+	}
+	if srv.subtitlesAllowed(context.Background(), rt, kids, "tok-kids", over) {
+		t.Error("the replacement record's cap was not applied")
+	}
+	if _, err := srv.streamManager.RegenerateToken("kids"); err != nil {
+		t.Fatal(err)
+	}
+	if srv.subtitlesAllowed(context.Background(), rt, kids, "tok-kids", within) {
+		t.Error("a rotated token was still accepted")
+	}
+}
+
+// The administrator's token has no record: it is judged by the Default profile,
+// as for playback.
+func TestSubtitleAuthorizationAdminUsesTheDefaultProfile(t *testing.T) {
+	srv, _, _ := subtitleDispatch(t)
+	rt := srv.runtime()
+	admin, err := srv.streamManager.AuthenticateToken("admin-token-0123456789", "admin", "admin-token-0123456789")
+	if err != nil {
+		t.Fatal(err)
+	}
+	over := subtitles.Request{Type: "movie", ID: "tt0000604"}
+	if !srv.subtitlesAllowed(context.Background(), rt, admin, adminToken, over) {
+		t.Fatal("the uncapped Default profile denied the admin")
+	}
+	for i := range srv.config.MetadataProfiles {
+		if srv.config.MetadataProfiles[i].Name == "Default" {
+			srv.config.MetadataProfiles[i].MaxCertification = "13"
+		}
+	}
+	if srv.subtitlesAllowed(context.Background(), srv.runtime(), admin, adminToken, over) {
+		t.Fatal("the capped Default profile did not apply to the admin")
+	}
+	if !srv.subtitlesAllowed(context.Background(), srv.runtime(), admin, adminToken, subtitles.Request{Type: "movie", ID: "tt0000603"}) {
+		t.Fatal("the capped Default profile denied a title within the cap")
+	}
+}
+
+// B2: RegenerateToken rewrites Token on the very record AuthenticateToken handed
+// out. A request that authenticated with the old token must stay on it: it is
+// denied once that token is gone, without ever reading the new one, and the new
+// token authorizes as usual. rec is the stored record itself, not a replacement.
+func TestSubtitleAuthorizationDeniesATokenRotatedInPlace(t *testing.T) {
+	srv, _, provider := subtitleDispatch(t)
+	srv.config.LoadedPath = filepath.Join(t.TempDir(), "config.json")
+	rec, err := srv.streamManager.AuthenticateToken("tok-open", "admin", adminToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := srv.streamManager.RegenerateToken("open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Token != fresh {
+		t.Fatalf("the fixture must rotate the stored record the request holds: Token = %q", rec.Token)
+	}
+	serve := func(stream *auth.Stream, token string) int {
+		req := httptest.NewRequest(http.MethodGet, "/subtitles/movie/tt0000603.json", nil)
+		w := httptest.NewRecorder()
+		srv.handleSubtitles(w, req, stream, token)
+		return w.Code
+	}
+	if code := serve(rec, "tok-open"); code != http.StatusNotFound {
+		t.Fatalf("the request authenticated with the rotated-away token: status %d, want 404", code)
+	}
+	if provider.calls() != 0 {
+		t.Fatalf("a denied request reached a provider (%d requests)", provider.calls())
+	}
+	again, err := srv.streamManager.AuthenticateToken(fresh, "admin", adminToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := serve(again, fresh); code != http.StatusOK {
+		t.Fatalf("the new token: status %d, want 200", code)
+	}
+	if len(provider.resourceRequests()) != 1 {
+		t.Fatalf("the new token's lookup reached the provider %d times", len(provider.resourceRequests()))
+	}
+}
+
+// B2: rotating a token while requests are authorized must not race with them
+// (run with -race): the request's own token is all authorization reads.
+func TestSubtitleAuthorizationSurvivesConcurrentRotation(t *testing.T) {
+	srv, _, _ := subtitleDispatch(t)
+	srv.config.LoadedPath = filepath.Join(t.TempDir(), "config.json")
+	rec, err := srv.streamManager.AuthenticateToken("tok-kids", "admin", adminToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	var writer sync.WaitGroup
+	writer.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := srv.streamManager.RegenerateToken("kids"); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	var readers sync.WaitGroup
+	for range 4 {
+		readers.Go(func() {
+			for range 100 {
+				if srv.subtitlesAllowed(context.Background(), srv.runtime(), rec, "tok-kids", subtitles.Request{Type: "movie", ID: "tt0000604"}) {
+					t.Error("a title over the cap was allowed")
+				}
+			}
+		})
+	}
+	readers.Wait()
+	close(stop)
+	writer.Wait()
+}
+
+// B4: a lookup that takes no context runs to its own end, but once the request is
+// canceled no further metadata stage may start: what the held request goes on to
+// name (a movie, a series) is not looked up. The held lookups are released only
+// after the cancellation, and the admission slot comes back once the request is out.
+func TestHandleSubtitlesCancellationStartsNoFurtherMetadataStage(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target string
+		holdAt string // the TMDB path prefix held
+		parked int    // requests that wait there
+		want   []string
+		never  string // a request that must never be made
+	}{
+		{"movie, held in Find", "movie/tt0000603", "", 1, []string{"tmdb /find/tt0000603"}, "tmdb /movie/603"},
+		{"series, held in Find", "series/tt0000700:1:2", "", 1, []string{"tmdb /find/tt0000700"}, "tmdb /tv/700"},
+		{"movie, held in the detail batch", "movie/tt0000603", "/movie/603/", 3, nil, "tmdb /movie/603/release_dates"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, provider, up := subtitleServer(t)
+			hold := make(chan struct{})
+			up.tmdbHold, up.tmdbHoldAt, up.held = hold, tc.holdAt, make(chan struct{}, 8)
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(hold) }) }
+			t.Cleanup(release) // the stub ignores cancellation, so a failed assertion must still let it go
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- subtitleRequestCtx(ctx, srv, kidsStream, "/subtitles/"+tc.target+".json") }()
+			for range tc.parked {
+				select {
+				case <-up.held:
+				case <-time.After(10 * time.Second):
+					t.Fatalf("the lookup never reached the held stage: %v", up.all())
+				}
+			}
+			cancel()
+			release()
+			var rec *httptest.ResponseRecorder
+			select {
+			case rec = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the request did not finish after the held lookups were released")
+			}
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("status %d", rec.Code)
+			}
+			for _, call := range up.all() {
+				if call == tc.never {
+					t.Errorf("a metadata stage began after the cancellation: %s (trace %v)", call, up.all())
+				}
+				if tc.want != nil && !slices.Contains(tc.want, call) {
+					t.Errorf("unexpected request %s (trace %v)", call, up.all())
+				}
+			}
+			if tc.want != nil && len(up.all()) != len(tc.want) {
+				t.Errorf("trace %v, want exactly %v", up.all(), tc.want)
+			}
+			if provider.calls() != 0 {
+				t.Fatalf("a canceled request reached a provider (%d requests)", provider.calls())
+			}
+			if rec := subtitleRequest(srv, kidsStream, "/subtitles/movie/tt0000603.json"); rec.Code != http.StatusOK {
+				t.Fatalf("an uncancelled request after it: status %d, capacity not recovered", rec.Code)
+			}
+		})
+	}
+}
+
+// sqlProbe lets a test watch, and hold, the production stores' SQL. The function
+// is registered before the package's database opens (every connection needs it)
+// and does nothing unless a test installs a probe and views that call it.
+var sqlProbe atomic.Pointer[func(tag string)]
+
+func init() {
+	sqlite.MustRegisterScalarFunction("sn_probe", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		if fn := sqlProbe.Load(); fn != nil {
+			(*fn)(args[0].(string))
+		}
+		return int64(1), nil
+	})
+}
+
+// probeTable puts a view named like table over it, so every row the production
+// query reads from it passes through sn_probe(tag). It returns the undo.
+func probeTable(t *testing.T, db *sql.DB, table, tag string) {
+	t.Helper()
+	for _, stmt := range []string{
+		"ALTER TABLE " + table + " RENAME TO " + table + "_real",
+		"CREATE VIEW " + table + " AS SELECT * FROM " + table + "_real WHERE sn_probe('" + tag + "', rowid) = 1",
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, stmt := range []string{"DROP VIEW " + table, "ALTER TABLE " + table + "_real RENAME TO " + table} {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Errorf("%s: %v", stmt, err) // the package's shared database would stay broken
+			}
+		}
+	})
+}
+
+// B4: the anime-lists lookup and Kitsu's persistent cache are SQL reads that take
+// no context. When the request is canceled while the lookup is held, the
+// request must not go on to start the cache read (or anything after it); the
+// lookup still finishes, the slot comes back, and an uncancelled anime request
+// still resolves through both reads.
+func TestHandleSubtitlesCancellationAfterTheAnimeMappingQueryStartsNoCacheQuery(t *testing.T) {
+	srv, provider, up := subtitleServer(t)
+	mgr, err := persistence.GetManager(testDataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := mgr.MetadataCacheStore()
+	metacache.New(store, "kitsu").Put("/anime/49016?include=mappings", []byte(`{"data":{"id":"49016","attributes":{"canonicalTitle":"A","ageRating":"G","showType":"TV"}}}`), time.Hour)
+	// A cache of its own: the seeding one holds the body in memory and would never read it back.
+	srv.kitsuClient = kitsu.NewClientWithCache(&http.Client{}, metacache.New(store, "kitsu"))
+	srv.kitsuClient.BaseURL = "http://127.0.0.1:1" // unreachable: any request that gets this far fails the counts below
+
+	db, err := sql.Open("sqlite", filepath.Join(testDataDir, "streamnzb.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	probeTable(t, db, "metadata_cache", "cache")
+	probeTable(t, db, "anime_mappings", "mapping")
+
+	var mu sync.Mutex
+	var seen []string
+	started := make(chan struct{})
+	hold := make(chan struct{})
+	var holdOnce, startOnce, releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(hold) }) }
+	t.Cleanup(release) // a failed assertion must still let the held query go
+	probe := func(tag string) {
+		mu.Lock()
+		seen = append(seen, tag)
+		mu.Unlock()
+		if tag == "mapping" {
+			holdOnce.Do(func() {
+				startOnce.Do(func() { close(started) })
+				<-hold
+			})
+		}
+	}
+	sqlProbe.Store(&probe)
+	t.Cleanup(func() { sqlProbe.Store(nil) })
+	queries := func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(seen) }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- subtitleRequestCtx(ctx, srv, kidsStream, "/subtitles/anime/kitsu:49016:1.json") }()
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the request never reached the anime mapping query: %v", queries())
+	}
+	cancel()
+	release()
+	var rec *httptest.ResponseRecorder
+	select {
+	case rec = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the request did not finish after the held query was released")
+	}
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if got := queries(); !slices.Equal(got, []string{"mapping"}) {
+		t.Errorf("SQL reads %v, want only the mapping query: nothing may start after the cancellation", got)
+	}
+	if calls := up.all(); len(calls) != 0 {
+		t.Errorf("metadata requests after the cancellation: %v", calls)
+	}
+	if provider.calls() != 0 {
+		t.Fatalf("a canceled request reached a provider (%d requests)", provider.calls())
+	}
+
+	// Capacity is back, and an uncancelled request still reads the mapping, then the cache.
+	srv.kitsuClient = kitsu.NewClientWithCache(&http.Client{}, metacache.New(store, "kitsu")) // an empty memory layer again
+	srv.kitsuClient.BaseURL = "http://127.0.0.1:1"
+	mu.Lock()
+	seen = nil
+	mu.Unlock()
+	if rec := subtitleRequest(srv, kidsStream, "/subtitles/anime/kitsu:49016:1.json"); rec.Code != http.StatusOK {
+		t.Fatalf("an uncancelled anime request: status %d", rec.Code)
+	}
+	if got := queries(); !slices.Equal(got, []string{"mapping", "cache"}) {
+		t.Errorf("SQL reads %v, want the mapping query then the cache query", got)
 	}
 }
