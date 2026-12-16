@@ -58,25 +58,25 @@ function ResultRow({ result, expanded, onToggle }) {
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="truncate font-mono text-xs text-foreground">{result.title}</div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge variant={result.fetch ? "default" : "destructive"} className="h-5 text-[10px] font-normal">
+            <Badge variant={result.fetch ? "default" : "destructive"} className="h-5 text-xs font-normal">
               {result.fetch ? "Offered" : "Rejected"}
             </Badge>
             <span className={cn(
               "font-mono text-xs tabular-nums",
-              result.rank > 0 ? "text-emerald-600 dark:text-emerald-500" : result.rank < 0 ? "text-destructive" : "text-muted-foreground",
+              result.rank > 0 ? "text-success" : result.rank < 0 ? "text-destructive" : "text-muted-foreground",
             )}>
               {formatScore(result.rank)}
             </span>
             {result.resolution && result.resolution !== "unknown" && (
-              <Badge variant="outline" className="h-5 text-[10px] font-normal">{result.resolution}</Badge>
+              <Badge variant="outline" className="h-5 text-xs font-normal">{result.resolution}</Badge>
             )}
             {(result.matched || []).map((m) => (
-              <Badge key={m.name} variant="outline" className="h-5 border-primary/40 text-[10px] font-normal text-primary">
+              <Badge key={m.name} variant="outline" className="h-5 border-primary/40 text-xs font-normal text-primary">
                 {m.name} {formatScore(m.score)}
               </Badge>
             ))}
             {typeof result.title_ratio === "number" && result.title_ratio > 0 && (
-              <Badge variant="outline" className="h-5 text-[10px] font-normal">
+              <Badge variant="outline" className="h-5 text-xs font-normal">
                 {Math.round(result.title_ratio * 100)}% title match
               </Badge>
             )}
@@ -84,7 +84,7 @@ function ResultRow({ result, expanded, onToggle }) {
           {!result.fetch && result.rejections?.length > 0 && (
             <div className="flex flex-wrap gap-1">
               {result.rejections.map((reason, i) => (
-                <span key={i} className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] text-destructive">
+                <span key={i} className="rounded-sm bg-destructive/10 px-1.5 py-0.5 text-xs text-destructive">
                   {reasonLabel(reason)}
                 </span>
               ))}
@@ -106,7 +106,7 @@ function ResultRow({ result, expanded, onToggle }) {
                     <div
                       className={cn(
                         "absolute inset-y-0 rounded-full",
-                        clause.rank >= 0 ? "left-1/2 bg-emerald-500/70" : "right-1/2 bg-destructive/70",
+                        clause.rank >= 0 ? "left-1/2 bg-success/70" : "right-1/2 bg-destructive/70",
                       )}
                       style={{ width: `${(Math.abs(clause.rank) / peak) * 50}%` }}
                     />
@@ -114,7 +114,7 @@ function ResultRow({ result, expanded, onToggle }) {
                   </div>
                   <span className={cn(
                     "w-16 shrink-0 text-right font-mono text-xs tabular-nums",
-                    clause.rank > 0 ? "text-emerald-600 dark:text-emerald-500" : clause.rank < 0 ? "text-destructive" : "text-muted-foreground",
+                    clause.rank > 0 ? "text-success" : clause.rank < 0 ? "text-destructive" : "text-muted-foreground",
                   )}>
                     {formatScore(clause.rank)}
                   </span>
@@ -131,13 +131,13 @@ function ResultRow({ result, expanded, onToggle }) {
 
           {result.skipped_rules?.length > 0 && (
             <div className="mt-3 space-y-1 border-t border-border/60 pt-2">
-              <p className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+              <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 <SkipForward className="h-3 w-3" /> Not judged here
               </p>
               {result.skipped_rules.map((note, i) => (
-                <p key={i} className="text-[11px] text-muted-foreground">{note}</p>
+                <p key={i} className="text-xs text-muted-foreground">{note}</p>
               ))}
-              <p className="max-w-prose pt-0.5 text-[11px] text-muted-foreground/80">
+              <p className="max-w-prose pt-0.5 text-xs text-muted-foreground/80">
                 A release name carries no file measurements and no availability record, so these rules are skipped —
                 exactly as they would be for any release that has never been probed or reported.
               </p>
@@ -229,7 +229,7 @@ export function ProfilePreview({
               onChange={(e) => onSampleInputChange(e.target.value)}
               rows={5}
               spellCheck={false}
-              className="w-full resize-y rounded-md border border-input bg-background p-2.5 font-mono text-xs leading-relaxed focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+              className="w-full resize-y rounded-md border border-input bg-background p-3 font-mono text-xs leading-relaxed focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
               aria-label="Release names"
             />
           </SettingBlock>
@@ -294,23 +294,23 @@ export function ProfilePreview({
 
         {ordered.length > 0 && aggregates?.length > 0 && (
           <div className="space-y-2 rounded-lg border border-border/60 bg-card/40 px-3 py-2.5">
-            <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+            <p className="eyebrow">
               Result-set conditions
             </p>
             {groupAggregates(aggregates).map((group, i) => (
               <div key={i} className="space-y-0.5">
-                <code className="block font-mono text-[11px] text-foreground">{group.source}</code>
+                <code className="block font-mono text-xs text-foreground">{group.source}</code>
                 {group.reports.map((agg, j) => (
                   <div key={j} className={cn("space-y-0.5", agg.release && "pl-3")}>
                     <div className="flex flex-wrap items-baseline gap-x-2">
                       {agg.release && (
-                        <span className="truncate font-mono text-[10px] text-muted-foreground">
+                        <span className="truncate font-mono text-xs text-muted-foreground">
                           for {agg.release}
                         </span>
                       )}
                       <span className={cn(
-                        "text-[11px]",
-                        !agg.known || agg.count === 0 ? "text-muted-foreground" : "text-emerald-600 dark:text-emerald-500",
+                        "text-xs",
+                        !agg.known || agg.count === 0 ? "text-muted-foreground" : "text-success",
                       )}>
                         {!agg.known
                           ? "cannot be judged from these releases"
@@ -320,13 +320,13 @@ export function ProfilePreview({
                       </span>
                     </div>
                     {(agg.matched || []).map((title, k) => (
-                      <p key={k} className="truncate pl-3 font-mono text-[10px] text-muted-foreground/80">{title}</p>
+                      <p key={k} className="truncate pl-3 font-mono text-xs text-muted-foreground/80">{title}</p>
                     ))}
                   </div>
                 ))}
               </div>
             ))}
-            <p className="max-w-prose pt-0.5 text-[11px] text-muted-foreground/80">
+            <p className="max-w-prose pt-0.5 text-xs text-muted-foreground/80">
               Counted over the whole set before any rule fires — these are the values count(), exists() and
               none() read. A question comparing against current.* is counted once per release, so it is
               listed from each release's own point of view.

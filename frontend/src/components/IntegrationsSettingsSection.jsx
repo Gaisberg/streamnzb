@@ -12,6 +12,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { EnvOverrideIndicator } from "@/components/EnvOverrideIndicator"
 import { useFieldAutoSave } from '@/hooks/useFieldAutoSave'
 import { cn, copyToClipboard } from "@/lib/utils"
+import { SETTING_ROW_GRID } from "@/lib/settingsLayout"
 
 // Every card here hands StreamNZB's own resources to another application: the
 // proxy shares the provider pool with a download client, the Newznab endpoint
@@ -32,7 +33,10 @@ const FIELD_CARD = Object.fromEntries(
   Object.entries(CARD_FIELDS).flatMap(([card, fields]) => fields.map((field) => [field, card]))
 )
 
-function pickInitialValues(values = {}) {
+function pickInitialValues(input) {
+  // config is null until the first load lands, e.g. on a reload straight onto
+  // this page; a default parameter only covers undefined.
+  const values = input ?? {}
   return {
     proxy_enabled: values.proxy_enabled !== false,
     proxy_port: Number(values.proxy_port ?? 1119),
@@ -62,14 +66,16 @@ function EndpointAddress({ label, value, hint }) {
   }
   return (
     <SettingsCardBlock>
-      <div className="text-sm font-medium">{label}</div>
+      <div className="space-y-1">
+        <div className="text-sm font-medium">{label}</div>
+        {hint ? <p className="max-w-prose text-xs text-muted-foreground">{hint}</p> : null}
+      </div>
       <div className="flex items-center gap-2">
-        <code className="block min-w-0 flex-1 break-all rounded bg-muted px-2.5 py-1.5 text-[11px] leading-5">{value}</code>
-        <Button type="button" variant="ghost" size="icon" onClick={copy} className="h-8 w-8 shrink-0" aria-label={`Copy ${label}`}>
+        <code className="block min-w-0 flex-1 break-all rounded-sm bg-muted px-2.5 py-1.5 text-xs leading-5">{value}</code>
+        <Button type="button" variant="ghost" size="icon-sm" onClick={copy} className="shrink-0" aria-label={`Copy ${label}`}>
           {copied ? <Check className="h-3.5 w-3.5" /> : <Clipboard className="h-3.5 w-3.5" />}
         </Button>
       </div>
-      {hint ? <p className="max-w-prose text-xs text-muted-foreground">{hint}</p> : null}
     </SettingsCardBlock>
   )
 }
@@ -162,8 +168,8 @@ export const IntegrationsSettingsSection = React.memo(function IntegrationsSetti
       : null
   )
 
-  const controlWideClass = "w-full min-w-0 sm:max-w-xs"
-  const controlMediumClass = "w-full min-w-0 sm:max-w-40"
+  const controlWideClass = "w-full min-w-0"
+  const controlMediumClass = "w-full min-w-0"
 
   return (
     <Form {...form}>
@@ -190,26 +196,26 @@ export const IntegrationsSettingsSection = React.memo(function IntegrationsSetti
             {/* Hand-built rather than FormSettingRow: the control is an input
                 plus a button, and the label must point at the input. */}
             <FormField control={control} name="newznab_api_key" render={({ field }) => (
-              <FormItem className="space-y-0 px-4 py-3 sm:px-6 sm:py-4">
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
-                  <FormLabel className="min-w-0 text-sm font-medium sm:flex-1">API Key</FormLabel>
-                  <div className={cn('flex items-center gap-2', controlWideClass)}>
-                    <FormControl><Input className="h-9 w-full min-w-0" {...field} onBlur={blurCommit(field, 'newznab_api_key')} /></FormControl>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="icon"
-                      className="h-9 w-9 shrink-0"
-                      disabled={savingField === 'newznab_api_key'}
-                      onClick={() => setConfirmNewznabReroll(true)}
-                      aria-label="Generate a new Newznab API key"
-                    >
-                      {savingField === 'newznab_api_key' ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-                    </Button>
-                  </div>
+              <FormItem className={cn('space-y-0 px-4 py-3 sm:px-6 sm:py-4', SETTING_ROW_GRID)}>
+                <div className="min-w-0 space-y-1">
+                  <FormLabel className="text-sm font-medium">API Key</FormLabel>
+                  <FormDescription className="max-w-prose text-xs">The only credential the endpoint accepts, generated on first start. Rerolling takes effect at once — anything still using the old key stops working until it gets the new one.</FormDescription>
+                  <FormMessage className="text-xs" />
                 </div>
-                <FormDescription className="mt-1.5 max-w-prose text-xs">The only credential the endpoint accepts, generated on first start. Rerolling takes effect at once — anything still using the old key stops working until it gets the new one.</FormDescription>
-                <FormMessage className="mt-1.5 text-xs" />
+                <div className={cn('flex items-center gap-2', controlWideClass)}>
+                  <FormControl><Input className="w-full min-w-0" {...field} onBlur={blurCommit(field, 'newznab_api_key')} /></FormControl>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    className="shrink-0"
+                    disabled={savingField === 'newznab_api_key'}
+                    onClick={() => setConfirmNewznabReroll(true)}
+                    aria-label="Generate a new Newznab API key"
+                  >
+                    {savingField === 'newznab_api_key' ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+                  </Button>
+                </div>
               </FormItem>
             )} />
           </SettingsCard>
@@ -244,17 +250,17 @@ export const IntegrationsSettingsSection = React.memo(function IntegrationsSetti
             />
             <FormSettingRow control={control} name="proxy_host" label="Bind Host" description="Which local address the proxy server should bind to.">
               {(field) => (
-                <Input placeholder="0.0.0.0" disabled={!proxyEnabled} className={`h-9 ${controlWideClass}`} {...field} onBlur={blurCommit(field, 'proxy_host')} />
+                <Input placeholder="0.0.0.0" disabled={!proxyEnabled} className={`${controlWideClass}`} {...field} onBlur={blurCommit(field, 'proxy_host')} />
               )}
             </FormSettingRow>
             <FormSettingRow control={control} name="proxy_port" label="Port" description="The port other apps use when connecting to the local NNTP proxy.">
               {(field) => (
-                <Input type="number" disabled={!proxyEnabled} className={`h-9 ${controlMediumClass}`} {...field} onChange={e => field.onChange(e.target.valueAsNumber)} onBlur={blurCommit(field, 'proxy_port')} />
+                <Input type="number" disabled={!proxyEnabled} className={`${controlMediumClass}`} {...field} onChange={e => field.onChange(e.target.valueAsNumber)} onBlur={blurCommit(field, 'proxy_port')} />
               )}
             </FormSettingRow>
             <FormSettingRow control={control} name="proxy_auth_user" label="Proxy Username" description="Optional username clients must provide when using the proxy.">
               {(field) => (
-                <Input disabled={!proxyEnabled} className={`h-9 ${controlWideClass}`} {...field} onBlur={blurCommit(field, 'proxy_auth_user')} />
+                <Input disabled={!proxyEnabled} className={`${controlWideClass}`} {...field} onBlur={blurCommit(field, 'proxy_auth_user')} />
               )}
             </FormSettingRow>
             <FormSettingRow control={control} name="proxy_auth_pass" label="Proxy Password" description="Optional password clients must provide when using the proxy.">
@@ -304,12 +310,12 @@ export const IntegrationsSettingsSection = React.memo(function IntegrationsSetti
             />
             <FormSettingRow control={control} name="nfs_host" label="Bind Host" description="Which local address the export binds to. A LAN or VPN address is the sensible choice.">
               {(field) => (
-                <Input placeholder="0.0.0.0" disabled={!nfsEnabled} className={`h-9 ${controlWideClass}`} {...field} onBlur={blurCommit(field, 'nfs_host')} />
+                <Input placeholder="0.0.0.0" disabled={!nfsEnabled} className={`${controlWideClass}`} {...field} onBlur={blurCommit(field, 'nfs_host')} />
               )}
             </FormSettingRow>
             <FormSettingRow control={control} name="nfs_port" label="Port" description="TCP port for both the MOUNT and NFS programs. Linux and macOS clients are told it in the mount options; Windows asks port 111, which is answered alongside whenever it can be bound.">
               {(field) => (
-                <Input type="number" disabled={!nfsEnabled} className={`h-9 ${controlMediumClass}`} {...field} onChange={e => field.onChange(e.target.valueAsNumber)} onBlur={blurCommit(field, 'nfs_port')} />
+                <Input type="number" disabled={!nfsEnabled} className={`${controlMediumClass}`} {...field} onChange={e => field.onChange(e.target.valueAsNumber)} onBlur={blurCommit(field, 'nfs_port')} />
               )}
             </FormSettingRow>
           </SettingsCard>
@@ -334,7 +340,7 @@ export const IntegrationsSettingsSection = React.memo(function IntegrationsSetti
             />
             <FormSettingRow control={control} name="sabnzbd_complete_dir" label="Complete Directory" description="Where the Radarr or Sonarr host has the NFS export mounted. Completed downloads are reported as paths under it.">
               {(field) => (
-                <Input placeholder="/mnt/streamnzb" disabled={!sabnzbdEnabled} className={`h-9 ${controlWideClass}`} {...field} onBlur={blurCommit(field, 'sabnzbd_complete_dir')} />
+                <Input placeholder="/mnt/streamnzb" disabled={!sabnzbdEnabled} className={`${controlWideClass}`} {...field} onBlur={blurCommit(field, 'sabnzbd_complete_dir')} />
               )}
             </FormSettingRow>
           </SettingsCard>

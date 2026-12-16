@@ -171,8 +171,8 @@ export const StatisticsPage = memo(function StatisticsPage({ view = 'overview' }
     <Button
       type="button"
       variant="ghost"
-      size="icon"
-      className="h-7 w-7 text-muted-foreground hover:text-destructive"
+      size="icon-sm"
+      className="text-muted-foreground hover:text-destructive"
       title={`Delete statistics for ${row.name} in selected range`}
       aria-label={`Delete statistics for ${row.name}`}
       onClick={() => setDeleteTarget({ type, name: row.name })}

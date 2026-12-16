@@ -6,6 +6,7 @@ import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/ca
 import { FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form"
 import { CircleHelp } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { SETTING_ROW_GRID } from "@/lib/settingsLayout"
 
 // The settings vocabulary, shared so every page reads the same way: a label on
 // the left, its control on the right, and the explanation underneath rather
@@ -43,7 +44,7 @@ export function SettingGroup({ title, badge, description, actions, children, cla
       {(title || actions) && (
         <div className="flex flex-wrap items-center gap-2">
           {title && (
-            <h4 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">{title}</h4>
+            <h4 className="eyebrow">{title}</h4>
           )}
           {badge}
           <div className="flex-1" />
@@ -56,19 +57,19 @@ export function SettingGroup({ title, badge, description, actions, children, cla
   )
 }
 
-// SettingRow is one setting: label left, control right, description below.
+// SettingRow is one setting: label and description left, control right.
 export function SettingRow({ label, badge, hint, description, htmlFor, children, className }) {
   return (
-    <div className={cn("border-b border-border/50 p-3 last:border-b-0", className)}>
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-        <div className="flex min-w-0 items-center gap-1.5 sm:flex-1">
-          <Label htmlFor={htmlFor} className="text-sm font-normal">{label}</Label>
+    <div className={cn("border-b border-border/50 p-3 last:border-b-0", SETTING_ROW_GRID, className)}>
+      <div className="min-w-0 space-y-1">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Label htmlFor={htmlFor} className="text-sm font-medium">{label}</Label>
           {badge}
           {hint && <Hint>{hint}</Hint>}
         </div>
-        <div className="shrink-0">{children}</div>
+        {description && <p className="max-w-prose text-xs text-muted-foreground">{description}</p>}
       </div>
-      {description && <p className="mt-2 max-w-prose text-xs text-muted-foreground">{description}</p>}
+      <div className="min-w-0 sm:justify-self-end">{children}</div>
     </div>
   )
 }
@@ -151,16 +152,18 @@ export function FormSettingRow({ control, name, label, badge, description, stack
       control={control}
       name={name}
       render={({ field }) => (
-        <FormItem className={cn("space-y-0 px-4 py-3 sm:px-6 sm:py-4", className)}>
-          <div className={cn("flex flex-col gap-2", !stacked && "sm:flex-row sm:items-center sm:justify-between sm:gap-6")}>
-            <FormLabel className="flex min-w-0 items-center gap-1.5 text-sm font-medium sm:flex-1">
+        <FormItem className={cn("space-y-0 px-4 py-3 sm:px-6 sm:py-4", stacked ? "flex flex-col gap-2" : SETTING_ROW_GRID, className)}>
+          <div className="min-w-0 space-y-1">
+            <FormLabel className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
               {label}
               {badge}
             </FormLabel>
+            {description && <FormDescription className="max-w-prose text-xs">{description}</FormDescription>}
+            <FormMessage className="text-xs" />
+          </div>
+          <div className="flex min-w-0 sm:justify-end">
             <FormControl>{children(field)}</FormControl>
           </div>
-          {description && <FormDescription className="mt-1.5 max-w-prose text-xs">{description}</FormDescription>}
-          <FormMessage className="mt-1.5 text-xs" />
         </FormItem>
       )}
     />
@@ -213,7 +216,7 @@ export function ScoreInput({ value, onCommit, className, ...props }) {
       onCommit={onCommit}
       step={100}
       className={cn(
-        n > 0 && "text-emerald-600 dark:text-emerald-500",
+        n > 0 && "text-success",
         n < 0 && "text-destructive",
         className,
       )}

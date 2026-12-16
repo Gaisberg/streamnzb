@@ -1,4 +1,3 @@
-import { Activity, Database, Gauge, Globe } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { formatCount, formatMb, formatPercent } from "@/lib/statistics"
 import { MeterCell, NoSamples, ShareBar, SortableTable, StatGrid, StatTile } from "./parts"
@@ -58,17 +57,15 @@ export function ProvidersTab({ rows, summary, actions }) {
   return (
     <div className="flex flex-col gap-4 md:gap-6">
       <StatGrid className="xl:grid-cols-4">
-        <StatTile icon={Database} label="Downloaded" value={formatMb(summary.downloadedMb)} detail={`${summary.active} of ${summary.count} providers served data`} />
+        <StatTile label="Downloaded" value={formatMb(summary.downloadedMb)} detail={`${summary.active} of ${summary.count} providers served data`} />
         <StatTile
-          icon={Activity}
           label="Article availability"
           value={formatPercent(summary.availabilityPercent)}
           detail={summary.articles > 0 ? `${formatCount(summary.articlesMissing)} missing of ${formatCount(summary.articles)}` : 'No articles fetched'}
           hint="Share of article requests that the asked provider could serve."
         />
-        <StatTile icon={Gauge} label="Peak speed" value={summary.peakMbps > 0 ? `${summary.peakMbps.toFixed(1)} Mbps` : '—'} detail="Fastest single provider" hint={PEAK_HINT} />
+        <StatTile label="Peak speed" value={summary.peakMbps > 0 ? `${summary.peakMbps.toFixed(1)} Mbps` : '—'} detail="Fastest single provider" hint={PEAK_HINT} />
         <StatTile
-          icon={Globe}
           label="Top provider"
           value={summary.top ? formatPercent(summary.top.sharePercent, 0) : '—'}
           detail={summary.top ? `of traffic via ${summary.top.name}` : 'No traffic in range'}

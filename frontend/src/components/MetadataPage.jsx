@@ -188,8 +188,8 @@ function CatalogBadges({ def }) {
   const source = def.source_label || PROVIDER_LABELS[def.provider] || def.provider
   return (
     <span className="flex flex-wrap items-center gap-1">
-      <Badge variant="outline" className={cn("shrink-0 border px-2 text-[10px] font-medium", sourceBadgeClass(source, source))}>{source}</Badge>
-      <Badge variant="outline" className="shrink-0 text-[10px] capitalize">{def.type}</Badge>
+      <Badge variant="outline" className={cn("shrink-0 border px-2 text-xs font-medium", sourceBadgeClass(source, source))}>{source}</Badge>
+      <Badge variant="outline" className="shrink-0 text-xs capitalize">{def.type}</Badge>
     </span>
   )
 }
@@ -352,7 +352,7 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
                             <div className="flex min-w-0 items-center gap-1">
                               <Input
                                 autoFocus
-                                className="h-7 max-w-sm text-sm"
+                                className="h-8 max-w-sm text-sm"
                                 value={editingExternalName}
                                 onChange={(e) => setEditingExternalName(e.target.value)}
                                 onKeyDown={(e) => {
@@ -361,17 +361,17 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
                                 }}
                                 aria-label={`Rename ${def.name}`}
                               />
-                              <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0" onClick={() => finishRenameExternalCatalog(def.id)} aria-label={`Save ${def.name}`}>
+                              <Button type="button" variant="ghost" size="icon-sm" className="shrink-0" onClick={() => finishRenameExternalCatalog(def.id)} aria-label={`Save ${def.name}`}>
                                 <Check className="h-3.5 w-3.5" />
                               </Button>
-                              <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-muted-foreground" onClick={cancelRenameExternalCatalog} aria-label="Cancel rename">
+                              <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" onClick={cancelRenameExternalCatalog} aria-label="Cancel rename">
                                 <X className="h-3.5 w-3.5" />
                               </Button>
                             </div>
                           ) : (
                             <div className="flex min-w-0 items-center gap-1">
                               <span className="truncate text-sm font-medium">{def.name}</span>
-                              <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground" onClick={() => startRenameExternalCatalog(externalRows.find((source) => source.id === def.id))} aria-label={`Rename ${def.name}`}>
+                              <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground hover:text-foreground" onClick={() => startRenameExternalCatalog(externalRows.find((source) => source.id === def.id))} aria-label={`Rename ${def.name}`}>
                                 <Pencil className="h-3.5 w-3.5" />
                               </Button>
                             </div>
@@ -382,8 +382,8 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
                       <Button
                         type="button"
                         variant="ghost"
-                        size="icon"
-                        className="h-8 w-8 shrink-0 text-muted-foreground hover:text-destructive"
+                        size="icon-sm"
+                        className="shrink-0 text-muted-foreground hover:text-destructive"
                         onClick={() => removeCatalog(id)}
                         aria-label={`Remove ${def.name}`}
                       >
@@ -500,7 +500,7 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
                   }}
                 />
               </div>
-              <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5">
+              <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2.5">
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
                 <p className="text-xs text-muted-foreground">
                   The limit only applies to streams bound to this profile. A stream with no metadata profile is
@@ -516,7 +516,7 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
         <CardHeader className="pb-3">
           <CardTitle className="text-base font-semibold">Sources &amp; language</CardTitle>
         </CardHeader>
-        <CardContent className="space-y-5">
+        <CardContent className="space-y-6">
           <div className="grid gap-4 lg:grid-cols-3">
             {MEDIA_SOURCES.map((def) => {
               const rows = sourceRows(draft, def)
@@ -566,7 +566,7 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
             <Label htmlFor="metadata-poster-url" className="text-sm">Poster overlay URL</Label>
             <Input
               id="metadata-poster-url"
-              className="h-9 w-full font-mono text-xs"
+              className="w-full font-mono text-xs"
               value={draft.poster_url_pattern || ""}
               onChange={(e) => {
                 const value = e.target.value
@@ -642,7 +642,7 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
                 </p>
               </div>
               {sourceAlreadyAdded && (
-                <p className="flex min-w-0 items-start gap-2 text-xs text-amber-500">
+                <p className="flex min-w-0 items-start gap-2 text-xs text-warning">
                   <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   This source is already added to the profile. Checking it again lists its rows, with the ones
                   you already have marked.
@@ -721,7 +721,7 @@ function KeySaveStatus({ status }) {
   }
   if (status.state === "saved") {
     return (
-      <p className="flex items-center gap-1.5 text-xs text-emerald-500">
+      <p className="flex items-center gap-1.5 text-xs text-success">
         <Check className="h-3.5 w-3.5" /> Saved.
       </p>
     )
@@ -801,8 +801,8 @@ export function MetadataPage({ config, onPersist, isSaving, saveStatus }) {
       </PageIntro>
 
       {profiles.length > 0 && !anyInUse && (
-        <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3.5 py-2.5">
-          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+        <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2.5">
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
           <p className="text-xs text-muted-foreground">
             No stream is bound to any of these profiles, so no catalogs or metadata are served. Bind a profile
             to a stream on the Streams page.
@@ -831,7 +831,7 @@ export function MetadataPage({ config, onPersist, isSaving, saveStatus }) {
           />
         )}
       >
-        <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5">
+        <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2.5">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
           <p className="text-xs text-muted-foreground">
             Clients cache the addon manifest — after changing a profile&apos;s catalogs, refresh or
@@ -855,7 +855,7 @@ export function MetadataPage({ config, onPersist, isSaving, saveStatus }) {
           <ChevronRight className={cn("h-4 w-4 shrink-0 text-muted-foreground transition-transform", keysOpen && "rotate-90")} />
         </button>
         {keysOpen && (
-          <CardContent className="space-y-5 border-t border-border pt-4">
+          <CardContent className="space-y-6 border-t border-border pt-4">
             <p className="text-xs text-muted-foreground">
               Stored server-side and never shown back, so these start blank even when a key is saved.
               Leaving a field blank keeps the stored key. Each key is verified against its provider as
@@ -931,7 +931,7 @@ export function MetadataPage({ config, onPersist, isSaving, saveStatus }) {
               </p>
               <KeySaveStatus status={keyStatus.mdblist} />
             </div>
-            <p className="rounded-md border border-border/60 bg-muted/20 px-3 py-2.5 text-[11px] leading-relaxed text-muted-foreground/80">
+            <p className="rounded-md border border-border/60 bg-muted/20 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground/80">
               This product uses the TMDB API but is not endorsed or certified by TMDB. Series metadata is
               provided by TheTVDB — consider subscribing to support them. The built-in fallback keys are
               shared by every StreamNZB install and exist for personal use; for anything beyond that,

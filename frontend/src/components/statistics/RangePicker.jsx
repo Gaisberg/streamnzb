@@ -48,7 +48,7 @@ export function RangePicker({ preset, loading, onSelectPreset, onApplyCustom }) 
 
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
-          <Button variant="outline" size="sm" className="h-8 gap-2 px-3 font-normal">
+          <Button variant="outline" size="sm" className="gap-2 px-3 font-normal">
             <CalendarDays className="h-4 w-4 text-primary shrink-0" />
             <span className="text-xs font-medium sm:hidden">{shortLabel}</span>
             <span className="hidden text-sm font-medium sm:inline">{label}</span>
@@ -57,7 +57,7 @@ export function RangePicker({ preset, loading, onSelectPreset, onApplyCustom }) 
         </PopoverTrigger>
         <PopoverContent className="w-80 p-3" align="end">
           <div className="space-y-3">
-            <div className="px-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Quick Presets</div>
+            <div className="px-1 eyebrow">Quick Presets</div>
             <div className="grid grid-cols-1 gap-1">
               {RANGE_PRESETS.map((p) => {
                 const isSelected = preset === p.id
@@ -73,7 +73,7 @@ export function RangePicker({ preset, loading, onSelectPreset, onApplyCustom }) 
                   >
                     <div>
                       <div className="font-medium">{p.label}</div>
-                      <div className="text-[10px] text-muted-foreground">{p.description}</div>
+                      <div className="text-xs text-muted-foreground">{p.description}</div>
                     </div>
                     {isSelected && <Check className="ml-2 h-3.5 w-3.5 shrink-0 text-primary" />}
                   </button>
@@ -82,10 +82,10 @@ export function RangePicker({ preset, loading, onSelectPreset, onApplyCustom }) 
             </div>
 
             <div className="space-y-2 border-t pt-3">
-              <div className="px-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Custom Range</div>
+              <div className="px-1 eyebrow">Custom Range</div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-muted-foreground">From</label>
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">From</label>
                   <Input
                     type="date"
                     max={formatDateInput(new Date())}
@@ -96,11 +96,11 @@ export function RangePicker({ preset, loading, onSelectPreset, onApplyCustom }) 
                 </div>
                 <div>
                   <div className="mb-1 flex items-center justify-between">
-                    <label className="text-[11px] font-medium text-muted-foreground">To</label>
+                    <label className="text-xs font-medium text-muted-foreground">To</label>
                     <button
                       type="button"
                       onClick={() => setCustom((prev) => ({ ...prev, to: formatDateInput(new Date()) }))}
-                      className="text-[10px] font-medium text-primary hover:underline"
+                      className="text-xs font-medium text-primary hover:underline"
                     >
                       Today
                     </button>
@@ -115,12 +115,12 @@ export function RangePicker({ preset, loading, onSelectPreset, onApplyCustom }) 
                 </div>
               </div>
 
-              {validation && <div className="px-1 text-[11px] text-destructive">{validation}</div>}
+              {validation && <div className="px-1 text-xs text-destructive">{validation}</div>}
 
               <Button
                 type="button"
                 size="sm"
-                className="mt-1 h-8 w-full text-xs"
+                className="mt-1 w-full text-xs"
                 disabled={loading || Boolean(validation)}
                 onClick={() => {
                   onApplyCustom(custom)

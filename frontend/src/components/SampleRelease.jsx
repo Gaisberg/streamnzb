@@ -60,10 +60,10 @@ export function SampleRelease({ value, onChange, open, onOpenChange }) {
         className="flex w-full items-center gap-2 px-3 py-2.5 text-left"
       >
         <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform", !open && "-rotate-90")} />
-        <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+        <span className="eyebrow">
           Pretend the release also has
         </span>
-        <span className="text-[11px] text-muted-foreground/70">
+        <span className="text-xs text-muted-foreground/70">
           {active > 0
             ? `${active} of 4 groups on`
             : "nothing — rules about size, grabs, the file, availability or SeaDex cannot be judged"}
@@ -317,7 +317,7 @@ export function SampleRelease({ value, onChange, open, onOpenChange }) {
           </SettingGroup>
 
           <SettingBlock className="border-b-0 p-0">
-            <p className="max-w-prose text-[11px] text-muted-foreground">
+            <p className="max-w-prose text-xs text-muted-foreground">
               These apply to every release name above, so a rule that depends on them is answered the same way for
               all of them. To compare a large release against a small one, change the size and run your eye down the
               list again.

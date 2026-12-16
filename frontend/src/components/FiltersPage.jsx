@@ -139,8 +139,8 @@ export function FiltersPage({ config, onSave, onSaveLibraries, isSaving, saveSta
       </PageIntro>
 
       {profiles.length > 0 && !anyInUse && (
-        <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3.5 py-2.5">
-          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+        <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2.5">
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
           <p className="text-xs text-muted-foreground">
             None of these profiles are being applied. A profile only takes effect once a stream selects it, on the
             Streams page. Streams set to AIOStreams return every release unfiltered and ignore profiles.

@@ -136,7 +136,7 @@ function Speedometer({ mbps, peakMbps, caption }) {
               textAnchor="middle"
               dominantBaseline="middle"
               className="fill-muted-foreground"
-              style={{ fontSize: 11 }}
+              style={{ fontSize: 12 }}
             >
               {tick.label}
             </text>
@@ -168,7 +168,7 @@ function Speedometer({ mbps, peakMbps, caption }) {
       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
         <ArrowDown className="h-5 w-5 text-primary" />
         <div className="mt-1 text-3xl font-semibold tabular-nums">{display}</div>
-        <div className="text-[10px] uppercase tracking-wide text-muted-foreground">{caption}</div>
+        <div className="eyebrow">{caption}</div>
       </div>
     </div>
   )
@@ -177,10 +177,10 @@ function Speedometer({ mbps, peakMbps, caption }) {
 function Panel({ label, value, hint, children }) {
   return (
     <div className="rounded-md border border-border/60 p-3">
-      <div className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</div>
+      <div className="eyebrow">{label}</div>
       {children}
       {value !== undefined && <div className="mt-1 text-lg font-semibold tabular-nums">{value}</div>}
-      {hint && <div className="mt-0.5 text-[10px] text-muted-foreground">{hint}</div>}
+      {hint && <div className="mt-0.5 text-xs text-muted-foreground">{hint}</div>}
     </div>
   )
 }
@@ -393,7 +393,7 @@ export function ProviderSpeedTestDialog({ open, onOpenChange, provider, onApplyC
             <div className="flex flex-col gap-3 min-[420px]:flex-row min-[420px]:items-center min-[420px]:justify-between">
               <div className="min-w-0">
                 <Label className="text-sm font-medium">Test articles</Label>
-                <p className="mt-0.5 text-[10px] text-muted-foreground">
+                <p className="mt-0.5 text-xs text-muted-foreground">
                   A fixed public post keeps results comparable between providers. Your library gives articles of realistic age instead.
                 </p>
               </div>
@@ -414,7 +414,7 @@ export function ProviderSpeedTestDialog({ open, onOpenChange, provider, onApplyC
             <div className="flex flex-col gap-3 border-t border-border/60 pt-3 min-[420px]:flex-row min-[420px]:items-center min-[420px]:justify-between">
               <div className="min-w-0">
                 <Label className="text-sm font-medium">Quick test</Label>
-                <p className="mt-0.5 text-[10px] text-muted-foreground">
+                <p className="mt-0.5 text-xs text-muted-foreground">
                   Measure only {configured || 'the configured'} connections instead of ramping 1 → {configured || 'max'}. Faster, but it cannot suggest a connection count.
                 </p>
               </div>
@@ -447,7 +447,7 @@ export function ProviderSpeedTestDialog({ open, onOpenChange, provider, onApplyC
           )}
 
           {report?.warning && (
-            <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+            <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>{report.warning}</span>
             </div>
@@ -480,7 +480,7 @@ export function ProviderSpeedTestDialog({ open, onOpenChange, provider, onApplyC
                         </AreaChart>
                       </ChartContainer>
                     ) : (
-                      <div className="flex h-14 items-center text-[10px] text-muted-foreground">
+                      <div className="flex h-14 items-center text-xs text-muted-foreground">
                         {running ? 'Sampling…' : 'Run a test to see live throughput'}
                       </div>
                     )}
@@ -508,7 +508,7 @@ export function ProviderSpeedTestDialog({ open, onOpenChange, provider, onApplyC
                 </div>
 
                 {suggestedDepth > 0 && (
-                  <p className="text-[10px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     Measured from the one-connection step: {formatMs(pipelineOneConnStep(steps)?.ttfb_median_ms)} of every article was
                     spent waiting for it to start. Requesting several at once hides that — but only once read-ahead has run out of
                     connections, so it lifts a busy or capped stream rather than an idle one.
@@ -516,7 +516,7 @@ export function ProviderSpeedTestDialog({ open, onOpenChange, provider, onApplyC
                 )}
 
                 {report && (
-                  <p className="text-[10px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     Downloaded {formatBytes(report.total_bytes)} from {report.source}
                   </p>
                 )}
@@ -533,16 +533,16 @@ export function ProviderSpeedTestDialog({ open, onOpenChange, provider, onApplyC
                 >
                   <div className="flex items-center gap-1.5">
                     {tier.achieved
-                      ? <Check className="h-3.5 w-3.5 text-green-600 dark:text-green-500" />
+                      ? <Check className="h-3.5 w-3.5 text-success" />
                       : <X className="h-3.5 w-3.5 text-destructive" />}
-                    <span className="text-[10px] uppercase tracking-wide text-muted-foreground">{tier.label}</span>
+                    <span className="eyebrow">{tier.label}</span>
                   </div>
                   <div className="mt-1 text-lg font-semibold tabular-nums">
                     {canSuggest && tier.connections
                       ? `${tier.connections} conn${tier.connections === 1 ? '' : 's'}`
                       : tier.achieved ? 'OK' : 'Too slow'}
                   </div>
-                  <div className="mt-0.5 text-[10px] text-muted-foreground">
+                  <div className="mt-0.5 text-xs text-muted-foreground">
                     needs {Math.round(tier.required_mbps)} Mbps
                     {tier.streams > 0 && ` · ${tier.streams} stream${tier.streams === 1 ? '' : 's'}`}
                   </div>
@@ -555,8 +555,8 @@ export function ProviderSpeedTestDialog({ open, onOpenChange, provider, onApplyC
             <ChartContainer config={rampChartConfig} className="w-full" style={{ height: `${Math.max(160, steps.length * 42)}px` }}>
               <BarChart data={rampChartData} layout="vertical" margin={{ top: 8, right: 12, left: 12, bottom: 8 }}>
                 <CartesianGrid horizontal={false} />
-                <XAxis type="number" tick={{ fontSize: 11 }} />
-                <YAxis type="category" dataKey="name" width={48} tick={{ fontSize: 11 }} />
+                <XAxis type="number" tick={{ fontSize: 12 }} />
+                <YAxis type="category" dataKey="name" width={48} tick={{ fontSize: 12 }} />
                 <ChartTooltip content={<ChartTooltipContent />} />
                 <Bar dataKey="mbps" fill="var(--color-mbps)" radius={4} name="mbps" />
               </BarChart>
@@ -584,9 +584,9 @@ export function ProviderSpeedTestDialog({ open, onOpenChange, provider, onApplyC
                         {formatMbps(step.mbps)}
                         {step.truncated && (
                           <span
-                            className={`ml-1.5 rounded-full border px-1.5 py-0.5 text-[10px] ${
+                            className={`ml-1.5 rounded-full border px-1.5 py-0.5 text-xs ${
                               (step.window_ms || 0) < MIN_TRUSTED_WINDOW_MS
-                                ? 'border-amber-500/40 text-amber-700 dark:text-amber-400'
+                                ? 'border-warning/40 text-warning'
                                 : 'border-border text-muted-foreground'
                             }`}
                             title={`The byte ceiling ended this step after ${((step.window_ms || 0) / 1000).toFixed(1)}s${

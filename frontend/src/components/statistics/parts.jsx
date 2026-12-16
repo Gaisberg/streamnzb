@@ -1,28 +1,25 @@
 import { useMemo, useState } from 'react'
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react"
-import { Card, CardContent } from "@/components/ui/card"
+import { Card } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
 import { sortRows } from "@/lib/statistics"
 
 // StatTile is one headline number: the derived figure large, the raw counter
-// that backs it underneath.
-export function StatTile({ icon: Icon, label, value, detail, hint, className }) {
+// that backs it underneath. Same anatomy as the Dashboard tiles (DESIGN.md §8).
+export function StatTile({ label, value, detail, hint, className }) {
   return (
     <Card className={cn("overflow-hidden", className)} title={hint}>
-      <CardContent className="flex flex-col gap-1 p-4">
-        <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-          {Icon && <Icon className="h-3.5 w-3.5 shrink-0" />}
-          <span className="truncate">{label}</span>
-        </div>
-        <div className="text-2xl font-semibold tabular-nums leading-tight text-foreground">{value}</div>
-        {detail && <div className="truncate text-xs text-muted-foreground">{detail}</div>}
-      </CardContent>
+      <div className="flex flex-col gap-1.5 p-4 sm:p-6">
+        <p className="eyebrow truncate">{label}</p>
+        <p className="text-2xl font-semibold leading-tight tabular-nums text-foreground">{value}</p>
+        {detail && <p className="truncate text-xs text-muted-foreground">{detail}</p>}
+      </div>
     </Card>
   )
 }
 
 export function StatGrid({ children, className }) {
-  return <div className={cn("grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6", className)}>{children}</div>
+  return <div className={cn("grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6", className)}>{children}</div>
 }
 
 // SortableTable renders rows by a column spec:
@@ -119,7 +116,7 @@ export function MeterCell({ percent, label, tone = 'primary', title }) {
       <span>{label}</span>
       <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
         <div
-          className={cn("h-full rounded-full", tone === 'warn' ? "bg-amber-500" : tone === 'bad' ? "bg-destructive" : "bg-primary")}
+          className={cn("h-full rounded-full", tone === 'warn' ? "bg-warning" : tone === 'bad' ? "bg-destructive" : "bg-primary")}
           style={{ width: `${width}%` }}
         />
       </div>

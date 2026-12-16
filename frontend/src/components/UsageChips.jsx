@@ -12,7 +12,7 @@ export function UsageChips({ labels = [], className }) {
       {labels.map((label) => (
         <span
           key={label}
-          className="max-w-full truncate rounded-full bg-emerald-500/10 px-1.5 py-px text-[10px] leading-4 text-emerald-600 dark:text-emerald-500"
+          className="max-w-full truncate rounded-full bg-success/10 px-1.5 py-px text-xs leading-4 text-success"
         >
           {label}
         </span>

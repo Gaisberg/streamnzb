@@ -347,7 +347,6 @@ function App() {
         <SiteHeader
           activePage={activePage}
           hasAccount={hasAccount}
-          accountMenuProps={accountMenuProps}
           onOpenPalette={() => setPaletteOpen(true)}
         />
         <CommandPalette
@@ -453,6 +452,11 @@ function App() {
             {activePage === 'account' && (
                 <ProfilePage
                   currentUser={currentUser}
+                  hasAccount={hasAccount}
+                  version={version}
+                  theme={theme}
+                  onThemeChange={setTheme}
+                  onLogout={handleLogout}
                   config={config}
                   sendCommand={sendCommand}
                   ws={ws}

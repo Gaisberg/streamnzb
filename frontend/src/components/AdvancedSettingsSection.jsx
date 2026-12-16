@@ -28,7 +28,10 @@ const FIELD_CARD = Object.fromEntries(
   Object.entries(CARD_FIELDS).flatMap(([card, fields]) => fields.map((field) => [field, card]))
 )
 
-function pickInitialValues(values = {}) {
+function pickInitialValues(input) {
+  // config is null until the first load lands, e.g. on a reload straight onto
+  // this page; a default parameter only covers undefined.
+  const values = input ?? {}
   const parsedPlaybackStartupTimeout = values.playback_startup_timeout_seconds == null
     ? 5
     : Number(values.playback_startup_timeout_seconds)
@@ -152,7 +155,7 @@ export const AdvancedSettingsSection = React.memo(function AdvancedSettingsSecti
       : null
   )
 
-  const controlMediumClass = "w-full min-w-0 sm:max-w-40"
+  const controlMediumClass = "w-full min-w-0"
   const labelClass = "min-w-0 text-sm font-medium"
 
   return (
@@ -163,7 +166,7 @@ export const AdvancedSettingsSection = React.memo(function AdvancedSettingsSecti
             <SettingsCard title="Logs" description={<>Log level and file retention. Changes save automatically.</>} actions={renderCardSpinner('admin')}>
               <FormSettingRow control={control} name="log_level" label="Log Level" badge={<EnvOverrideIndicator show={envOverrides.includes('log_level')} />} description={<>Controls how verbose StreamNZB logging should be.</>}>
                 {(field) => (
-                  <Select className="overflow-hidden text-ellipsis whitespace-nowrap sm:max-w-56" {...field} onChange={(e) => { field.onChange(e); commitField('log_level') }}>
+                  <Select className="overflow-hidden text-ellipsis whitespace-nowrap" {...field} onChange={(e) => { field.onChange(e); commitField('log_level') }}>
                   <option value="DEBUG">DEBUG</option>
                   <option value="INFO">INFO</option>
                   <option value="WARN">WARN</option>
@@ -189,7 +192,7 @@ export const AdvancedSettingsSection = React.memo(function AdvancedSettingsSecti
               </FormSettingRow>
               <FormSettingRow control={control} name="keep_log_files" label="Keep log files" badge={<EnvOverrideIndicator show={envOverrides.includes('keep_log_files')} />} description={<>Number of log files to keep. Oldest rotated logs are purged on restart.</>}>
                 {(field) => (
-                  <Input type="number" min={1} max={50} className={`h-9 ${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; field.onChange(v === '' ? 9 : Math.min(50, Math.max(1, Number(v) || 9))) }} onBlur={blurCommit(field, 'keep_log_files')} />
+                  <Input type="number" min={1} max={50} className={`${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; field.onChange(v === '' ? 9 : Math.min(50, Math.max(1, Number(v) || 9))) }} onBlur={blurCommit(field, 'keep_log_files')} />
                 )}
               </FormSettingRow>
             </SettingsCard>
@@ -197,7 +200,7 @@ export const AdvancedSettingsSection = React.memo(function AdvancedSettingsSecti
             <SettingsCard title="Playback" description={<>Startup behavior before the first playable response is sent.</>} actions={renderCardSpinner('playback')}>
               <FormSettingRow control={control} name="playback_startup_timeout_seconds" label="Playback startup timeout (s)" description={<>How long StreamNZB waits for the initial playback probe/open before failing over to the next release. Higher values reduce false startup timeouts but delay failover.</>}>
                 {(field) => (
-                  <Input type="number" min={1} max={60} className={`h-9 ${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; const next = Number(v); field.onChange(v === '' ? 5 : Math.min(60, Math.max(1, Number.isNaN(next) ? 5 : next))) }} onBlur={blurCommit(field, 'playback_startup_timeout_seconds')} />
+                  <Input type="number" min={1} max={60} className={`${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; const next = Number(v); field.onChange(v === '' ? 5 : Math.min(60, Math.max(1, Number.isNaN(next) ? 5 : next))) }} onBlur={blurCommit(field, 'playback_startup_timeout_seconds')} />
                 )}
               </FormSettingRow>
               <FormSettingRow control={control} name="session_ttl_minutes" label="Session inactive TTL (m)" description={<>How long inactive or deferred catalog sessions stay in memory before being evicted.</>}>
@@ -206,7 +209,7 @@ export const AdvancedSettingsSection = React.memo(function AdvancedSettingsSecti
                   type="number"
                   min={1}
                   max={1440}
-                  className={`h-9 ${controlMediumClass}`}
+                  className={`${controlMediumClass}`}
                   {...field}
                   value={field.value ?? ''}
                   onChange={e => {
@@ -224,7 +227,7 @@ export const AdvancedSettingsSection = React.memo(function AdvancedSettingsSecti
                   type="number"
                   min={1}
                   max={1440}
-                  className={`h-9 ${controlMediumClass}`}
+                  className={`${controlMediumClass}`}
                   {...field}
                   value={field.value ?? ''}
                   onChange={e => {
@@ -286,12 +289,11 @@ export const AdvancedSettingsSection = React.memo(function AdvancedSettingsSecti
                   <Button
                     type="button"
                     variant="outline"
-                    size="sm"
                     disabled={!availKeyInfo.key}
                     onClick={handleCopyKey}
-                    className="h-9 shrink-0 gap-1.5 px-3"
+                    className="shrink-0 gap-1.5 px-3"
                   >
-                    {copiedKey ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedKey ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
                     {copiedKey ? 'Copied' : 'Copy'}
                   </Button>
                 </div>
@@ -304,7 +306,7 @@ export const AdvancedSettingsSection = React.memo(function AdvancedSettingsSecti
             <SettingsCard title="Memory & Cache" description={<>Runtime memory limits and search cache maintenance.</>} actions={renderCardSpinner('memory')}>
               <FormSettingRow control={control} name="memory_limit_mb" label="Memory limit (MB)" description={<>Soft limit on total process memory (0 = no limit). Segment cache uses 80% of this. Restart required.</>}>
                 {(field) => (
-                  <Input type="number" min={0} className={`h-9 ${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; field.onChange(v === '' ? 0 : Number(v) || 0) }} onBlur={handleMemoryLimitBlur(field)} />
+                  <Input type="number" min={0} className={`${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; field.onChange(v === '' ? 0 : Number(v) || 0) }} onBlur={handleMemoryLimitBlur(field)} />
                 )}
               </FormSettingRow>
               <SettingsCardBlock className="flex items-center justify-between gap-4 space-y-0">
@@ -327,7 +329,7 @@ export const AdvancedSettingsSection = React.memo(function AdvancedSettingsSecti
         <SettingsCard title="Library & Pre-Indexer Engine" description={<>Cache NZBs and probed archive blueprints locally to serve repeated requests in &lt; 5ms with 0 indexer API calls.</>} actions={renderCardSpinner('library')}>
           <FormSettingRow control={control} name="library_search_mode" label="Library Search Priority" description={<>Controls whether StreamNZB searches the local library database before making Newznab HTTP API calls.</>}>
             {(field) => (
-              <Select className="overflow-hidden text-ellipsis whitespace-nowrap sm:max-w-56" {...field} onChange={(e) => { field.onChange(e); commitField('library_search_mode') }}>
+              <Select className="overflow-hidden text-ellipsis whitespace-nowrap" {...field} onChange={(e) => { field.onChange(e); commitField('library_search_mode') }}>
               <option value="library_first">Library First (Fastest)</option>
               <option value="combine">Combine Library + Indexers</option>
               <option value="fallback_only">Fallback to Library</option>

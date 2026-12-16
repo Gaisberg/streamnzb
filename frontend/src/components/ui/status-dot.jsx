@@ -5,9 +5,9 @@ import { cn } from "@/lib/utils"
 // disagree about what a dot means.
 const TONE_CLASS = {
   disabled: "bg-muted-foreground/40",
-  blocked: "bg-red-500",
-  degraded: "bg-amber-500",
-  ok: "bg-green-500",
+  blocked: "bg-destructive",
+  degraded: "bg-warning",
+  ok: "bg-success",
 }
 
 export function StatusDot({ tone, className }) {

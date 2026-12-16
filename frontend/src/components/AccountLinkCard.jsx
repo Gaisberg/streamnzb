@@ -163,7 +163,7 @@ export function AccountLinkCard({
       <p className="mt-3 text-sm text-muted-foreground">{description}</p>
       {status?.connected && (
         <>
-          <p className="mt-2 flex items-center gap-1.5 text-sm text-emerald-500">
+          <p className="mt-2 flex items-center gap-1.5 text-sm text-success">
             <Check className="h-4 w-4" /> Connected{status.user_name ? ` as ${status.user_name}` : ""}.
           </p>
           {children}

@@ -21,7 +21,7 @@ function formatWhen(value) {
 // writes. The row is a label wrapping the box, so the whole line toggles.
 function ChangeRow({ entryKey, selected, onToggle, children }) {
   return (
-    <label className="flex cursor-pointer items-start gap-2 rounded px-1 py-0.5 hover:bg-muted/40">
+    <label className="flex cursor-pointer items-start gap-2 rounded-sm px-1 py-0.5 hover:bg-muted/40">
       <Checkbox
         checked={selected.has(entryKey)}
         onCheckedChange={() => onToggle(entryKey)}
@@ -41,7 +41,7 @@ function DiffLines({ label, entries, tone, selection }) {
   return (
     <div className="space-y-1">
       <p className="text-xs font-medium text-muted-foreground">{label}</p>
-      <div className="overflow-x-auto rounded-md border border-border bg-muted/30 p-2 font-mono text-[11px] leading-relaxed">
+      <div className="overflow-x-auto rounded-md border border-border bg-muted/30 p-2 font-mono text-xs leading-relaxed">
         {entries.map((entry, i) => (
           selection
             ? (
@@ -65,10 +65,10 @@ function ScoringChange({ change, selection }) {
   return (
     <div className="space-y-1">
       <p className="text-xs font-medium text-muted-foreground">Attribute scoring</p>
-      <div className="overflow-x-auto rounded-md border border-border bg-muted/30 p-2 font-mono text-[11px] leading-relaxed">
+      <div className="overflow-x-auto rounded-md border border-border bg-muted/30 p-2 font-mono text-xs leading-relaxed">
         <ChangeRow entryKey={change.key} {...selection}>
           {lines(change.before).map((line, i) => <div key={`b${i}`} className="text-destructive">- {line}</div>)}
-          {lines(change.after).map((line, i) => <div key={`a${i}`} className="text-emerald-600 dark:text-emerald-500">+ {line}</div>)}
+          {lines(change.after).map((line, i) => <div key={`a${i}`} className="text-success">+ {line}</div>)}
         </ChangeRow>
       </div>
     </div>
@@ -93,17 +93,17 @@ function FilterDiff({ pending, selection }) {
       {diff?.changed.length > 0 && (
         <div className="space-y-1">
           <p className="text-xs font-medium text-muted-foreground">Updated</p>
-          <div className="overflow-x-auto rounded-md border border-border bg-muted/30 p-2 font-mono text-[11px] leading-relaxed">
+          <div className="overflow-x-auto rounded-md border border-border bg-muted/30 p-2 font-mono text-xs leading-relaxed">
             {diff.changed.map((change) => (
               <ChangeRow key={change.key} entryKey={change.key} {...selection}>
                 <div className="text-destructive">- {change.before}</div>
-                <div className="text-emerald-600 dark:text-emerald-500">+ {change.after}</div>
+                <div className="text-success">+ {change.after}</div>
               </ChangeRow>
             ))}
           </div>
         </div>
       )}
-      <DiffLines label="Added" entries={diff?.added || []} tone="text-emerald-600 dark:text-emerald-500" selection={selection} />
+      <DiffLines label="Added" entries={diff?.added || []} tone="text-success" selection={selection} />
       <DiffLines label="Removed" entries={diff?.removed || []} tone="text-destructive" selection={selection} />
       <DiffLines
         label="Your own rules, kept"
@@ -117,7 +117,7 @@ function FilterDiff({ pending, selection }) {
 const DIFF_LINE_TONE = {
   same: "text-muted-foreground",
   del: "text-destructive",
-  add: "text-emerald-600 dark:text-emerald-500",
+  add: "text-success",
 }
 const DIFF_LINE_MARK = { same: " ", del: "-", add: "+" }
 
@@ -139,7 +139,7 @@ function FormatDiff({ pending, selection }) {
   return (pending.diff?.changes || []).map((change) => (
     <div key={change.key} className="space-y-1">
       <p className="text-xs font-medium text-muted-foreground">{change.label}</p>
-      <div className="rounded-md border border-border bg-muted/30 p-2 font-mono text-[11px] leading-relaxed">
+      <div className="rounded-md border border-border bg-muted/30 p-2 font-mono text-xs leading-relaxed">
         <ChangeRow entryKey={change.key} {...selection}>
           {collapseUnchanged(lineDiff(change.before, change.after)).map((line, i) => (
             line.kind === "skip"
@@ -279,7 +279,7 @@ export function RemoteSourceCard({ profile, onChange, flavor = "filter" }) {
               <Link2 className="h-3.5 w-3.5 shrink-0" /> Linked to {host || "a remote source"}
             </p>
             <p className="truncate text-xs text-muted-foreground" title={source.url}>{source.url}</p>
-            <p className="text-[11px] text-muted-foreground/70">
+            <p className="text-xs text-muted-foreground/70">
               Checked {formatWhen(source.checked_at)} · applied {formatWhen(source.applied_at)}
             </p>
           </div>
@@ -297,7 +297,7 @@ export function RemoteSourceCard({ profile, onChange, flavor = "filter" }) {
         </div>
         <p className="text-xs text-muted-foreground">{blurb}</p>
         {note && (
-          <p className={note.type === "error" ? "text-xs text-destructive" : "text-xs text-emerald-600 dark:text-emerald-500"}>
+          <p className={note.type === "error" ? "text-xs text-destructive" : "text-xs text-success"}>
             {note.msg}
           </p>
         )}
@@ -314,7 +314,7 @@ export function RemoteSourceCard({ profile, onChange, flavor = "filter" }) {
             <p className="text-xs text-muted-foreground">
               {selected.size} of {allKeys.length} change{allKeys.length === 1 ? "" : "s"} selected
             </p>
-            <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={toggleAll}>
+            <Button type="button" variant="ghost" size="sm" className="px-2 text-xs" onClick={toggleAll}>
               {allSelected ? "Select none" : "Select all"}
             </Button>
           </div>

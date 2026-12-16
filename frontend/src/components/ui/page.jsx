@@ -25,5 +25,5 @@ export function PageIntro({ children, className }) {
 // and control stay close together, and every card is the same width instead of
 // a grid of cards with ragged heights.
 export function SettingsColumn({ children, className }) {
-  return <div className={cn("w-full max-w-4xl space-y-6", className)}>{children}</div>
+  return <div className={cn("mx-auto w-full max-w-3xl space-y-6", className)}>{children}</div>
 }

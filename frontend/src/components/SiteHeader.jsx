@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react"
 import { Search } from "lucide-react"
-import { AccountMenu } from "@/components/AccountMenu"
 import { pageInfo, visiblePages } from "@/lib/navigation"
 import { cn } from "@/lib/utils"
 
@@ -44,7 +43,7 @@ function fadeMask({ start, end }) {
 // so the header keeps one height everywhere.
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "")
 
-export function SiteHeader({ activePage, hasAccount, accountMenuProps, onOpenPalette }) {
+export function SiteHeader({ activePage, hasAccount, onOpenPalette }) {
   const { section } = pageInfo(activePage)
   const pages = visiblePages(section, { hasAccount })
   const tabsRef = useRef(null)
@@ -60,10 +59,11 @@ export function SiteHeader({ activePage, hasAccount, accountMenuProps, onOpenPal
 
   return (
     <header className="shrink-0 border-b border-border bg-background">
-      {/* One row on phones as on desktop: the section's name is already in
-          the bottom bar, so a title row of its own only cost a screen line. */}
+      {/* No visible title: the section is already marked in the rail (or the
+          bottom bar on phones) and the page in the tabs. The h1 stays for
+          screen readers. */}
       <div className="flex items-end gap-2 px-2 md:gap-6 md:px-4 lg:px-5">
-        <h1 className="sr-only py-3 font-headline text-base font-semibold tracking-tight md:not-sr-only">{section.title}</h1>
+        <h1 className="sr-only">{section.title}</h1>
         <nav
           ref={tabsRef}
           aria-label={`${section.title} pages`}
@@ -95,11 +95,11 @@ export function SiteHeader({ activePage, hasAccount, accountMenuProps, onOpenPal
           <button
             type="button"
             onClick={onOpenPalette}
-            className="mb-2 hidden shrink-0 items-center gap-2 self-center rounded-md border border-input bg-background px-2.5 py-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground md:flex"
+            className="hidden h-8 shrink-0 items-center gap-2 self-center rounded-md border border-input bg-background px-2.5 text-sm text-muted-foreground transition-colors hover:text-foreground md:flex"
           >
             <Search className="size-4" />
             <span className="hidden lg:inline">Search</span>
-            <kbd className="rounded border bg-muted px-1.5 text-[10px]">{IS_MAC ? "⌘" : "Ctrl"} K</kbd>
+            <kbd className="rounded-sm border bg-muted px-1.5 text-xs">{IS_MAC ? "⌘" : "Ctrl"} K</kbd>
           </button>
         )}
         {onOpenPalette && (
@@ -107,14 +107,11 @@ export function SiteHeader({ activePage, hasAccount, accountMenuProps, onOpenPal
             type="button"
             onClick={onOpenPalette}
             aria-label="Search pages and settings"
-            className="mb-1.5 flex size-8 shrink-0 items-center justify-center self-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground md:hidden"
+            className="flex size-8 shrink-0 items-center justify-center self-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground md:hidden"
           >
             <Search className="size-4" />
           </button>
         )}
-        <div className="mb-1.5 shrink-0 self-center md:hidden">
-          <AccountMenu {...accountMenuProps} side="bottom" align="end" className="size-8 [&_svg]:size-4" />
-        </div>
       </div>
     </header>
   )

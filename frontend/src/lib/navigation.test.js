@@ -45,9 +45,11 @@ describe('navigation', () => {
     expect(pageInfo('metadata').section.id).toBe('streams')
   })
 
-  it('hides account-only pages without a named account', () => {
+  // Account carries the theme and logout that phones can't reach any other
+  // way, so it is listed whether or not there is a named admin.
+  it('always lists the Account page', () => {
     const system = SECTIONS.find((s) => s.id === 'system')
-    expect(visiblePages(system).map((p) => p.id)).not.toContain('account')
+    expect(visiblePages(system).map((p) => p.id)).toContain('account')
     expect(visiblePages(system, { hasAccount: true }).map((p) => p.id)).toContain('account')
   })
 
@@ -58,6 +60,5 @@ describe('navigation', () => {
     expect(find('logs')).toContain('activity/logs')
     expect(find('sabnzbd')).toEqual(['integrations'])
     expect(entries.every((entry) => resolveRoute(entry.hash).page !== DEFAULT_PAGE || entry.hash === DEFAULT_PAGE)).toBe(true)
-    expect(entries.map((entry) => entry.hash)).not.toContain('account')
   })
 })

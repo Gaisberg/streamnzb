@@ -28,7 +28,7 @@ export function ComponentHealthBadge({ record, className }) {
             'gap-1 whitespace-nowrap',
             blocked
               ? 'border-destructive/50 text-destructive'
-              : 'border-amber-500/50 text-amber-500',
+              : 'border-warning/50 text-warning',
             className
           )}
         >
@@ -86,14 +86,14 @@ export function ComponentHealthNotice({ record, onRefresh }) {
   return (
     <div
       className={cn(
-        'mt-2 rounded-md border px-2 py-1.5 text-[11px] leading-snug',
-        blocked ? 'border-destructive/40 bg-destructive/6 text-destructive' : 'border-amber-500/40 bg-amber-500/6 text-amber-600 dark:text-amber-400'
+        'mt-2 rounded-md border px-2 py-1.5 text-xs leading-snug',
+        blocked ? 'border-destructive/30 bg-destructive/10 text-destructive' : 'border-warning/30 bg-warning/10 text-warning'
       )}
     >
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
         {blocked ? <AlertTriangle className="h-3 w-3 shrink-0" /> : <Clock className="h-3 w-3 shrink-0" />}
-        <span className="font-medium">{healthReasonLabel(record.reason)}</span>
-        {since ? <span className="opacity-70">· {since}</span> : null}
+        <span className="whitespace-nowrap font-medium">{healthReasonLabel(record.reason)}</span>
+        {since ? <span className="whitespace-nowrap opacity-70">· {since}</span> : null}
         {/* Only blocked components have anything to re-check: a quota or a
             cooldown ends on a clock, and probing it early cannot change that. */}
         {blocked && (
@@ -103,7 +103,7 @@ export function ComponentHealthNotice({ record, onRefresh }) {
             size="sm"
             disabled={retrying}
             onClick={retry}
-            className="ml-auto h-5 shrink-0 gap-1 px-1.5 text-[10px] text-current hover:text-current"
+            className="ml-auto h-6 shrink-0 gap-1 px-1.5 text-xs text-current hover:text-current"
           >
             {retrying ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
             Check again

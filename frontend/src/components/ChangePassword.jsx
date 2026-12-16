@@ -49,7 +49,7 @@ export default function ChangePassword({ username, onPasswordChanged, requireCur
     <div className="min-h-screen flex items-center justify-center bg-background p-4">
       <Card className="w-full max-w-md">
         <CardHeader className="space-y-1">
-          <CardTitle className="text-2xl font-bold">Change Password</CardTitle>
+          <CardTitle className="text-2xl font-semibold">Change Password</CardTitle>
           <CardDescription>
             You must change your password before continuing
           </CardDescription>

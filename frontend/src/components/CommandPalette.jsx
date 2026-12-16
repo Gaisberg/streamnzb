@@ -115,7 +115,7 @@ export function CommandPalette({ open, onOpenChange, hasAccount, onNavigate, onT
             onKeyDown={onKeyDown}
             className="h-12 min-w-0 flex-1 bg-transparent text-sm outline-hidden placeholder:text-muted-foreground"
           />
-          <kbd className="hidden rounded border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground sm:block">Esc</kbd>
+          <kbd className="hidden rounded-sm border bg-muted px-1.5 py-0.5 text-xs text-muted-foreground sm:block">Esc</kbd>
         </div>
         <div ref={listRef} id="command-palette-results" role="listbox" className="max-h-[min(60vh,24rem)] overflow-y-auto p-1.5">
           {results.length === 0 ? (

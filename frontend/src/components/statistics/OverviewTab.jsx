@@ -1,45 +1,47 @@
-import { Activity, CheckCircle2, Database, Globe, PlayCircle, Search, Server, Zap } from "lucide-react"
+import { PlayCircle, Zap } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { formatCount, formatMb, formatPercent } from "@/lib/statistics"
 import { StatGrid, StatTile } from "./parts"
 
-function LatencyCard({ icon: Icon, iconClass, title, description, summary, p50Class, emptyText }) {
+// LatencyCard shows one latency distribution: the three percentiles as stat
+// figures, with min / avg / max as a quieter line beneath.
+function LatencyCard({ icon: Icon, title, description, summary, emptyText }) {
   const total = summary?.total
+  const ms = (v) => `${v.toFixed(0)} ms`
   return (
     <Card className="overflow-hidden">
-      <CardHeader className="pb-3">
+      <CardHeader>
         <div className="flex items-center gap-2">
-          <Icon className={`h-5 w-5 ${iconClass}`} />
+          <Icon className="size-5 text-primary" />
           <CardTitle>{title}</CardTitle>
         </div>
         <CardDescription>{description}</CardDescription>
       </CardHeader>
       <CardContent>
         {total?.sample_count > 0 ? (
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div className="rounded-md bg-muted/40 p-2">
-              <div className="text-xs font-medium text-muted-foreground">p50</div>
-              <div className={`text-lg font-bold ${p50Class}`}>{total.p50_ms.toFixed(0)} ms</div>
-            </div>
-            <div className="rounded-md bg-muted/40 p-2">
-              <div className="text-xs font-medium text-muted-foreground">p95</div>
-              <div className="text-lg font-bold text-amber-500">{total.p95_ms.toFixed(0)} ms</div>
-            </div>
-            <div className="rounded-md bg-muted/40 p-2">
-              <div className="text-xs font-medium text-muted-foreground">p99</div>
-              <div className="text-lg font-bold text-rose-500">{total.p99_ms.toFixed(0)} ms</div>
-            </div>
-            <div className="rounded-md bg-muted/20 p-2 text-xs">Min: {total.min_ms.toFixed(0)} ms</div>
-            <div className="rounded-md bg-muted/20 p-2 text-xs">Avg: {total.avg_ms.toFixed(0)} ms</div>
-            <div className="rounded-md bg-muted/20 p-2 text-xs">Max: {total.max_ms.toFixed(0)} ms</div>
+          <div className="space-y-4">
+            <dl className="grid grid-cols-3 gap-4">
+              {[['p50', total.p50_ms], ['p95', total.p95_ms], ['p99', total.p99_ms]].map(([label, value]) => (
+                <div key={label} className="space-y-1">
+                  <dt className="eyebrow">{label}</dt>
+                  <dd className="text-2xl font-semibold tabular-nums">{ms(value)}</dd>
+                </div>
+              ))}
+            </dl>
+            <dl className="flex flex-wrap gap-x-6 gap-y-1 border-t border-border pt-4 text-xs">
+              {[['Min', total.min_ms], ['Avg', total.avg_ms], ['Max', total.max_ms]].map(([label, value]) => (
+                <div key={label} className="flex gap-1.5">
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="font-medium tabular-nums">{ms(value)}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="text-xs text-muted-foreground">
+              {formatCount(total.sample_count)} samples since the last restart; not affected by the date range.
+            </p>
           </div>
         ) : (
-          <div className="py-6 text-center text-sm text-muted-foreground">{emptyText}</div>
-        )}
-        {total?.sample_count > 0 && (
-          <div className="mt-2 text-[11px] text-muted-foreground">
-            {formatCount(total.sample_count)} samples since the last restart; not affected by the date range.
-          </div>
+          <p className="py-8 text-center text-sm text-muted-foreground">{emptyText}</p>
         )}
       </CardContent>
     </Card>
@@ -54,13 +56,11 @@ export function OverviewTab({ indexerSummary, providerSummary, perfStats }) {
     <div className="flex flex-col gap-4 md:gap-6">
       <StatGrid>
         <StatTile
-          icon={Search}
           label="Searches"
           value={formatCount(indexerSummary.searches)}
           detail={`${formatCount(indexerSummary.apiHits)} indexer API hits`}
         />
         <StatTile
-          icon={CheckCircle2}
           label="Grab success"
           value={formatPercent(indexerSummary.grabSuccessPercent)}
           detail={grabSamples > 0
@@ -69,7 +69,6 @@ export function OverviewTab({ indexerSummary, providerSummary, perfStats }) {
           hint="Share of grabbed NZBs that went on to play."
         />
         <StatTile
-          icon={Database}
           label="Downloaded"
           value={formatMb(providerSummary.downloadedMb)}
           detail={providerSummary.top
@@ -77,7 +76,6 @@ export function OverviewTab({ indexerSummary, providerSummary, perfStats }) {
             : 'No traffic in range'}
         />
         <StatTile
-          icon={Activity}
           label="Article availability"
           value={formatPercent(providerSummary.availabilityPercent)}
           detail={providerSummary.articles > 0
@@ -86,13 +84,11 @@ export function OverviewTab({ indexerSummary, providerSummary, perfStats }) {
           hint="Share of article requests that a provider could serve."
         />
         <StatTile
-          icon={Server}
           label="Active indexers"
           value={`${indexerSummary.active} / ${indexerSummary.count}`}
           detail="Searched or grabbed in range"
         />
         <StatTile
-          icon={Globe}
           label="Active providers"
           value={`${providerSummary.active} / ${providerSummary.count}`}
           detail="Served data in range"
@@ -102,20 +98,16 @@ export function OverviewTab({ indexerSummary, providerSummary, perfStats }) {
       <div className="grid gap-4 md:grid-cols-2">
         <LatencyCard
           icon={Zap}
-          iconClass="text-amber-500"
-          title="API Response Time (/stream)"
+          title="API response time (/stream)"
           description="Stremio stream query latency percentiles."
           summary={perfStats?.stream_summary}
-          p50Class="text-primary"
           emptyText="No /stream requests recorded yet."
         />
         <LatencyCard
           icon={PlayCircle}
-          iconClass="text-emerald-500"
-          title="Playback Start Time (TTFF)"
+          title="Playback start time (TTFF)"
           description="Time to First Frame from play request to video stream output."
           summary={perfStats?.ttff_summary}
-          p50Class="text-emerald-500"
           emptyText="No playback sessions recorded yet."
         />
       </div>

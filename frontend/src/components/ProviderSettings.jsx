@@ -281,14 +281,14 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
                 <Label className="text-sm font-medium">Name</Label>
               </div>
               <div className={controlNameClass}>
-                <Input ref={nameInputRef} className={`h-9 ${fieldClass('name')}`} value={draft.name} onChange={(event) => update('name', event.target.value)} placeholder="e.g. Newshosting" />
+                <Input ref={nameInputRef} className={`${fieldClass('name')}`} value={draft.name} onChange={(event) => update('name', event.target.value)} placeholder="e.g. Newshosting" />
                 {!editing && (
                   <>
                     <DropdownMenu>
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <DropdownMenuTrigger asChild>
-                            <Button type="button" variant={selectedPreset ? "secondary" : "outline"} size="icon" className="h-9 w-9 shrink-0">
+                            <Button type="button" variant={selectedPreset ? "secondary" : "outline"} size="icon" className="shrink-0">
                               <Download className="h-4 w-4" />
                             </Button>
                           </DropdownMenuTrigger>
@@ -334,7 +334,7 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
                             type="button"
                             variant="outline"
                             size="icon"
-                            className="h-9 w-9 shrink-0"
+                            className="shrink-0"
                             onClick={() => window.open(selectedPreset.info_url, '_blank', 'noopener,noreferrer')}
                           >
                             <ExternalLink className="h-4 w-4" />
@@ -357,7 +357,7 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
                   <Label className="text-sm font-medium">Host</Label>
                 </div>
                 <div className={controlWideClass}>
-                  <Input className={`h-9 ${fieldClass('host')}`} value={draft.host} onChange={(event) => update('host', event.target.value)} placeholder="news.example.com" />
+                  <Input className={`${fieldClass('host')}`} value={draft.host} onChange={(event) => update('host', event.target.value)} placeholder="news.example.com" />
                 </div>
               </div>
             </div>
@@ -369,7 +369,7 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
                   <Label className="text-sm font-medium">Port</Label>
                 </div>
                 <div className={controlNarrowClass}>
-                  <Input className={`h-9 ${fieldClass('port')}`} type="number" min={1} value={draft.port} onChange={(event) => update('port', event.target.value === '' ? (draft.use_ssl ? SSL_PORT : PLAIN_PORT) : Number(event.target.value))} />
+                  <Input className={`${fieldClass('port')}`} type="number" min={1} value={draft.port} onChange={(event) => update('port', event.target.value === '' ? (draft.use_ssl ? SSL_PORT : PLAIN_PORT) : Number(event.target.value))} />
                 </div>
               </div>
             </div>
@@ -400,7 +400,7 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
                   <Label className="text-sm font-medium">Username</Label>
                 </div>
                 <div className={controlWideClass}>
-                  <Input className={`h-9 ${fieldClass('username')}`} value={draft.username} onChange={(event) => update('username', event.target.value)} />
+                  <Input className={`${fieldClass('username')}`} value={draft.username} onChange={(event) => update('username', event.target.value)} />
                 </div>
               </div>
             </div>
@@ -412,7 +412,7 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
                   <Label className="text-sm font-medium">Password</Label>
                 </div>
                 <div className={controlWideClass}>
-                  <Input className={`h-9 ${fieldClass('password')}`} type="password" value={draft.password} onChange={(event) => update('password', event.target.value)} />
+                  <Input className={`${fieldClass('password')}`} type="password" value={draft.password} onChange={(event) => update('password', event.target.value)} />
                 </div>
               </div>
             </div>
@@ -424,16 +424,16 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
                 <Label className="text-sm font-medium">Connections</Label>
               </div>
               <div className={controlNarrowClass}>
-                <Input className={`h-9 ${fieldClass('connections')}`} type="number" min={1} value={draft.connections} onChange={(event) => update('connections', event.target.value === '' ? 30 : Number(event.target.value))} />
+                <Input className={`${fieldClass('connections')}`} type="number" min={1} value={draft.connections} onChange={(event) => update('connections', event.target.value === '' ? 30 : Number(event.target.value))} />
               </div>
             </div>
-            <p className="mt-3 text-[10px] text-muted-foreground">
+            <p className="mt-3 text-xs text-muted-foreground">
               Check allowed connections based on your current plan.
             </p>
-            <p className="mt-1 text-[10px] text-muted-foreground">
+            <p className="mt-1 text-xs text-muted-foreground">
               Most users will find that using between 10 and 20 connections provides a good balance of speed and performance. However, those on faster Internet connections or accessing a larger volume of articles may benefit from increasing the number of connections.
             </p>
-            <p className="mt-1 text-[10px] text-muted-foreground">
+            <p className="mt-1 text-xs text-muted-foreground">
               Using too many connections may lead to slower speeds or errors. If performance drops or connection issues occur, try lowering the number of connections.
             </p>
 
@@ -448,10 +448,10 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
                 />
               </div>
             </div>
-            <p className="mt-3 text-[10px] text-muted-foreground">
+            <p className="mt-3 text-xs text-muted-foreground">
               Hold this provider back for failover. It is never asked for an article while another provider can serve one, so a metered block account is charged only for what the others are missing.
             </p>
-            <p className="mt-1 text-[10px] text-muted-foreground">
+            <p className="mt-1 text-xs text-muted-foreground">
               Priority orders the providers that share the work; this takes one out of that rotation entirely. Turn it on for pay-per-GB block accounts, off for the unlimited providers you stream from.
             </p>
 
@@ -473,13 +473,13 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
                 </Select>
               </div>
             </div>
-            <p className="mt-3 text-[10px] text-muted-foreground">
+            <p className="mt-3 text-xs text-muted-foreground">
               How many articles may be requested at once on one connection, so the next article is already arriving when the current one ends. It only takes effect when read-ahead runs out of connections; while there are spare ones, each article still gets its own.
             </p>
-            <p className="mt-1 text-[10px] text-muted-foreground">
+            <p className="mt-1 text-xs text-muted-foreground">
               Higher values pay off the further away the server is: 2 covers a nearby provider, 3 covers a distant one. Leave it on Default unless this provider's latency differs from your others.
             </p>
-            <p className="mt-1 text-[10px] text-muted-foreground">
+            <p className="mt-1 text-xs text-muted-foreground">
               Set it to Off if this provider mishandles more than one request at a time — the symptom is stalled or corrupt playback that clears up once it is off.
             </p>
 
@@ -489,14 +489,14 @@ function ProviderDialog({ open, onOpenChange, initialValue, onSave, onClearStatu
               </div>
               <div className={controlWideClass}>
                 <Input
-                  className={`h-9 ${fieldClass('subscription_expires_at')}`}
+                  className={`${fieldClass('subscription_expires_at')}`}
                   type="date"
                   value={draft.subscription_expires_at}
                   onChange={(event) => update('subscription_expires_at', event.target.value)}
                 />
               </div>
             </div>
-            <p className="mt-3 text-[10px] text-muted-foreground">
+            <p className="mt-3 text-xs text-muted-foreground">
               Optional reminder shown on the provider card and the dashboard. Nothing is disabled when the date passes.
             </p>
           </div>

@@ -7,7 +7,6 @@
 /* inline: utilities read hsl(var(--token)) where they are used, so a theme
    preset or any nested override of a token takes effect. */
 @theme inline {
-  --font-headline: Space Grotesk, sans-serif;
   --font-body: Inter, sans-serif;
   --font-label: Inter, sans-serif;
 
@@ -38,6 +37,15 @@
 
   --color-destructive: hsl(var(--destructive));
   --color-destructive-foreground: hsl(var(--destructive-foreground));
+
+  /* State colours (DESIGN.md §5): ok / degraded / informational. Errors use
+     destructive. Presets retune them so status reads in every theme. */
+  --color-success: hsl(var(--success));
+  --color-success-foreground: hsl(var(--success-foreground));
+  --color-warning: hsl(var(--warning));
+  --color-warning-foreground: hsl(var(--warning-foreground));
+  --color-info: hsl(var(--info));
+  --color-info-foreground: hsl(var(--info-foreground));
 
   --color-border: hsl(var(--border));
   --color-input: hsl(var(--input));
@@ -88,8 +96,15 @@
   backdrop-filter: blur(12px);
 }
 
-@utility font-headline {
-  font-family: 'Space Grotesk', sans-serif;
+/* The one small uppercase label: stat labels, list group headings, field
+   eyebrows (DESIGN.md §4). */
+@utility eyebrow {
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+  font-weight: var(--font-weight-medium);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-wide);
+  color: var(--color-muted-foreground);
 }
 
 @utility font-body {
@@ -316,6 +331,49 @@
     --sidebar-primary: 27 99% 55%;
     --sidebar-primary-foreground: 0 0% 16%;
     --sidebar-ring: 27 99% 55%;
+  }
+
+  /* State tokens, per theme. Light uses darker shades so text on white keeps
+     contrast; dark themes use lighter ones. */
+  :root {
+    --success: 142 72% 29%;
+    --success-foreground: 0 0% 100%;
+    --warning: 32 95% 44%;
+    --warning-foreground: 0 0% 100%;
+    --info: 221 83% 53%;
+    --info-foreground: 0 0% 100%;
+  }
+  .dark {
+    --success: 142 69% 58%;
+    --success-foreground: 0 0% 0%;
+    --warning: 43 96% 56%;
+    --warning-foreground: 0 0% 0%;
+    --info: 213 94% 68%;
+    --info-foreground: 0 0% 0%;
+  }
+  .dark[data-theme="nord"] {
+    --success: 92 28% 65%;
+    --warning: 40 71% 73%;
+    --info: 210 34% 63%;
+    --success-foreground: 220 16% 22%;
+    --warning-foreground: 220 16% 22%;
+    --info-foreground: 220 16% 22%;
+  }
+  .dark[data-theme="dracula"] {
+    --success: 135 94% 65%;
+    --warning: 31 100% 71%;
+    --info: 191 97% 77%;
+    --success-foreground: 231 15% 18%;
+    --warning-foreground: 231 15% 18%;
+    --info-foreground: 231 15% 18%;
+  }
+  .dark[data-theme="gruvbox"] {
+    --success: 61 66% 44%;
+    --warning: 42 95% 58%;
+    --info: 157 16% 58%;
+    --success-foreground: 0 0% 16%;
+    --warning-foreground: 0 0% 16%;
+    --info-foreground: 0 0% 16%;
   }
 }
 

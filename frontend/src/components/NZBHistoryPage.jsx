@@ -57,11 +57,11 @@ function isShortPlayAttempt(attempt) {
 }
 
 function attemptBadgeClass(attempt, reasonLabel) {
-  if (attempt.success) return 'bg-green-600 text-white hover:bg-green-600 hover:text-white dark:text-black'
+  if (attempt.success) return 'bg-success text-success-foreground hover:bg-success'
   if (attempt.preload) return 'bg-muted text-foreground hover:bg-muted'
   if (reasonLabel === 'Limit') return 'bg-slate-500 text-white hover:bg-slate-500 hover:text-white dark:bg-slate-400 dark:text-black'
-  if (reasonLabel === 'Short play') return 'bg-amber-500 text-white hover:bg-amber-500 hover:text-white dark:bg-amber-400 dark:text-black'
-  return 'bg-red-500 text-white hover:bg-red-500 hover:text-white dark:bg-red-500 dark:text-black'
+  if (reasonLabel === 'Short play') return 'bg-warning text-warning-foreground hover:bg-warning'
+  return 'bg-destructive text-destructive-foreground hover:bg-destructive'
 }
 
 function formatDateTime(value) {
@@ -410,14 +410,14 @@ function TurnedAwayRelease({ release }) {
       {open && (
         <div className="mt-1.5 flex flex-wrap items-center gap-1 pl-4.5">
           {release.meta.map((entry) => (
-            <span key={entry} className="text-[10px] text-muted-foreground">{entry}</span>
+            <span key={entry} className="text-xs text-muted-foreground">{entry}</span>
           ))}
           {release.badges.map((badge) => (
             <Badge
               key={badge.key}
               variant="outline"
               className={cn(
-                'px-1.5 py-0 text-[10px] font-normal',
+                'px-1.5 py-0 text-xs font-normal',
                 badge.highlight ? 'border-primary/40 text-primary' : 'text-muted-foreground',
               )}
               title={badge.title}
@@ -466,7 +466,7 @@ function TurnedAwayRows({ diagnostic }) {
         </button>
       )}
       {showAll && omitted > 0 && (
-        <p className="px-1 text-[10px] text-muted-foreground">
+        <p className="px-1 text-xs text-muted-foreground">
           {omitted} more were dropped but not recorded — the per-request cap keeps a search answered with a thousand
           wrong results from being stored whole.
         </p>
@@ -564,7 +564,7 @@ function SearchDiagnosticsPanel({ diagnostic }) {
                   <td className="py-1 pr-3 text-right tabular-nums">{call.results}</td>
                   <td className="py-1">
                     {call.error
-                      ? <span className="text-red-500 wrap-anywhere" title={call.error}>{call.error.length > 60 ? `${call.error.slice(0, 60)}…` : call.error}</span>
+                      ? <span className="text-destructive wrap-anywhere" title={call.error}>{call.error.length > 60 ? `${call.error.slice(0, 60)}…` : call.error}</span>
                       : <span className="text-muted-foreground">{call.cached ? 'cached' : 'ok'}</span>}
                   </td>
                 </tr>
@@ -625,9 +625,9 @@ function groupRequestsByDay(groups) {
 
 function DetailSection({ title, children }) {
   return (
-    <section className="mt-7 space-y-1.5 first:mt-0">
-      <div className="px-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">{title}</div>
-      <div className="overflow-hidden rounded-xl border border-border/60 bg-muted/20">
+    <section className="mt-6 space-y-1.5 first:mt-0">
+      <div className="px-1 eyebrow">{title}</div>
+      <div className="overflow-hidden rounded-lg border border-border/60 bg-muted/20">
         {children}
       </div>
     </section>
@@ -636,7 +636,7 @@ function DetailSection({ title, children }) {
 
 function DetailRow({ label, value, mono = false, tone = 'default', bordered = false }) {
   return (
-    <div className="relative px-4 py-3 sm:px-5">
+    <div className="relative px-4 py-3 sm:px-4">
       {bordered ? <div className="absolute left-4 right-4 top-0 border-t border-border/60 sm:left-5 sm:right-5" /> : null}
       <div
         className={cn(
@@ -650,8 +650,8 @@ function DetailRow({ label, value, mono = false, tone = 'default', bordered = fa
           className={cn(
             'min-w-0 wrap-break-word leading-relaxed wrap-anywhere',
             mono && 'rounded-md border border-border/50 bg-background/70 px-3 py-2 font-mono text-xs sm:text-sm',
-            tone === 'warning' && 'rounded-md border border-amber-200/70 bg-amber-50/70 px-3 py-2 text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200',
-            tone === 'danger' && 'rounded-md border border-red-200/70 bg-red-50/70 px-3 py-2 text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300'
+            tone === 'warning' && 'rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-warning',
+            tone === 'danger' && 'rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive'
           )}
         >
           {value || '—'}
@@ -664,11 +664,11 @@ function DetailRow({ label, value, mono = false, tone = 'default', bordered = fa
 function SummaryCard({ label, value, tone }) {
   return (
     <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2">
-      <div className="text-xs uppercase tracking-wide text-muted-foreground">{label}</div>
+      <div className="eyebrow">{label}</div>
       <div
         className={cn(
           'mt-1 text-lg font-semibold',
-          tone === 'success' && 'text-green-600',
+          tone === 'success' && 'text-success',
           tone === 'destructive' && 'text-destructive'
         )}
       >
@@ -993,9 +993,9 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
 
           <div className="flex flex-col gap-3 rounded-lg border border-border/60 bg-muted/20 p-3">
             <label className="space-y-1.5">
-              <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Search</span>
+              <span className="eyebrow">Search</span>
               <div className="flex items-center gap-2">
-                <div className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-lg border border-border/60 bg-background px-3 shadow-2xs">
+                <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md border border-input bg-background px-3">
                   <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
                   <div className="relative min-w-0 flex-1">
                     <Input
@@ -1015,13 +1015,13 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
                   type="button"
                   variant="outline"
                   size="icon"
-                  className="relative h-11 w-11 shrink-0 rounded-lg"
+                  className="relative shrink-0"
                   onClick={() => setFiltersDialogOpen(true)}
                   aria-label="Open filters"
                 >
                   <SlidersHorizontal className="size-4" />
                   {activeFilterChips.length > 0 ? (
-                    <span className="absolute -right-1 -top-1 size-3.5 rounded-full border-2 border-background bg-primary shadow-xs" />
+                    <span className="absolute -right-1 -top-1 size-3.5 rounded-full border-2 border-background bg-primary" />
                   ) : null}
                 </Button>
               </div>
@@ -1053,10 +1053,10 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
               </div>
             ) : (
               <div className="flex min-w-0 flex-1 min-h-0 flex-col overflow-y-auto rounded-lg border border-border/60 bg-background/40 p-3 md:p-4">
-                <div className="flex min-w-0 flex-col gap-5">
+                <div className="flex min-w-0 flex-col gap-4">
                   {requestsByDay.map((section) => (
                     <div key={section.day} className="space-y-3 pb-3 md:pb-4">
-                      <div className="rounded-lg border border-border/60 bg-muted/30 px-4 py-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                      <div className="rounded-lg border border-border/60 bg-muted/30 px-4 py-3 eyebrow">
                         {section.day}
                       </div>
                       <div className="space-y-3">
@@ -1066,9 +1066,9 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
                             <div
                               key={group.key}
                               className={cn(
-                                'overflow-hidden rounded-xl border bg-background/95 shadow-xs transition-all duration-200 hover:bg-muted/10',
+                                'overflow-hidden rounded-lg border bg-card transition-colors hover:bg-accent/40',
                                 expanded
-                                  ? 'border-primary/40 ring-1 ring-primary/25 shadow-md bg-primary/3'
+                                  ? 'border-primary/40 ring-1 ring-primary/25 bg-primary/3'
                                   : 'border-border/60'
                               )}
                             >
@@ -1077,7 +1077,7 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
                                 onClick={() => toggleGroup(group.key)}
                                 aria-label={`${expanded ? 'Collapse' : 'Expand'} attempts for ${group.title}`}
                                 aria-expanded={expanded}
-                                className="flex w-full min-w-0 flex-col gap-3 px-4 py-4 text-left md:px-5"
+                                className="flex w-full min-w-0 flex-col gap-3 px-4 py-4 text-left md:px-4"
                               >
                                 <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
                                   <div className="min-w-0">
@@ -1090,9 +1090,9 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
                                       variant={statusTone(group) === 'destructive' ? 'destructive' : 'secondary'}
                                       className={cn(
                                         'shrink-0',
-                                        statusTone(group) === 'success' && 'bg-green-600 text-white hover:bg-green-600 hover:text-white dark:text-black',
-                                        statusTone(group) === 'warning' && 'bg-amber-500 text-white hover:bg-amber-500 hover:text-white dark:bg-amber-400 dark:text-black',
-                                        statusTone(group) === 'destructive' && 'bg-red-500 text-white hover:bg-red-500 hover:text-white dark:bg-red-500 dark:text-black'
+                                        statusTone(group) === 'success' && 'bg-success text-success-foreground hover:bg-success',
+                                        statusTone(group) === 'warning' && 'bg-warning text-warning-foreground hover:bg-warning',
+                                        statusTone(group) === 'destructive' && 'bg-destructive text-destructive-foreground hover:bg-destructive'
                                       )}
                                     >
                                       {formatGroupStatus(group)}
@@ -1116,7 +1116,7 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
                               </button>
 
                               {expanded && (
-                                <div className="border-t border-border/60 bg-muted/20 px-3 py-3 md:px-5 md:py-4">
+                                <div className="border-t border-border/60 bg-muted/20 px-3 py-3 md:px-4 md:py-4">
                                   <div className="animate-in slide-in-from-top-1 fade-in-0 space-y-2 duration-200">
                                     <SearchDiagnosticsPanel diagnostic={group.diagnostic} />
                                     {group.attempts.length === 0 && (
@@ -1205,7 +1205,6 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
                 size="sm"
                 onClick={loadMore}
                 disabled={loadingMore}
-                className="h-8"
               >
                 {loadingMore ? <Loader2 className="size-4 animate-spin" /> : null}
                 Load more
@@ -1305,7 +1304,7 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
                               href={getSafeReleaseUrl(selectedAttempt.release_url)}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex min-w-24 items-center justify-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm font-medium shadow-2xs hover:bg-accent hover:text-accent-foreground"
+                              className="inline-flex min-w-24 items-center justify-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm font-medium hover:bg-accent hover:text-accent-foreground"
                             >
                               <ExternalLink className="size-4" />
                               Open
@@ -1322,7 +1321,7 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
           </Dialog>
 
             <Dialog open={filtersDialogOpen} onOpenChange={setFiltersDialogOpen}>
-            <DialogContent className="w-[calc(100vw-2rem)] max-w-lg rounded-2xl px-5 sm:px-6" onOpenAutoFocus={focusDialogCloseButton}>
+            <DialogContent className="w-[calc(100vw-2rem)] max-w-lg" onOpenAutoFocus={focusDialogCloseButton}>
               <DialogHeader>
                 <DialogTitle className="text-left text-xl">Filters</DialogTitle>
                 <DialogDescription className="text-left">
@@ -1394,7 +1393,7 @@ export const NZBHistoryPage = memo(function NZBHistoryPage({ refreshTrigger, vie
           </Dialog>
 
           <Dialog open={clearOpen} onOpenChange={(open) => { if (!clearing) setClearOpen(open) }}>
-            <DialogContent className="w-[calc(100vw-2rem)] max-w-md rounded-2xl px-5 sm:px-6" onOpenAutoFocus={focusDialogCloseButton}>
+            <DialogContent className="w-[calc(100vw-2rem)] max-w-md" onOpenAutoFocus={focusDialogCloseButton}>
               <DialogHeader>
                 <DialogTitle>Clear History</DialogTitle>
                 <DialogDescription>

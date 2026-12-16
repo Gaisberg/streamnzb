@@ -6,9 +6,9 @@ import { cn } from "@/lib/utils"
 // can be trusted, which is a scale, and a scale wants its own hues.
 const TIER_CLASS = {
   inferred: "border-muted-foreground/40 text-muted-foreground",
-  reported: "border-amber-500/50 text-amber-600 dark:text-amber-400",
-  community: "border-blue-500/50 text-blue-600 dark:text-blue-400",
-  measured: "border-emerald-500/50 text-emerald-600 dark:text-emerald-400",
+  reported: "border-warning/50 text-warning",
+  community: "border-info/50 text-info",
+  measured: "border-success/50 text-success",
 }
 
 // ConfidenceChip labels how far a value can be trusted: read off a release
@@ -22,7 +22,7 @@ export function ConfidenceChip({ tier, className }) {
     <span
       title={meta.hint}
       className={cn(
-        "inline-flex shrink-0 items-center rounded border px-1.5 py-0 font-mono text-[10px] leading-4",
+        "inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0 font-mono text-xs leading-4",
         TIER_CLASS[tier],
         className,
       )}

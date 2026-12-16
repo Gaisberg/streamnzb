@@ -50,7 +50,7 @@ export default function Login({ onLogin, version }) {
       )}
       <Card className="w-full max-w-md">
         <CardHeader className="space-y-1">
-          <CardTitle className="text-2xl font-bold">Login</CardTitle>
+          <CardTitle className="text-2xl font-semibold">Login</CardTitle>
           <CardDescription>
             Enter your credentials to access StreamNZB
           </CardDescription>

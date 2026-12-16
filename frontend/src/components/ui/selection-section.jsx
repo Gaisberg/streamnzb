@@ -55,7 +55,7 @@ export function SelectionSection({
     <TooltipProvider delayDuration={100}>
       <div className={`space-y-3 rounded-md border p-3 ${error ? 'border-destructive/60 bg-destructive/5' : 'border-border/60'}`}>
         <div className="flex items-center justify-between gap-3">
-          <Label className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{title}</Label>
+          <Label className="eyebrow">{title}</Label>
           {!membershipLocked && (
             <DropdownMenu>
               <Tooltip>
@@ -64,8 +64,7 @@ export function SelectionSection({
                     <Button
                       type="button"
                       variant="destructive"
-                      size="icon"
-                      className="h-8 w-8"
+                      size="icon-sm"
                       aria-label={addText}
                       disabled={availableValues.length === 0}
                     >
@@ -107,7 +106,7 @@ export function SelectionSection({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-8 px-2 text-muted-foreground"
+                      className="px-2 text-muted-foreground"
                       disabled={removeLocked}
                       title={removeLocked ? minSelectedReason : undefined}
                       onClick={() => onToggle(value, false)}

@@ -91,9 +91,10 @@ export const SECTIONS = [
       { id: "general", title: "General", icon: Settings2, keywords: "addon port database postgres sqlite user-agent" },
       { id: "integrations", title: "Integrations", icon: Plug, keywords: "newznab endpoint nntp proxy sabnzbd download client nfs export radarr sonarr" },
       { id: "advanced", title: "Advanced", icon: Settings, keywords: "logs playback availnzb memory cache library pre-indexer restart" },
-      // Only a named admin has an account to manage; the legacy (env
-      // credentials) login doesn't.
-      { id: "account", title: "Account", icon: User, requiresAccount: true, keywords: "password username profile" },
+      // Always listed: it carries the theme, links and logout that phones
+      // otherwise only reach through the account menu, which their header
+      // doesn't show. Login settings on it need a named admin.
+      { id: "account", title: "Account", icon: User, keywords: "password username profile appearance logout sign out discord" },
     ],
   },
 ]

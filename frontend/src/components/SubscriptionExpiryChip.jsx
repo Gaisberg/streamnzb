@@ -3,7 +3,7 @@ import { cn } from "@/lib/utils"
 
 const SUBSCRIPTION_TONE_CLASS = {
   ok: 'border-border',
-  warning: 'border-amber-500/50 text-amber-500',
+  warning: 'border-warning/50 text-warning',
   urgent: 'border-destructive/50 text-destructive',
   expired: 'border-destructive/50 text-destructive',
 }

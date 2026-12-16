@@ -204,7 +204,7 @@ Generated code tends to add new code rather than find what already exists. Count
 - **Saving config:** settings fields and the provider/indexer lists go through `saveConfigPatch(sendCommand, patch)` (`src/lib/configSave.js`, which trims strings and clamps known numbers); profile lists (filters, formats, metadata, search plans) save their whole array through `ProfileManager`'s `onSave`, untrimmed, since a template's whitespace can matter. Either way the patch holds only the keys being changed: the backend picks what to validate (dial providers, ping indexers, resolve stream bindings) from the keys present, so a wider patch re-validates, and can be refused for, things the user didn't touch. A refusal carries `summary` (named per entry), `fieldErrors` and `status`; show it via the shared toast (`useStatusToast`) or the dialog, and roll back what the page changed optimistically.
 - Forms use react-hook-form. **Settings pages save automatically, with no Save button anywhere in the app.**
 - Reorderable lists use `SortableList.jsx` (dnd-kit, which works on touch).
-- Keep the existing design language. Put tests next to the code as `*.test.js(x)`.
+- Appearance (spacing, type, colour, radius, controls) follows [`DESIGN.md`](../../../DESIGN.md); new or touched UI meets it, and a deliberate exception is recorded in its §10. Put tests next to the code as `*.test.js(x)`.
 
 ---
 

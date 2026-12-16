@@ -29,7 +29,7 @@ function SectionLink({ section, href, active, className, compact = false }) {
       aria-current={active ? "page" : undefined}
       className={cn(
         "group flex flex-col items-center rounded-lg font-medium outline-hidden transition-colors",
-        compact ? "gap-0.5 text-[10px]" : "gap-1 text-[11px]",
+        compact ? "gap-0.5 text-xs" : "gap-1 text-xs",
         "focus-visible:ring-2 focus-visible:ring-ring",
         active ? "text-sidebar-accent-foreground" : "text-sidebar-foreground hover:text-foreground",
         className

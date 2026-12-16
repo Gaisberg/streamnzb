@@ -51,6 +51,43 @@ function streamColor(index) {
   return streamColors[index % streamColors.length]
 }
 
+// StatusTip is a component's health dot with its label on hover.
+function StatusTip({ status }) {
+  return (
+    <TooltipProvider delayDuration={100}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className="flex size-4 shrink-0 items-center justify-center" aria-label={status.label}>
+            <StatusDot tone={status.tone} />
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>{status.label}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  )
+}
+
+// UsageMeter is one daily indexer quota: used, the limit when there is one,
+// and a bar that turns amber then red as it fills.
+function UsageMeter({ label, used, limit }) {
+  const pct = limit > 0 ? Math.min(100, (used / limit) * 100) : 0
+  const bar = pct >= 90 ? 'bg-destructive' : pct >= 75 ? 'bg-warning' : 'bg-primary'
+  return (
+    <div className="w-16 shrink-0 space-y-1 text-right">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className="text-sm font-semibold tabular-nums">
+        {used ?? 0}
+        <span className="text-xs font-normal text-muted-foreground">{limit > 0 ? ` / ${limit}` : ''}</span>
+      </p>
+      {limit > 0 && (
+        <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+          <div className={cn("h-full rounded-full transition-all duration-500", bar)} style={{ width: `${pct}%` }} />
+        </div>
+      )}
+    </div>
+  )
+}
+
 function formatDownloadedMb(mb) {
   const n = Number(mb) || 0
   if (n >= 1000) return { value: (n / 1000).toFixed(2), unit: 'GB' }
@@ -208,18 +245,21 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
 
   return (
     <>
-      <div className="flex flex-col gap-4 md:gap-6">
+      {/* Desktop: one screen, no page scroll. The KPI row takes its height and
+          the three columns below share the rest; long lists scroll inside
+          their own card. Phones stack and scroll as usual. */}
+      <div className="flex flex-col gap-4 md:gap-6 lg:h-[calc(100svh-5.875rem)] lg:min-h-144">
         {/* KPI cards */}
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
         <Card className="overflow-hidden">
           <CardHeader>
             <div className="flex items-center justify-between gap-2">
-              <CardDescription>AvailNZB Trust</CardDescription>
+              <CardDescription className="eyebrow">AvailNZB Trust</CardDescription>
               <TooltipProvider delayDuration={100}>
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Badge variant="outline" className="h-5 min-w-5 rounded-full px-1.5">
-                      <span className={cn("h-1.5 w-1.5 rounded-full", availNZBEnabled ? "bg-green-600" : "bg-muted-foreground")} />
+                      <span className={cn("h-1.5 w-1.5 rounded-full", availNZBEnabled ? "bg-success" : "bg-muted-foreground")} />
                     </Badge>
                   </TooltipTrigger>
                   <TooltipContent>{availNZBEnabled ? 'Active' : 'Not enabled'}</TooltipContent>
@@ -228,7 +268,7 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
             </div>
             {availNZBEnabled ? (
               <>
-                <CardTitle className="flex items-center gap-2 tabular-nums">
+                <CardTitle className="flex items-center gap-2 text-2xl tabular-nums">
                   {availNZBStatusLoading && <Loader2 className="h-4 w-4 animate-spin text-primary" />}
                   <span className={hasAvailNZBTrustError ? 'text-destructive' : 'text-primary'}>{availNZBTrustSummary}</span>
                 </CardTitle>
@@ -248,12 +288,12 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
               // say so and point at the switch rather than showing a 0% score
               // that reads like the integration is failing.
               <>
-                <CardTitle className="text-lg text-muted-foreground">Not enabled</CardTitle>
+                <CardTitle className="text-muted-foreground">Not enabled</CardTitle>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="mt-2 h-7 w-fit gap-1.5 px-2 text-xs"
+                  className="mt-2 w-fit gap-1.5 px-2 text-xs"
                   onClick={() => onNavigate?.('settings-advanced')}
                 >
                   <Settings2 className="h-3.5 w-3.5" />
@@ -265,8 +305,8 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
         </Card>
         <Card>
           <CardHeader>
-            <CardDescription>Total Speed</CardDescription>
-            <CardTitle className="flex items-baseline gap-1.5 tabular-nums">
+            <CardDescription className="eyebrow">Total Speed</CardDescription>
+            <CardTitle className="flex items-baseline gap-1.5 text-2xl tabular-nums">
               <span className="text-primary">{(stats.total_speed_mbps ?? 0).toFixed(1)}</span>
               <span className="text-sm font-normal text-muted-foreground">Mbps</span>
             </CardTitle>
@@ -274,15 +314,15 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
         </Card>
         <Card>
           <CardHeader>
-            <CardDescription>Active Connections</CardDescription>
-            <CardTitle className="tabular-nums text-primary">{activeSessions.length}</CardTitle>
+            <CardDescription className="eyebrow">Active Connections</CardDescription>
+            <CardTitle className="text-2xl tabular-nums text-primary">{activeSessions.length}</CardTitle>
             <p className="text-xs text-muted-foreground">streaming</p>
           </CardHeader>
         </Card>
         <Card>
           <CardHeader>
-            <CardDescription>Pool Connections</CardDescription>
-            <CardTitle className="flex items-baseline gap-1.5 tabular-nums">
+            <CardDescription className="eyebrow">Pool Connections</CardDescription>
+            <CardTitle className="flex items-baseline gap-1.5 text-2xl tabular-nums">
               <span className="text-primary">{stats.active_connections}</span>
               <span className="text-sm font-normal text-muted-foreground">/ {stats.total_connections}</span>
             </CardTitle>
@@ -290,8 +330,8 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
         </Card>
         <Card>
           <CardHeader>
-            <CardDescription>Downloaded Today</CardDescription>
-            <CardTitle className="flex items-baseline gap-1.5 tabular-nums">
+            <CardDescription className="eyebrow">Downloaded Today</CardDescription>
+            <CardTitle className="flex items-baseline gap-1.5 text-2xl tabular-nums">
               {(() => {
                 const { value, unit } = formatDownloadedMb(stats.total_downloaded_mb)
                 return <><span className="text-primary">{value}</span><span className="text-sm font-normal text-muted-foreground">{unit}</span></>
@@ -301,8 +341,10 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
         </Card>
       </div>
 
-        {/* Network chart + the streams feeding it */}
-        <Card className="overflow-hidden">
+        {/* Network chart + the streams feeding it, across the full width so
+            the 20-second history reads at a useful scale; on desktop the
+            streams sit beside the chart rather than under it */}
+        <Card className="overflow-hidden lg:flex lg:min-h-0 lg:flex-1 lg:basis-0 lg:flex-col">
         <CardHeader>
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0 space-y-1.5">
@@ -337,7 +379,7 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
                       onSelect={(event) => event.preventDefault()}
                     >
                       <span className="flex min-w-0 items-center gap-2">
-                        <span className="h-2 w-2 shrink-0 rounded-[2px]" style={{ backgroundColor: stream.color }} />
+                        <span className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: stream.color }} />
                         <span className="truncate" title={stream.name}>{stream.name}</span>
                         <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
                           {stream.sessions.length}
@@ -350,8 +392,9 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
             )}
           </div>
         </CardHeader>
-        <CardContent className="p-0">
-          <ChartContainer config={chartConfig} className="h-[200px] w-full">
+        <div className="lg:flex lg:min-h-0 lg:flex-1">
+        <CardContent className="p-0 lg:min-h-0 lg:min-w-0 lg:flex-1">
+          <ChartContainer config={chartConfig} className="aspect-auto h-[200px] w-full lg:h-full">
             <ComposedChart data={chartData} margin={{ top: 8, right: 8, bottom: 8, left: 32 }}>
               <defs>
                 <linearGradient id="chartSpeed" x1="0" y1="0" x2="0" y2="1">
@@ -363,9 +406,9 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
                   <stop offset="100%" stopColor="hsl(var(--primary))" stopOpacity={0} />
                 </linearGradient>
               </defs>
-              <XAxis dataKey="time" tick={{ fontSize: 10 }} />
-              <YAxis yAxisId="left" tick={{ fontSize: 10 }} width={28} />
-              <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 10 }} allowDecimals={false} width={28} />
+              <XAxis dataKey="time" tick={{ fontSize: 12 }} />
+              <YAxis yAxisId="left" tick={{ fontSize: 12 }} width={32} />
+              <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 12 }} allowDecimals={false} width={32} />
               <ChartTooltip content={<ChartTooltipContent />} />
               <Area
                 yAxisId="left"
@@ -407,7 +450,7 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
           </ChartContainer>
         </CardContent>
         {streams.length > 0 && (
-          <CardContent className="pt-2">
+          <CardContent className="pt-2 lg:w-96 lg:shrink-0 lg:overflow-y-auto lg:border-l lg:pt-4">
             <div className="mb-2 flex items-center gap-2">
               <Activity className="h-4 w-4 text-primary" />
               <p className="text-sm font-semibold tracking-tight">Active streams</p>
@@ -420,12 +463,12 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2">
                         <span
-                          className="h-2 w-2 shrink-0 rounded-[2px]"
+                          className="h-2 w-2 shrink-0 rounded-sm"
                           style={{ backgroundColor: stream.color, opacity: stream.shown ? 1 : 0.4 }}
                           aria-hidden="true"
                         />
                         <span className="truncate text-sm font-medium" title={stream.name}>{stream.name}</span>
-                        <Badge variant="outline" className="h-4 shrink-0 px-1.5 text-[10px]">{stream.sessions.length}</Badge>
+                        <Badge variant="outline" className="h-4 shrink-0 px-1.5 text-xs">{stream.sessions.length}</Badge>
                       </div>
                       <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{mbps.toFixed(1)} Mbps</span>
                     </div>
@@ -445,8 +488,8 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
                         </CardContent>
                         <Button
                           variant="ghost"
-                          size="icon"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 h-7 w-7 text-destructive hover:text-destructive hover:bg-destructive/10"
+                          size="icon-sm"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-destructive hover:text-destructive hover:bg-destructive/10"
                           onClick={() => setActiveSessionToClose(sess)}
                           title="End stream"
                           aria-label={`End stream ${sess.title}`}
@@ -461,214 +504,140 @@ export function DashboardPage({ stats, chartData, sendCommand, config, onNavigat
             </div>
           </CardContent>
         )}
-        </Card>
-
-        {/* Providers & Indexers */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card className="overflow-hidden">
-          <CardHeader>
-            <div className="flex items-center gap-2">
-              <Globe className="h-5 w-5 text-primary" />
-              <CardTitle className="text-lg font-semibold tracking-tight">Usenet Providers</CardTitle>
-            </div>
-            <CardDescription>All configured providers and their daily usage & load.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid gap-3 grid-cols-1 sm:grid-cols-2">
-              {displayedProviders.map((p) => {
-                const loadPct = (p.active_conns / (p.max_conns || 1)) * 100
-                const isEnabled = p.enabled !== false
-                const healthRecord = healthFor(healthByName, 'provider', (p.name || '').trim())
-                const status = componentStatus(healthRecord, { enabled: isEnabled })
-                return (
-                  <Card
-                    key={p.name}
-                    className={cn("min-h-[170px]", !isEnabled && "opacity-60 grayscale")}
-                  >
-                    <CardHeader className="p-3 pb-1">
-                      <div className="flex items-center gap-2">
-                        <CardTitle className="text-base font-semibold truncate leading-tight" title={p.name}>{p.name}</CardTitle>
-                        <TooltipProvider delayDuration={100}>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Badge variant="outline" className="ml-auto h-5 min-w-5 rounded-full px-1.5">
-                                <StatusDot tone={status.tone} className="size-1.5" />
-                              </Badge>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {status.label}
-                            </TooltipContent>
-                          </Tooltip>
-                        </TooltipProvider>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <p className="min-w-0 truncate text-[10px] text-muted-foreground" title={p.host}>{p.host}</p>
-                        <SubscriptionExpiryChip value={p.subscription_expires_at} className="ml-auto shrink-0 px-1.5 py-0 text-[10px]" />
-                      </div>
-                    </CardHeader>
-                    <CardContent className="p-3 pt-0">
-                      <div className="flex items-center justify-between mt-2">
-                        <div className="flex flex-col">
-                          <span className="text-[10px] uppercase text-muted-foreground font-medium">Load</span>
-                          <span className="text-lg font-bold tabular-nums text-primary">{loadPct.toFixed(0)}%</span>
-                        </div>
-                        <div className="flex flex-col text-right">
-                          <span className="text-[10px] uppercase text-muted-foreground font-medium">Speed</span>
-                          <span className="text-lg font-bold tabular-nums text-primary">{(p.current_speed_mbps ?? 0).toFixed(1)} <span className="text-[10px]">Mbps</span></span>
-                        </div>
-                      </div>
-                      <div className="w-full bg-muted h-2 rounded-full mt-2 overflow-hidden">
-                        <div className="bg-primary h-full transition-all duration-500 rounded-full" style={{ width: `${loadPct}%` }} />
-                      </div>
-                      <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                        <span>Downloaded today: {(p.downloaded_mb ?? 0).toFixed(1)} MB</span>
-                        <TooltipProvider delayDuration={100}>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Badge variant="outline" className="h-4 px-1.5 text-[10px]">{p.max_conns}</Badge>
-                            </TooltipTrigger>
-                            <TooltipContent>Connections</TooltipContent>
-                          </Tooltip>
-                        </TooltipProvider>
-                      </div>
-                      <ComponentHealthNotice record={healthRecord} onRefresh={onRefreshComponentHealth} />
-                    </CardContent>
-                  </Card>
-                )
-              })}
-              {displayedProviders.length === 0 && (
-                <div className="col-span-full py-8 text-center rounded-lg border border-dashed text-muted-foreground text-sm">
-                  No internal providers configured.
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="overflow-hidden">
-          <CardHeader>
-            <div className="flex items-center gap-2">
-              <MonitorPlay className="h-5 w-5 text-primary" />
-              <CardTitle className="text-lg font-semibold tracking-tight">Indexers</CardTitle>
-            </div>
-            <CardDescription>All configured indexers and their daily usage.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid gap-3 grid-cols-1 sm:grid-cols-2">
-              {displayedIndexers.map((idx) => {
-                const apiUsedPct = idx.api_hits_limit > 0 ? ((idx.api_hits_limit - idx.api_hits_remaining) / idx.api_hits_limit) * 100 : 0
-                const dlUsedPct = idx.downloads_limit > 0 ? ((idx.downloads_limit - idx.downloads_remaining) / idx.downloads_limit) * 100 : 0
-                const barColor = (pct) => pct >= 90 ? 'bg-destructive' : pct >= 75 ? 'bg-chart-4' : 'bg-primary'
-                const hasApiLimit = idx.api_hits_limit > 0
-                const hasDlLimit = idx.downloads_limit > 0
-                const isEnabled = idx.enabled !== false
-                const indexerUrl = indexerUrls.get((idx.name || '').trim()) || ''
-                const healthRecord = healthFor(healthByName, 'indexer', (idx.name || '').trim())
-                const status = componentStatus(healthRecord, { enabled: isEnabled })
-                return (
-                  <Card
-                    key={idx.name}
-                    className={cn("overflow-hidden h-full", !isEnabled && "opacity-60 grayscale")}
-                  >
-                    <CardHeader className="p-4 pb-2">
-                      <div className="flex items-center gap-2">
-                        <CardTitle className="text-base font-semibold truncate leading-tight" title={idx.name}>{idx.name}</CardTitle>
-                        <TooltipProvider delayDuration={100}>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Badge variant="outline" className="ml-auto h-5 min-w-5 rounded-full px-1.5">
-                                <StatusDot tone={status.tone} className="size-1.5" />
-                              </Badge>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {status.label}
-                            </TooltipContent>
-                          </Tooltip>
-                        </TooltipProvider>
-                      </div>
-                      <p className="text-[10px] text-muted-foreground truncate" title={indexerUrl}>{indexerUrl}</p>
-                    </CardHeader>
-                    <CardContent className="p-4 pt-0">
-                      <div className="grid grid-cols-2 gap-4">
-                        <div className="space-y-1.5">
-                          <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">API hits</p>
-                          <p className="text-lg font-bold tabular-nums text-primary">{idx.api_hits_used}</p>
-                          {hasApiLimit && (
-                            <div className="w-full bg-muted h-2 rounded-full overflow-hidden mt-1">
-                              <div className={cn("h-full transition-all duration-500 rounded-full", barColor(apiUsedPct))} style={{ width: `${apiUsedPct}%` }} />
-                            </div>
-                          )}
-                          <p className="text-[11px] text-muted-foreground">
-                            {hasApiLimit ? `of ${idx.api_hits_limit} per 24h` : 'Unlimited'}
-                          </p>
-                        </div>
-                        <div className="space-y-1.5">
-                          <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">Downloads</p>
-                          <p className="text-lg font-bold tabular-nums text-primary">{idx.downloads_used}</p>
-                          {hasDlLimit && (
-                            <div className="w-full bg-muted h-2 rounded-full overflow-hidden mt-1">
-                              <div className={cn("h-full transition-all duration-500 rounded-full", barColor(dlUsedPct))} style={{ width: `${dlUsedPct}%` }} />
-                            </div>
-                          )}
-                          <p className="text-[11px] text-muted-foreground">
-                            {hasDlLimit ? `of ${idx.downloads_limit} per 24h` : 'Unlimited'}
-                          </p>
-                        </div>
-                      </div>
-                      <ComponentHealthNotice record={healthRecord} onRefresh={onRefreshComponentHealth} />
-                    </CardContent>
-                  </Card>
-                )
-              })}
-              {displayedIndexers.length === 0 && (
-                <div className="col-span-full py-8 text-center rounded-lg border border-dashed text-muted-foreground text-sm">
-                  No internal indexers configured.
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
         </div>
-      </div>
+        </Card>
 
-      {stats?.download_client && (
-        <Card className="overflow-hidden">
+        <div className={cn("grid gap-4 md:gap-6 lg:min-h-0 lg:flex-1 lg:basis-0", stats?.download_client ? "lg:grid-cols-3" : "lg:grid-cols-2")}>
+        {/* Providers & Indexers: one row each, so the columns stay short */}
+        <Card className="overflow-hidden lg:flex lg:min-h-0 lg:flex-col">
           <CardHeader>
             <div className="flex items-center gap-2">
-              <MonitorPlay className="h-5 w-5 text-primary" />
-              <CardTitle className="text-lg font-semibold tracking-tight">Download client</CardTitle>
+              <Globe className="size-5 text-primary" />
+              <CardTitle>Usenet providers</CardTitle>
             </div>
-            <CardDescription>Releases handed over by Radarr and Sonarr through the SABnzbd-compatible API.</CardDescription>
+            <CardDescription>Load, speed and today's traffic per provider.</CardDescription>
           </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              {[
-                ['Queued', stats.download_client.queued],
-                ['Validating', stats.download_client.validating],
-                ['Completed', stats.download_client.completed],
-                ['Failed', stats.download_client.failed],
-              ].map(([label, value]) => (
-                <div key={label} className="space-y-1">
-                  <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">{label}</p>
-                  <p className={cn("text-2xl font-bold tabular-nums", label === 'Failed' && value > 0 ? "text-destructive" : "text-primary")}>{value}</p>
-                </div>
-              ))}
-            </div>
-            {stats.download_client.failure_reasons && (
-              <div className="mt-4 flex flex-wrap gap-2">
-                {Object.entries(stats.download_client.failure_reasons)
-                  .sort((a, b) => b[1] - a[1])
-                  .map(([reason, count]) => (
-                    <Badge key={reason} variant="outline" className="gap-1.5">
-                      <span className="tabular-nums font-semibold">{count}</span>
-                      <span className="text-muted-foreground">{reason}</span>
-                    </Badge>
-                  ))}
-              </div>
+          <CardContent className="p-0 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+            {displayedProviders.length === 0 ? (
+              <p className="px-4 py-8 text-center text-sm text-muted-foreground sm:px-6">No internal providers configured.</p>
+            ) : (
+              <ul className="divide-y divide-border border-t border-border">
+                {displayedProviders.map((p) => {
+                  const loadPct = Math.min(100, ((p.active_conns ?? 0) / (p.max_conns || 1)) * 100)
+                  const isEnabled = p.enabled !== false
+                  const healthRecord = healthFor(healthByName, 'provider', (p.name || '').trim())
+                  const status = componentStatus(healthRecord, { enabled: isEnabled })
+                  return (
+                    <li key={p.name} className={cn("space-y-2 px-4 py-3 sm:px-6", !isEnabled && "opacity-60 grayscale")}>
+                      <div className="flex items-center gap-3">
+                        <StatusTip status={status} />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <p className="truncate text-sm font-medium" title={p.name}>{p.name}</p>
+                            <SubscriptionExpiryChip value={p.subscription_expires_at} className="shrink-0 px-1.5 py-0 text-xs" />
+                          </div>
+                          <p className="truncate text-xs text-muted-foreground" title={p.host}>{p.host}</p>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <p className="text-sm font-semibold tabular-nums">
+                            {(p.current_speed_mbps ?? 0).toFixed(1)}
+                            <span className="ml-1 text-xs font-normal text-muted-foreground">Mbps</span>
+                          </p>
+                          <p className="text-xs tabular-nums text-muted-foreground">Load {loadPct.toFixed(0)}%</p>
+                        </div>
+                      </div>
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                        <div className="h-full rounded-full bg-primary transition-all duration-500" style={{ width: `${loadPct}%` }} />
+                      </div>
+                      <p className="text-xs tabular-nums text-muted-foreground">
+                        {(p.downloaded_mb ?? 0).toFixed(1)} MB today · {p.max_conns} connections
+                      </p>
+                      <ComponentHealthNotice record={healthRecord} onRefresh={onRefreshComponentHealth} />
+                    </li>
+                  )
+                })}
+              </ul>
             )}
           </CardContent>
         </Card>
-      )}
+
+        <Card className="overflow-hidden lg:flex lg:min-h-0 lg:flex-col">
+          <CardHeader>
+            <div className="flex items-center gap-2">
+              <MonitorPlay className="size-5 text-primary" />
+              <CardTitle>Indexers</CardTitle>
+            </div>
+            <CardDescription>API hits and grabs against each indexer's daily limit.</CardDescription>
+          </CardHeader>
+          <CardContent className="p-0 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+            {displayedIndexers.length === 0 ? (
+              <p className="px-4 py-8 text-center text-sm text-muted-foreground sm:px-6">No internal indexers configured.</p>
+            ) : (
+              <ul className="divide-y divide-border border-t border-border">
+                {displayedIndexers.map((idx) => {
+                  const isEnabled = idx.enabled !== false
+                  const indexerUrl = indexerUrls.get((idx.name || '').trim()) || ''
+                  const healthRecord = healthFor(healthByName, 'indexer', (idx.name || '').trim())
+                  const status = componentStatus(healthRecord, { enabled: isEnabled })
+                  return (
+                    <li key={idx.name} className={cn("space-y-2 px-4 py-3 sm:px-6", !isEnabled && "opacity-60 grayscale")}>
+                      <div className="flex items-center gap-3">
+                        <StatusTip status={status} />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium" title={idx.name}>{idx.name}</p>
+                          <p className="truncate text-xs text-muted-foreground" title={indexerUrl}>{indexerUrl}</p>
+                        </div>
+                        <UsageMeter label="API hits" used={idx.api_hits_used} limit={idx.api_hits_limit} />
+                        <UsageMeter label="Grabs" used={idx.downloads_used} limit={idx.downloads_limit} />
+                      </div>
+                      <ComponentHealthNotice record={healthRecord} onRefresh={onRefreshComponentHealth} />
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+        {stats?.download_client && (
+          <Card className="overflow-hidden lg:flex lg:min-h-0 lg:flex-col">
+            <CardHeader>
+              <div className="flex items-center gap-2">
+                <MonitorPlay className="h-5 w-5 text-primary" />
+                <CardTitle>Download client</CardTitle>
+              </div>
+              <CardDescription>Releases handed over by Radarr and Sonarr through the SABnzbd-compatible API.</CardDescription>
+            </CardHeader>
+            <CardContent className="lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-2">
+                {[
+                  ['Queued', stats.download_client.queued],
+                  ['Validating', stats.download_client.validating],
+                  ['Completed', stats.download_client.completed],
+                  ['Failed', stats.download_client.failed],
+                ].map(([label, value]) => (
+                  <div key={label} className="space-y-1">
+                    <p className="eyebrow">{label}</p>
+                    <p className={cn("text-2xl font-semibold tabular-nums", label === 'Failed' && value > 0 ? "text-destructive" : "text-primary")}>{value}</p>
+                  </div>
+                ))}
+              </div>
+              {stats.download_client.failure_reasons && (
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {Object.entries(stats.download_client.failure_reasons)
+                    .sort((a, b) => b[1] - a[1])
+                    .map(([reason, count]) => (
+                      <Badge key={reason} variant="outline" className="gap-1.5">
+                        <span className="tabular-nums font-semibold">{count}</span>
+                        <span className="text-muted-foreground">{reason}</span>
+                      </Badge>
+                    ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+        </div>
+      </div>
 
       <Dialog open={Boolean(activeSessionToClose)} onOpenChange={(open) => { if (!open) setActiveSessionToClose(null) }}>
         <DialogContent className="sm:max-w-md">

@@ -226,7 +226,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                   <Label className="text-sm font-medium">Name</Label>
                 </div>
                 <div className={controlNameClass}>
-                  <Input ref={nameInputRef} className={`h-9 ${fieldClass('name')}`} value={draft.name} onChange={(event) => update('name', event.target.value)} placeholder="e.g. NzbPlanet" />
+                  <Input ref={nameInputRef} className={`${fieldClass('name')}`} value={draft.name} onChange={(event) => update('name', event.target.value)} placeholder="e.g. NzbPlanet" />
                   {!editing && (
                     <TooltipProvider delayDuration={100}>
                       <Tooltip open={presetTooltipOpen && !presetMenuOpen} onOpenChange={setPresetTooltipOpen}>
@@ -236,7 +236,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                         }}>
                           <TooltipTrigger asChild>
                             <DropdownMenuTrigger asChild>
-                              <Button type="button" variant={selectedPresetName ? "secondary" : "outline"} size="icon" className="h-9 w-9 shrink-0" aria-label={selectedPresetName ? `Load preset (${selectedPresetName})` : 'Load preset'}>
+                              <Button type="button" variant={selectedPresetName ? "secondary" : "outline"} size="icon" className="shrink-0" aria-label={selectedPresetName ? `Load preset (${selectedPresetName})` : 'Load preset'}>
                                 <Download className="h-4 w-4" />
                               </Button>
                             </DropdownMenuTrigger>
@@ -297,7 +297,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                       <Label className="text-sm font-medium">URL</Label>
                     </div>
                     <div className={controlWideClass}>
-                      <Input className={`h-9 ${fieldClass('url')}`} value={draft.url} onChange={(event) => update('url', event.target.value)} placeholder="https://api.nzbgeek.info" />
+                      <Input className={`${fieldClass('url')}`} value={draft.url} onChange={(event) => update('url', event.target.value)} placeholder="https://api.nzbgeek.info" />
                     </div>
                   </div>
                 </div>
@@ -308,11 +308,11 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                       <Label className="text-sm font-medium">API Path</Label>
                     </div>
                     <div className={controlWideClass}>
-                      <Input className={`h-9 ${fieldClass('api_path')}`} value={draft.api_path} onChange={(event) => update('api_path', event.target.value)} placeholder="/api" />
+                      <Input className={`${fieldClass('api_path')}`} value={draft.api_path} onChange={(event) => update('api_path', event.target.value)} placeholder="/api" />
                     </div>
                   </div>
                   {hasProwlarrPlaceholder && (
-                    <div className="mt-3 flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900">
+                    <div className="mt-3 flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
                       <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                       <span>Replace <code>{PROWLARR_INDEXER_ID_PLACEHOLDER}</code> with the real Prowlarr indexer ID, for example <code>1/api</code>.</span>
                     </div>
@@ -325,7 +325,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                       <Label className="text-sm font-medium">API Key{apiKeyOptional && <span className="font-normal text-muted-foreground"> (optional)</span>}</Label>
                     </div>
                     <div className={controlWideClass}>
-                      <Input className={`h-9 ${fieldClass('api_key')}`} type="password" value={draft.api_key} onChange={(event) => update('api_key', event.target.value)} placeholder={apiKeyOptional ? 'Not required for this indexer' : ''} />
+                      <Input className={`${fieldClass('api_key')}`} type="password" value={draft.api_key} onChange={(event) => update('api_key', event.target.value)} placeholder={apiKeyOptional ? 'Not required for this indexer' : ''} />
                     </div>
                   </div>
                 </div>
@@ -340,7 +340,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                       <Label className="text-sm font-medium">Username</Label>
                     </div>
                     <div className={controlWideClass}>
-                      <Input className={`h-9 ${fieldClass('username')}`} value={draft.username} onChange={(event) => update('username', event.target.value)} />
+                      <Input className={`${fieldClass('username')}`} value={draft.username} onChange={(event) => update('username', event.target.value)} />
                     </div>
                   </div>
                 </div>
@@ -351,7 +351,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                       <Label className="text-sm font-medium">Password</Label>
                     </div>
                     <div className={controlWideClass}>
-                      <Input className={`h-9 ${fieldClass('password')}`} type="password" value={draft.password} onChange={(event) => update('password', event.target.value)} />
+                      <Input className={`${fieldClass('password')}`} type="password" value={draft.password} onChange={(event) => update('password', event.target.value)} />
                     </div>
                   </div>
                 </div>
@@ -386,7 +386,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                 </div>
                 <div className={controlWideClass}>
                   <Input
-                    className={`h-9 ${fieldClass('subscription_expires_at')}`}
+                    className={`${fieldClass('subscription_expires_at')}`}
                     type="date"
                     value={draft.subscription_expires_at}
                     onChange={(event) => update('subscription_expires_at', event.target.value)}
@@ -403,7 +403,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                 </div>
                 <div className={controlWideClass}>
                   <Input
-                    className={`h-9 ${fieldClass('proxy_url')}`}
+                    className={`${fieldClass('proxy_url')}`}
                     value={draft.proxy_url}
                     onChange={(event) => update('proxy_url', event.target.value)}
                     placeholder="http://proxy:8888"
@@ -423,7 +423,6 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                     </div>
                     <div className={controlWideClass}>
                       <Input
-                        className="h-9"
                         value={draft.query_header}
                         onChange={(event) => update('query_header', event.target.value)}
                         placeholder="Prowlarr/2.3.0.5236"
@@ -442,7 +441,6 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                   </div>
                   <div className={controlWideClass}>
                     <Input
-                      className="h-9"
                       value={draft.grab_header}
                       onChange={(event) => update('grab_header', event.target.value)}
                       placeholder="SABnzbd/4.5.5"
@@ -461,7 +459,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                       <Label className="text-sm font-medium">Timeout (seconds)</Label>
                     </div>
                     <div className={controlNarrowClass}>
-                      <Input className={`h-9 ${fieldClass('timeout_seconds')}`} type="number" min={0} value={draft.timeout_seconds === 0 ? '' : draft.timeout_seconds} onChange={(event) => update('timeout_seconds', event.target.value === '' ? 0 : Number(event.target.value))} placeholder={String(getDefaultIndexerTimeoutSeconds(draft.type))} />
+                      <Input className={`${fieldClass('timeout_seconds')}`} type="number" min={0} value={draft.timeout_seconds === 0 ? '' : draft.timeout_seconds} onChange={(event) => update('timeout_seconds', event.target.value === '' ? 0 : Number(event.target.value))} placeholder={String(getDefaultIndexerTimeoutSeconds(draft.type))} />
                     </div>
                   </div>
                   {isEasynews && (
@@ -476,7 +474,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                     <Label className="text-sm font-medium">Requests/Second</Label>
                   </div>
                   <div className={controlNarrowClass}>
-                    <Input className={`h-9 ${fieldClass('rate_limit_rps')}`} type="number" min={0} value={draft.rate_limit_rps === 0 ? '' : draft.rate_limit_rps} onChange={(event) => update('rate_limit_rps', event.target.value === '' ? 0 : Number(event.target.value))} placeholder="∞" />
+                    <Input className={`${fieldClass('rate_limit_rps')}`} type="number" min={0} value={draft.rate_limit_rps === 0 ? '' : draft.rate_limit_rps} onChange={(event) => update('rate_limit_rps', event.target.value === '' ? 0 : Number(event.target.value))} placeholder="∞" />
                   </div>
                 </div>
               </div>
@@ -489,7 +487,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                     </div>
                     <div className={controlNarrowClass}>
                       <Input
-                        className={`h-9 ${fieldClass('search_results_cache_time')}`}
+                        className={`${fieldClass('search_results_cache_time')}`}
                         type="number"
                         min={0}
                         value={draft.search_results_cache_time === 0 ? '' : draft.search_results_cache_time}
@@ -510,7 +508,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                     <Label className="text-sm font-medium">Hits/Day</Label>
                   </div>
                   <div className={controlNarrowClass}>
-                    <Input className={`h-9 ${fieldClass('api_hits_day')}`} type="number" min={0} value={draft.api_hits_day === 0 ? '' : draft.api_hits_day} onChange={(event) => update('api_hits_day', event.target.value === '' ? 0 : Number(event.target.value))} placeholder="∞" />
+                    <Input className={`${fieldClass('api_hits_day')}`} type="number" min={0} value={draft.api_hits_day === 0 ? '' : draft.api_hits_day} onChange={(event) => update('api_hits_day', event.target.value === '' ? 0 : Number(event.target.value))} placeholder="∞" />
                   </div>
                 </div>
               </div>
@@ -521,7 +519,7 @@ function IndexerDialog({ open, onOpenChange, initialValue, onSave, onClearStatus
                     <Label className="text-sm font-medium">DLs/Day</Label>
                   </div>
                   <div className={controlNarrowClass}>
-                    <Input className={`h-9 ${fieldClass('downloads_day')}`} type="number" min={0} value={draft.downloads_day === 0 ? '' : draft.downloads_day} onChange={(event) => update('downloads_day', event.target.value === '' ? 0 : Number(event.target.value))} placeholder="∞" />
+                    <Input className={`${fieldClass('downloads_day')}`} type="number" min={0} value={draft.downloads_day === 0 ? '' : draft.downloads_day} onChange={(event) => update('downloads_day', event.target.value === '' ? 0 : Number(event.target.value))} placeholder="∞" />
                   </div>
                 </div>
               </div>

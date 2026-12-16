@@ -23,9 +23,9 @@ function PresetCard({ preset, active, onSelect }) {
       onClick={onSelect}
       aria-pressed={active}
       className={cn(
-        "group relative flex flex-col overflow-hidden rounded-xl border text-left transition-all",
+        "group relative flex flex-col overflow-hidden rounded-lg border text-left transition-all",
         active
-          ? "border-primary/60 bg-primary/5 shadow-xs"
+          ? "border-primary/60 bg-primary/5"
           : "border-border hover:border-muted-foreground/40 hover:bg-muted/30",
       )}
     >
@@ -42,16 +42,16 @@ function PresetCard({ preset, active, onSelect }) {
 
       <div
         className={cn(
-          "flex items-end justify-center px-5 pb-1 pt-6 transition-colors",
+          "flex items-end justify-center px-4 pb-1 pt-6 transition-colors",
           active ? "text-primary" : "text-muted-foreground/70 group-hover:text-muted-foreground",
         )}
       >
         <PresetArt preset={preset.key} />
       </div>
 
-      <div className="flex flex-col gap-1 px-5 pb-5 pt-3">
+      <div className="flex flex-col gap-1 px-4 pb-4 pt-3">
         <span className="text-2xl font-semibold leading-none tracking-tight">{preset.label}</span>
-        <span className="font-mono text-[11px] text-muted-foreground">{preset.tiers}</span>
+        <span className="font-mono text-xs text-muted-foreground">{preset.tiers}</span>
         <span className="pt-1 text-xs leading-relaxed text-muted-foreground">{preset.description}</span>
       </div>
     </button>
@@ -99,14 +99,14 @@ export function ProfileEditor({ profile, onChange, libraryRules = [] }) {
   const ruleCount = (profile.rules || []).filter((r) => r && r.enabled !== false).length
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <Tabs defaultValue="quality" className="w-full">
         <TabsList className="w-full justify-start overflow-x-auto">
           <TabsTrigger value="quality">Quality</TabsTrigger>
           <TabsTrigger value="rules">
             Rules
             {ruleCount > 0 && (
-              <Badge variant="secondary" className="ml-1 h-4 px-1 text-[10px] tabular-nums">{ruleCount}</Badge>
+              <Badge variant="secondary" className="ml-1 h-4 px-1 text-xs tabular-nums">{ruleCount}</Badge>
             )}
           </TabsTrigger>
         </TabsList>
@@ -133,7 +133,7 @@ export function ProfileEditor({ profile, onChange, libraryRules = [] }) {
             tab there is nothing to preview that the three cards do not already
             say. Its state is held above the tabs, so switching away and back
             keeps the release names you pasted. */}
-        <TabsContent value="rules" className="space-y-5">
+        <TabsContent value="rules" className="space-y-6">
           <RulesEditor
             values={profile.rules || []}
             onChange={(rules) => onChange({ ...profile, rules })}

@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label"
 import { uniqueProfileName } from "@/hooks/useProfileDrafts"
 
 // One box style for every share-code textarea.
-const shareBoxClass = "w-full resize-y rounded-md border border-input bg-background p-2.5 font-mono text-[11px] leading-relaxed focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+const shareBoxClass = "w-full resize-y rounded-md border border-input bg-background p-3 font-mono text-xs leading-relaxed focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
 
 // downloadText hands the user a file, for hosting a share code at a raw URL
 // without a copy-paste step in the middle.
@@ -137,7 +137,7 @@ export function useProfileSharing({ profiles, onSave, isSaving, codec, noun = "p
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="h-7 px-2 text-xs"
+                  className="px-2 text-xs"
                   disabled={!exportCode}
                   onClick={() => downloadText(`${(exportName || "profile").trim().replace(/[^\w.-]+/g, "-")}.txt`, exportCode + "\n")}
                 >
@@ -147,7 +147,7 @@ export function useProfileSharing({ profiles, onSave, isSaving, codec, noun = "p
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="h-7 px-2 text-xs"
+                  className="px-2 text-xs"
                   disabled={!exportCode}
                   onClick={() => copyText(exportCode)}
                 >

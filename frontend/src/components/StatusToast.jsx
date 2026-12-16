@@ -19,7 +19,7 @@ export function StatusToast({ status, visible, onDismiss }) {
           status.type === "error"
             ? "border-destructive/30 bg-destructive/10 text-destructive"
             : status.type === "success"
-              ? "border-green-500/30 bg-green-50 text-green-700 dark:bg-green-950/60 dark:text-green-300"
+              ? "border-success/30 bg-success/10 text-success"
               : "border-border bg-background/95 text-muted-foreground"
         )}
       >

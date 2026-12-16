@@ -18,7 +18,7 @@ function StatusBadge({ status, reason }) {
   switch (status) {
     case 'good':
       return (
-        <Badge variant="outline" className="text-[9px] py-0 px-1 border-emerald-500/40 text-emerald-500 gap-0.5">
+        <Badge variant="outline" className="text-xs py-0 px-1 border-success/40 text-success gap-0.5">
           <CheckCircle2 className="h-2.5 w-2.5" /> Good
         </Badge>
       )
@@ -26,7 +26,7 @@ function StatusBadge({ status, reason }) {
       return (
         <Badge
           variant="outline"
-          className="text-[9px] py-0 px-1 border-destructive/50 text-destructive gap-0.5"
+          className="text-xs py-0 px-1 border-destructive/50 text-destructive gap-0.5"
           title={reason || 'Marked bad'}
         >
           <XCircle className="h-2.5 w-2.5" /> Bad
@@ -35,7 +35,7 @@ function StatusBadge({ status, reason }) {
     case 'pending':
     default:
       return (
-        <Badge variant="outline" className="text-[9px] py-0 px-1 border-amber-500/40 text-amber-500 gap-0.5">
+        <Badge variant="outline" className="text-xs py-0 px-1 border-warning/40 text-warning gap-0.5">
           <Clock className="h-2.5 w-2.5" /> Pending
         </Badge>
       )
@@ -71,11 +71,11 @@ function clearDescription(stats) {
 function SummaryTile({ label, value, tone, children }) {
   return (
     <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2">
-      <div className="text-xs uppercase tracking-wide text-muted-foreground">{label}</div>
+      <div className="eyebrow">{label}</div>
       <div
         className={cn(
           'mt-1 text-lg font-semibold',
-          tone === 'warning' && 'text-amber-500'
+          tone === 'warning' && 'text-warning'
         )}
       >
         {value}
@@ -272,7 +272,7 @@ export function LibraryPage({ onPlay } = {}) {
                   <span className="text-destructive"> • {stats.bad_items} bad</span>
                 )}
                 {(stats?.pending_items ?? 0) > 0 && (
-                  <span className="text-amber-500"> • {stats.pending_items} pending</span>
+                  <span className="text-warning"> • {stats.pending_items} pending</span>
                 )}
                 {(stats?.exported_items ?? 0) > 0 && (
                   <span> • {stats.exported_items} exported</span>
@@ -282,7 +282,7 @@ export function LibraryPage({ onPlay } = {}) {
                 <div
                   className={cn(
                     'h-full transition-all',
-                    quotaPercent >= 90 ? 'bg-destructive' : quotaPercent >= 75 ? 'bg-amber-500' : 'bg-primary'
+                    quotaPercent >= 90 ? 'bg-destructive' : quotaPercent >= 75 ? 'bg-warning' : 'bg-primary'
                   )}
                   style={{ width: `${quotaPercent}%` }}
                 />
@@ -302,8 +302,8 @@ export function LibraryPage({ onPlay } = {}) {
           {/* Search & Filters */}
           <div className="flex flex-col gap-3 rounded-lg border border-border/60 bg-muted/20 p-3">
             <label className="space-y-1.5">
-              <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Search</span>
-              <div className="flex h-11 min-w-0 items-center gap-2 rounded-lg border border-border/60 bg-background px-3 shadow-2xs">
+              <span className="eyebrow">Search</span>
+              <div className="flex h-9 min-w-0 items-center gap-2 rounded-md border border-input bg-background px-3">
                 <Search className="size-4 shrink-0 text-muted-foreground" />
                 <Input
                   value={searchQuery}
@@ -346,7 +346,7 @@ export function LibraryPage({ onPlay } = {}) {
                   onCheckedChange={(val) => { setPinnedOnly(val); setPage(1); }}
                 />
                 <label htmlFor="pinned-only" className="text-xs font-medium text-muted-foreground cursor-pointer flex items-center gap-1">
-                  <Pin className="h-3.5 w-3.5 text-amber-500" />
+                  <Pin className="h-3.5 w-3.5 text-warning" />
                   Pinned Only
                 </label>
               </div>
@@ -372,22 +372,22 @@ export function LibraryPage({ onPlay } = {}) {
                   <div
                     key={item.id}
                     className={cn(
-                      'overflow-hidden rounded-xl border bg-background/95 shadow-xs transition-all duration-200 hover:bg-muted/10',
+                      'overflow-hidden rounded-lg border bg-card transition-colors hover:bg-accent/40',
                       item.status === 'bad'
                         ? 'border-destructive/40 bg-destructive/3'
                         : item.pinned
-                          ? 'border-amber-500/40 bg-amber-500/3'
+                          ? 'border-warning/40 bg-warning/3'
                           : 'border-border/60'
                     )}
                   >
-                    <div className="flex w-full min-w-0 flex-col gap-3 px-4 py-4 md:px-5">
+                    <div className="flex w-full min-w-0 flex-col gap-3 px-4 py-4 md:px-4">
                       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
                         <div className="flex min-w-0 items-center gap-2">
                           <div className="inline-flex items-center rounded-md border border-border/60 bg-muted/30 px-2.5 py-0.5 text-xs text-muted-foreground">
                             {formatDate(item.created_at)}
                           </div>
                           {item.pinned && (
-                            <Pin className="h-4 w-4 shrink-0 text-amber-500 fill-amber-500" />
+                            <Pin className="h-4 w-4 shrink-0 text-warning fill-warning" />
                           )}
                         </div>
                         <div className="flex items-center gap-1">
@@ -407,9 +407,9 @@ export function LibraryPage({ onPlay } = {}) {
                             disabled={actionInFlight === item.id}
                             onClick={() => handleTogglePin(item)}
                             title={item.pinned ? "Unpin release" : "Pin release (prevent deletion)"}
-                            className="h-8 w-8 text-muted-foreground hover:text-amber-500"
+                            className="h-8 w-8 text-muted-foreground hover:text-warning"
                           >
-                            {item.pinned ? <PinOff className="h-4 w-4 text-amber-500" /> : <Pin className="h-4 w-4" />}
+                            {item.pinned ? <PinOff className="h-4 w-4 text-warning" /> : <Pin className="h-4 w-4" />}
                           </Button>
                           <Button
                             variant="ghost"
@@ -428,7 +428,7 @@ export function LibraryPage({ onPlay } = {}) {
                           {item.release_title || item.releaseTitle}
                         </div>
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <Badge variant="secondary" className="capitalize text-[11px]">
+                          <Badge variant="secondary" className="capitalize text-xs">
                             {item.content_type === 'series' ? (
                               <><Tv className="h-3 w-3 mr-1" /> TV</>
                             ) : (
@@ -436,7 +436,7 @@ export function LibraryPage({ onPlay } = {}) {
                             )}
                           </Badge>
                           {item.has_blueprint && (
-                            <Badge variant="outline" className="text-[9px] py-0 px-1 border-blue-500/40 text-blue-500">
+                            <Badge variant="outline" className="text-xs py-0 px-1 border-info/40 text-info">
                               Blueprint
                             </Badge>
                           )}
@@ -444,7 +444,7 @@ export function LibraryPage({ onPlay } = {}) {
                           {item.exported && (
                             <Badge
                               variant="outline"
-                              className="text-[9px] py-0 px-1 border-violet-500/40 text-violet-500"
+                              className="text-xs py-0 px-1 border-info/40 text-info"
                               title="A file on the NFS export points at this release: Radarr or Sonarr imported it"
                             >
                               Exported
@@ -460,7 +460,7 @@ export function LibraryPage({ onPlay } = {}) {
                           </span>
                         </div>
                         {item.media_file_name && (
-                          <div className="text-xs text-emerald-600 dark:text-emerald-400 wrap-anywhere" title={item.media_file_name}>
+                          <div className="text-xs text-success wrap-anywhere" title={item.media_file_name}>
                             {item.media_file_name}
                           </div>
                         )}

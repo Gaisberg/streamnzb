@@ -46,10 +46,23 @@ describe('SiteHeader', () => {
     expect(tabs[2].getAttribute('aria-current')).toBe('page')
   })
 
-  it('shows the Account page only to a named account', () => {
-    const { rerender } = render(<SiteHeader activePage="general" accountMenuProps={accountMenuProps} />)
-    expect(screen.queryByRole('link', { name: 'Account' })).toBeNull()
-    rerender(<SiteHeader activePage="general" hasAccount accountMenuProps={accountMenuProps} />)
+  it('links the Account page with or without a named account', () => {
+    const { rerender } = render(<SiteHeader activePage="general" />)
     expect(screen.getByRole('link', { name: 'Account' }).getAttribute('href')).toBe('#account')
+    rerender(<SiteHeader activePage="general" hasAccount />)
+    expect(screen.getByRole('link', { name: 'Account' }).getAttribute('href')).toBe('#account')
+  })
+
+  // The rail marks the section and the tabs the page, so the header shows no
+  // title; the h1 stays for screen readers.
+  it('keeps the section title for screen readers only', () => {
+    render(<SiteHeader activePage="general" />)
+    expect(screen.getByRole('heading', { level: 1, name: 'System' }).className).toContain('sr-only')
+  })
+
+  // Phones reach theme and logout from the Account page instead.
+  it('has no account menu in the header', () => {
+    render(<SiteHeader activePage="general" hasAccount />)
+    expect(screen.queryByRole('button', { name: 'Open account menu' })).toBeNull()
   })
 })

@@ -67,7 +67,7 @@ export function ProfileManager({
       // card in the editor carries the details.
       <span
         title={`Linked to ${profile.source.url}`}
-        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-1.5 py-px text-[10px] text-muted-foreground"
+        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-1.5 py-px text-xs text-muted-foreground"
       >
         <Link2 className="h-2.5 w-2.5" /> Linked
       </span>
@@ -126,17 +126,17 @@ export function ProfileManager({
       actions={
         <>
           {sharing && (
-            <Button variant="ghost" size="sm" className="h-8" onClick={() => sharing.exportProfile(draft)}>
+            <Button variant="ghost" size="sm" onClick={() => sharing.exportProfile(draft)}>
               <Share2 className="mr-2 h-3.5 w-3.5" /> Export
             </Button>
           )}
-          <Button variant="ghost" size="sm" className="h-8" onClick={duplicateProfile}>
+          <Button variant="ghost" size="sm" onClick={duplicateProfile}>
             <Copy className="mr-2 h-3.5 w-3.5" /> Duplicate
           </Button>
           <Button
             variant="ghost"
             size="sm"
-            className="h-8 text-destructive hover:text-destructive"
+            className="text-destructive hover:text-destructive"
             onClick={() => setConfirmDelete(selected)}
           >
             <Trash2 className="mr-2 h-3.5 w-3.5" /> Delete

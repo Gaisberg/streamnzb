@@ -112,10 +112,10 @@ function AttributeReference({ onInsert, rules = [], libraryRules = [] }) {
         className="flex w-full items-center gap-2 px-3 py-2.5 text-left"
       >
         <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform", !open && "-rotate-90")} />
-        <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+        <span className="eyebrow">
           What a rule can read
         </span>
-        <span className="text-[11px] text-muted-foreground/70">
+        <span className="text-xs text-muted-foreground/70">
           {open ? "" : "click a name to insert it"}
         </span>
       </button>
@@ -125,10 +125,10 @@ function AttributeReference({ onInsert, rules = [], libraryRules = [] }) {
           {RULE_ATTRIBUTES.map((group) => (
             <div key={group.title} className="space-y-1.5">
               <div className="flex items-center gap-2">
-                <span className="text-[11px] font-medium text-foreground">{group.title}</span>
+                <span className="text-xs font-medium text-foreground">{group.title}</span>
                 {group.tier && <ConfidenceChip tier={group.tier} />}
               </div>
-              {group.note && <p className="max-w-prose text-[11px] text-muted-foreground">{group.note}</p>}
+              {group.note && <p className="max-w-prose text-xs text-muted-foreground">{group.note}</p>}
               <div className="flex flex-wrap gap-1">
                 {group.items.map((item) => (
                   <button
@@ -136,7 +136,7 @@ function AttributeReference({ onInsert, rules = [], libraryRules = [] }) {
                     type="button"
                     title={item.example ? `${item.type} — ${item.example}` : item.type}
                     onClick={() => onInsert(item.insert || item.name)}
-                    className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                    className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                   >
                     {item.name}
                   </button>
@@ -147,8 +147,8 @@ function AttributeReference({ onInsert, rules = [], libraryRules = [] }) {
 
           {referableLibrary.length > 0 && (
             <div className="space-y-1.5 border-t border-border/50 pt-3">
-              <span className="text-[11px] font-medium text-foreground">Library defines</span>
-              <p className="max-w-prose text-[11px] text-muted-foreground">
+              <span className="text-xs font-medium text-foreground">Library defines</span>
+              <p className="max-w-prose text-xs text-muted-foreground">
                 Defines from the shared libraries below, referenced the same way —{" "}
                 <code className="font-mono">matched(&quot;Name&quot;)</code>. A rule of your own under the
                 same name shadows the library&apos;s version.
@@ -160,7 +160,7 @@ function AttributeReference({ onInsert, rules = [], libraryRules = [] }) {
                     type="button"
                     title={`matched(${JSON.stringify(name)})`}
                     onClick={() => onInsert(`matched(${JSON.stringify(name)})`)}
-                    className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                    className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                   >
                     {name}
                   </button>
@@ -171,8 +171,8 @@ function AttributeReference({ onInsert, rules = [], libraryRules = [] }) {
 
           {referable.length > 0 && (
             <div className="space-y-1.5 border-t border-border/50 pt-3">
-              <span className="text-[11px] font-medium text-foreground">Your other rules</span>
-              <p className="max-w-prose text-[11px] text-muted-foreground">
+              <span className="text-xs font-medium text-foreground">Your other rules</span>
+              <p className="max-w-prose text-xs text-muted-foreground">
                 <code className="font-mono">matched(&quot;Name&quot;)</code> holds when that rule&apos;s own
                 condition holds, so a list of trusted groups is written once and referred to from everywhere
                 else. Renaming a rule rewrites the references to it. A rule whose action is{" "}
@@ -186,7 +186,7 @@ function AttributeReference({ onInsert, rules = [], libraryRules = [] }) {
                     type="button"
                     title={`matched(${JSON.stringify(name)})`}
                     onClick={() => onInsert(`matched(${JSON.stringify(name)})`)}
-                    className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                    className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                   >
                     {name}
                   </button>
@@ -196,20 +196,20 @@ function AttributeReference({ onInsert, rules = [], libraryRules = [] }) {
           )}
 
           <div className="space-y-1.5 border-t border-border/50 pt-3">
-            <span className="text-[11px] font-medium text-foreground">Operators</span>
+            <span className="text-xs font-medium text-foreground">Operators</span>
             <div className="flex flex-wrap gap-1">
               {["and", "or", "not", "in", "==", "!=", ">", ">=", "<", "<=", "( )", "matches", "matchesExcept", "contains", "startsWith", "endsWith"].map((op) => (
                 <button
                   key={op}
                   type="button"
                   onClick={() => onInsert(op === "( )" ? "()" : op)}
-                  className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                  className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                 >
                   {op}
                 </button>
               ))}
             </div>
-            <p className="max-w-prose pt-1 text-[11px] text-muted-foreground">
+            <p className="max-w-prose pt-1 text-xs text-muted-foreground">
               A condition has to answer yes or no. <code className="font-mono">matches</code> takes a Go regular
               expression — <code className="font-mono">releaseName matches &quot;(?i)\bIMAX\b&quot;</code>. There is no
               lookahead, and rules are usually why you do not need one:{" "}
@@ -238,7 +238,7 @@ function RuleStat({ stat, sampleCount, action, count }) {
 
   if (skipped === sampleCount) {
     return (
-      <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
+      <span className="flex items-center gap-1 text-xs text-muted-foreground">
         <SkipForward className="h-3 w-3" />
         {action === "limit" ? "not judged here" : "cannot be judged here"}
       </span>
@@ -253,14 +253,14 @@ function RuleStat({ stat, sampleCount, action, count }) {
   if (action === "limit") {
     const under = stat?.limited || 0
     if (under === 0) {
-      return <span className="text-[11px] text-muted-foreground">nothing falls under this</span>
+      return <span className="text-xs text-muted-foreground">nothing falls under this</span>
     }
     const buckets = Object.values(stat?.limitedGroups || {})
     const perBucket = buckets.length ? buckets : [under]
     const kept = perBucket.reduce((total, inBucket) => total + Math.min(inBucket, count || 0), 0)
     return (
       <span className={cn(
-        "flex items-center gap-1 text-[11px]",
+        "flex items-center gap-1 text-xs",
         under > kept ? "text-destructive" : "text-muted-foreground",
       )}>
         <Check className="h-3 w-3" />
@@ -272,13 +272,13 @@ function RuleStat({ stat, sampleCount, action, count }) {
 
   const matched = (stat?.matched || 0) + (stat?.rejected || 0)
   if (matched === 0) {
-    return <span className="text-[11px] text-muted-foreground">no sample matched</span>
+    return <span className="text-xs text-muted-foreground">no sample matched</span>
   }
   const removes = action === "reject" || action === "prune"
   return (
     <span className={cn(
-      "flex items-center gap-1 text-[11px]",
-      removes ? "text-destructive" : "text-emerald-600 dark:text-emerald-500",
+      "flex items-center gap-1 text-xs",
+      removes ? "text-destructive" : "text-success",
     )}>
       <Check className="h-3 w-3" />
       {removes ? "removes" : "pays out on"} {matched} of {sampleCount}
@@ -368,22 +368,22 @@ function RuleCard({ rule, rules, stat, sampleCount, onChange, onRemove, onDuplic
           />
         )}
         {action === "reject" && (
-          <Badge variant="outline" className="h-8 px-2 text-[11px] font-normal text-destructive">
+          <Badge variant="outline" className="h-8 px-2 text-xs font-normal text-destructive">
             removes it
           </Badge>
         )}
         {action === "prune" && (
-          <Badge variant="outline" className="h-8 px-2 text-[11px] font-normal text-destructive">
+          <Badge variant="outline" className="h-8 px-2 text-xs font-normal text-destructive">
             removes it after scoring
           </Badge>
         )}
         {action === "define" && (
-          <Badge variant="outline" className="h-8 px-2 text-[11px] font-normal text-muted-foreground">
+          <Badge variant="outline" className="h-8 px-2 text-xs font-normal text-muted-foreground">
             reference only
           </Badge>
         )}
         {action === "limit" && (
-          <span className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-muted-foreground">
+          <span className="flex items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
             keep best
             <NumberField
               value={rule.count ?? DEFAULT_LIMIT_COUNT}
@@ -441,7 +441,7 @@ function RuleCard({ rule, rules, stat, sampleCount, onChange, onRemove, onDuplic
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="block w-full truncate px-3 pb-2 text-left font-mono text-[11px] text-muted-foreground/80 hover:text-foreground"
+          className="block w-full truncate px-3 pb-2 text-left font-mono text-xs text-muted-foreground/80 hover:text-foreground"
         >
           {(rule.when || "").replace(/\s+/g, " ").trim() || "no condition yet"}
         </button>
@@ -456,11 +456,11 @@ function RuleCard({ rule, rules, stat, sampleCount, onChange, onRemove, onDuplic
             rows={2}
             spellCheck={false}
             placeholder={'dolbyVision and not hdrFallback'}
-            className="w-full resize-y rounded-md border border-input bg-background p-2.5 font-mono text-xs leading-relaxed focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+            className="w-full resize-y rounded-md border border-input bg-background p-3 font-mono text-xs leading-relaxed focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
             aria-label="Condition"
           />
           {action === "limit" && customGroup && (
-            <label className="flex items-center gap-2 text-[11px] text-muted-foreground">
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
               <span className="whitespace-nowrap">Group by</span>
               <Input
                 value={rule.group_by || ""}
@@ -473,7 +473,7 @@ function RuleCard({ rule, rules, stat, sampleCount, onChange, onRemove, onDuplic
             </label>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               {action === "limit"
                 ? groupBy
                   ? `For each value of ${groupBy}, the best ${rule.count ?? DEFAULT_LIMIT_COUNT} of the matching releases are offered and the rest are dropped.`
@@ -652,7 +652,7 @@ export function RulesEditor({ values = [], onChange, libraryRules = [], ruleStat
             </p>
           </Hint>
           {mode === "cards" && (
-            <Button type="button" variant="secondary" size="sm" className="h-7 gap-1.5 px-2.5 text-xs" onClick={() => add()}>
+            <Button type="button" variant="secondary" size="sm" className="gap-1.5 px-2.5 text-xs" onClick={() => add()}>
               <Plus className="h-3.5 w-3.5" /> Add rule
             </Button>
           )}
@@ -663,7 +663,7 @@ export function RulesEditor({ values = [], onChange, libraryRules = [], ruleStat
                 type="button"
                 onClick={() => (key === "text" ? showText() : setMode("cards"))}
                 className={cn(
-                  "px-2.5 py-1 text-[11px] transition-colors",
+                  "px-2.5 py-1 text-xs transition-colors",
                   mode === key ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -695,7 +695,7 @@ export function RulesEditor({ values = [], onChange, libraryRules = [], ruleStat
                 key={preset.name}
                 type="button"
                 onClick={() => add(preset)}
-                className="rounded-md border border-dashed border-border px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
+                className="rounded-md border border-dashed border-border px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
               >
                 {preset.name}{" "}
                 <span className={cn(preset.action === "reject" ? "text-destructive" : "")}>
@@ -725,7 +725,7 @@ export function RulesEditor({ values = [], onChange, libraryRules = [], ruleStat
               rows={Math.min(24, Math.max(8, ruleText.split("\n").length + 1))}
               spellCheck={false}
               placeholder={'Atmos: score -800 if "atmos" in traits\n3D: reject if threeD\n4K cap [movie]: keep 3 if resolution == "2160p"\nWeak tail: prune if finalScore < 0 and count(finalScore >= 0) >= 6'}
-              className="w-full resize-y rounded-md border border-input bg-background p-2.5 font-mono text-xs leading-relaxed focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+              className="w-full resize-y rounded-md border border-input bg-background p-3 font-mono text-xs leading-relaxed focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
               aria-label="All rules as text"
             />
             {ruleTextError ? (
@@ -734,7 +734,7 @@ export function RulesEditor({ values = [], onChange, libraryRules = [], ruleStat
                 <p className="text-xs text-destructive">{ruleTextError} Nothing is saved until that line parses.</p>
               </div>
             ) : (
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 {values.length === 0
                   ? "No rules — this profile filters on its preset alone."
                   : `${values.length} rule${values.length === 1 ? "" : "s"}, saved as you type.`}

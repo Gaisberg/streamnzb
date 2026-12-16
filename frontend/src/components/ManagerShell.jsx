@@ -42,7 +42,7 @@ export function ManagerShell({
     return (
       <>
         <Card className="border border-dashed border-border bg-card">
-          <CardContent className="py-10 text-center">
+          <CardContent className="py-8 text-center">
             <p className="text-sm text-muted-foreground">{emptyText}</p>
             <div className="mt-3 flex flex-wrap items-center justify-center gap-2">{emptyActions}</div>
           </CardContent>
@@ -80,7 +80,7 @@ export function ManagerShell({
               // exactly was bound.
               <UsageChips labels={item.usageLabels} className="mt-1.5" />
             ) : item.emptyUsageText ? (
-              <div className="mt-1 truncate text-[11px] text-muted-foreground/70">{item.emptyUsageText}</div>
+              <div className="mt-1 truncate text-xs text-muted-foreground/70">{item.emptyUsageText}</div>
             ) : null}
           </button>
         ))}
@@ -88,7 +88,7 @@ export function ManagerShell({
 
       {children && (
         <div ref={detailRef} className="min-w-0 scroll-mt-4 space-y-4">
-          <div className="sticky top-0 z-10 rounded-lg border border-border bg-card/95 p-3 shadow-xs backdrop-blur-xs">
+          <div className="sticky top-0 z-10 rounded-lg border border-border bg-card/95 p-3 backdrop-blur-xs">
             <div className="flex flex-wrap items-center gap-2">
               {title}
               <div className="ml-auto flex flex-wrap items-center justify-end gap-1">

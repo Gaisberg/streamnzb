@@ -27,12 +27,12 @@ const CACHE_CLEARED_SUFFIX = ' Search cache cleared.'
 function EndpointPanel({ title, icon: Icon, hint, children }) {
   return (
     <div className="min-w-0 space-y-2 rounded-md border border-border/70 bg-muted/20 px-3 py-2.5">
-      <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+      <div className="flex items-center gap-1.5 eyebrow">
         {Icon && <Icon className="h-3.5 w-3.5" />}
         <span>{title}</span>
       </div>
       <div className="space-y-1.5">{children}</div>
-      {hint ? <p className="text-[11px] leading-4 text-muted-foreground">{hint}</p> : null}
+      {hint ? <p className="text-xs leading-4 text-muted-foreground">{hint}</p> : null}
     </div>
   )
 }
@@ -45,7 +45,7 @@ function EndpointRow({ label, value, htmlFor, children }) {
       <Label className="text-xs text-muted-foreground" htmlFor={htmlFor}>{label}</Label>
       <div className="flex min-w-0 items-center gap-2">
         {value !== undefined ? (
-          <code className="block min-w-0 flex-1 break-all rounded bg-muted px-2.5 py-1.5 text-[11px] leading-5">{value}</code>
+          <code className="block min-w-0 flex-1 break-all rounded-sm bg-muted px-2.5 py-1.5 text-xs leading-5">{value}</code>
         ) : null}
         {children}
       </div>
@@ -57,7 +57,7 @@ function CopyButton({ copied, onCopy, label }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button type="button" variant="ghost" size="icon" onClick={onCopy} className="h-8 w-8 shrink-0 bg-muted hover:bg-muted" aria-label={label}>
+        <Button type="button" variant="ghost" size="icon-sm" onClick={onCopy} className="shrink-0 bg-muted hover:bg-muted" aria-label={label}>
           {copied ? <Check className="h-3.5 w-3.5" /> : <Clipboard className="h-3.5 w-3.5" />}
         </Button>
       </TooltipTrigger>
@@ -244,7 +244,7 @@ function StreamEditor({
                 <div className="flex flex-col gap-3 min-[420px]:flex-row min-[420px]:items-center min-[420px]:justify-between">
                   <div className="text-sm font-medium">Addon name</div>
                   <Input
-                    className="h-9 w-full min-[420px]:w-64"
+                    className="w-full min-[420px]:w-64"
                     value={draft.addon_name || ''}
                     maxLength={MAX_ADDON_NAME_LENGTH}
                     onChange={(event) => setDraft((current) => ({ ...current, addon_name: event.target.value }))}
@@ -493,7 +493,7 @@ function StreamEditor({
                             <Switch
                               checked={enabled}
                               onCheckedChange={(checked) => setProviderEnabled(providerName, checked === true)}
-                              className="h-5 w-10 data-[state=checked]:bg-green-500 data-[state=unchecked]:bg-muted-foreground/30"
+                              className="h-5 w-10 data-[state=checked]:bg-success data-[state=unchecked]:bg-muted-foreground/30"
                               thumbClassName="h-4 w-4 data-[state=checked]:translate-x-5 data-[state=unchecked]:translate-x-0"
                             />
                           </div>
@@ -738,7 +738,7 @@ function StreamEndpoints({
             />
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button type="button" variant="outline" size="icon" onClick={() => onRegenerate()} disabled={busy} className="h-8 w-8 shrink-0" aria-label={`Regenerate token for ${stream.username}`}>
+                <Button type="button" variant="outline" size="icon-sm" onClick={() => onRegenerate()} disabled={busy} className="shrink-0" aria-label={`Regenerate token for ${stream.username}`}>
                   {actionLoading === `regenerate-${stream.username}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                 </Button>
               </TooltipTrigger>
@@ -765,7 +765,7 @@ function StreamEndpoints({
           <EndpointRow label="Password" htmlFor={`jellyfin-password-${stream.username}`}>
             <PasswordInput
               id={`jellyfin-password-${stream.username}`}
-              className="h-8 text-[11px]"
+              className="h-8 text-xs"
               placeholder={stream.has_password ? 'Password set — type to replace' : 'Not set — type to set one'}
               autoComplete="new-password"
               value={passwordDraft || ''}
@@ -777,8 +777,8 @@ function StreamEndpoints({
                 <Button
                   type="button"
                   variant="outline"
-                  size="icon"
-                  className="h-8 w-8 shrink-0"
+                  size="icon-sm"
+                  className="shrink-0"
                   disabled={busy || !(passwordDraft || '').trim()}
                   onClick={() => onSetPassword(false)}
                   aria-label={`Save Jellyfin password for ${stream.username}`}
@@ -794,8 +794,8 @@ function StreamEndpoints({
                   <Button
                     type="button"
                     variant="ghost"
-                    size="icon"
-                    className="h-8 w-8 shrink-0"
+                    size="icon-sm"
+                    className="shrink-0"
                     disabled={busy}
                     onClick={() => onSetPassword(true)}
                     aria-label={`Remove Jellyfin password for ${stream.username}`}
@@ -1329,7 +1329,6 @@ function StreamManagement({ globalConfig, movieSearchQueries = [], seriesSearchQ
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-8"
                   onClick={() => setRenameTarget({ from: selectedStream.username, to: selectedStream.username })}
                 >
                   <Type className="mr-2 h-3.5 w-3.5" /> Rename
@@ -1349,13 +1348,13 @@ function StreamManagement({ globalConfig, movieSearchQueries = [], seriesSearchQ
             }
             actions={selectedStream && (
               <>
-                <Button variant="ghost" size="sm" className="h-8" onClick={() => handleCloneStream(selectedStream)}>
+                <Button variant="ghost" size="sm" onClick={() => handleCloneStream(selectedStream)}>
                   <Copy className="mr-2 h-3.5 w-3.5" /> Duplicate
                 </Button>
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-8 text-destructive hover:text-destructive"
+                  className="text-destructive hover:text-destructive"
                   onClick={() => setDeleteTarget(selectedStream.username)}
                 >
                   <Trash2 className="mr-2 h-3.5 w-3.5" /> Delete
@@ -1459,7 +1458,7 @@ function StreamManagement({ globalConfig, movieSearchQueries = [], seriesSearchQ
             visibleFooterStatus.type === 'error'
               ? 'border-destructive/30 bg-background text-destructive'
               : visibleFooterStatus.type === 'success'
-                ? 'border-emerald-500/30 bg-background text-emerald-700 dark:text-emerald-400'
+                ? 'border-success/30 bg-background text-success'
                 : 'border-border bg-background text-foreground'
           }`}
         >

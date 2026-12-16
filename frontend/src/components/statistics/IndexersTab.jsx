@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
-import { CheckCircle2, Clock, Gauge, Search, Sparkles, Zap } from "lucide-react"
 import { Select } from "@/components/ui/select"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart"
@@ -94,24 +93,21 @@ export function IndexersTab({ rows, summary, actions }) {
   return (
     <div className="flex flex-col gap-4 md:gap-6">
       <StatGrid>
-        <StatTile icon={Search} label="Searches" value={formatCount(summary.searches)} detail={`${summary.active} of ${summary.count} indexers used`} />
-        <StatTile icon={Zap} label="API hits" value={formatCount(summary.apiHits)} detail="Requests sent to indexers" />
+        <StatTile label="Searches" value={formatCount(summary.searches)} detail={`${summary.active} of ${summary.count} indexers used`} />
+        <StatTile label="API hits" value={formatCount(summary.apiHits)} detail="Requests sent to indexers" />
         <StatTile
-          icon={Clock}
           label="Avg response"
           value={formatMs(summary.avgResponseMs)}
           detail="Weighted by searches"
         />
         <StatTile
-          icon={CheckCircle2}
           label="Grab success"
           value={formatPercent(summary.grabSuccessPercent)}
           detail={grabSamples > 0 ? `${formatCount(summary.grabFailure)} failed of ${formatCount(grabSamples)}` : 'No completed plays yet'}
           hint={GRAB_SUCCESS_HINT}
         />
-        <StatTile icon={Gauge} label="NZBs grabbed" value={formatCount(summary.grabs)} detail="Downloads used" />
+        <StatTile label="NZBs grabbed" value={formatCount(summary.grabs)} detail="Downloads used" />
         <StatTile
-          icon={Sparkles}
           label="Unique hits"
           value={formatCount(summary.uniqueHits)}
           detail={`${formatCount(summary.uniquePlays)} went on to play`}
@@ -153,8 +149,8 @@ export function IndexersTab({ rows, summary, actions }) {
             <ChartContainer config={chartConfig} className="w-full" style={{ height: `${chartHeight}px` }}>
               <BarChart data={chartData} layout="vertical" margin={{ top: 4, right: 12, left: 4, bottom: 4 }}>
                 <CartesianGrid horizontal={false} />
-                <XAxis type="number" tick={{ fontSize: 11 }} />
-                <YAxis type="category" dataKey="name" width={130} tick={{ fontSize: 11 }} />
+                <XAxis type="number" tick={{ fontSize: 12 }} />
+                <YAxis type="category" dataKey="name" width={130} tick={{ fontSize: 12 }} />
                 <ChartTooltip content={<ChartTooltipContent />} />
                 <Bar dataKey="value" fill="var(--color-value)" radius={4} name="value" />
               </BarChart>

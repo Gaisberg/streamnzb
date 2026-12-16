@@ -57,7 +57,7 @@ export function DefineLibraryEditor({ library, onChange }) {
           rows={Math.min(24, Math.max(8, text.split("\n").length + 1))}
           spellCheck={false}
           placeholder={'Movies Remux T1 Groups: define if group in ["FraMeSToR", "W4NK3R"]\nMovies WEB T1 Groups [movie]: define if releaseName matches "(?i)-(NTb|FLUX)$"'}
-          className="w-full resize-y rounded-md border border-input bg-background p-2.5 font-mono text-xs leading-relaxed focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+          className="w-full resize-y rounded-md border border-input bg-background p-3 font-mono text-xs leading-relaxed focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
           aria-label="Library defines as text"
         />
         {error ? (
@@ -66,7 +66,7 @@ export function DefineLibraryEditor({ library, onChange }) {
             <p className="text-xs text-destructive">{error} Nothing is saved until that line parses.</p>
           </div>
         ) : (
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {count === 0
               ? "No defines yet — an empty library does nothing."
               : `${count} define${count === 1 ? "" : "s"}, saved as you type.`}

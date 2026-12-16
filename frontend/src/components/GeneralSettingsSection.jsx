@@ -48,7 +48,10 @@ const CONFIRM_FIELDS = {
   },
 }
 
-function pickInitialValues(values = {}) {
+function pickInitialValues(input) {
+  // config is null until the first load lands, e.g. on a reload straight onto
+  // this page; a default parameter only covers undefined.
+  const values = input ?? {}
   const parsedRetentionDays = values.nzb_history_retention_days == null
     ? 90
     : Number(values.nzb_history_retention_days)
@@ -170,8 +173,8 @@ export const GeneralSettingsSection = React.memo(function GeneralSettingsSection
       : null
   )
 
-  const controlWideClass = "w-full min-w-0 sm:max-w-xs"
-  const controlMediumClass = "w-full min-w-0 sm:max-w-40"
+  const controlWideClass = "w-full min-w-0"
+  const controlMediumClass = "w-full min-w-0"
 
   return (
     <Form {...form}>
@@ -180,12 +183,12 @@ export const GeneralSettingsSection = React.memo(function GeneralSettingsSection
           <SettingsCard title="Addon" description={<>Configure how the Stremio addon listens and is accessed. Changes save automatically.</>} actions={renderCardSpinner('addon')}>
             <FormSettingRow control={control} name="addon_base_url" label="Base URL" badge={<EnvOverrideIndicator show={envOverrides.includes('addon_base_url')} />} description={<>The public base URL clients use to reach your StreamNZB addon.</>}>
               {(field) => (
-                <Input placeholder="http://localhost:7000" className={`h-9 ${controlWideClass}`} {...field} onBlur={blurCommit(field, 'addon_base_url')} />
+                <Input placeholder="http://localhost:7000" className={`${controlWideClass}`} {...field} onBlur={blurCommit(field, 'addon_base_url')} />
               )}
             </FormSettingRow>
             <FormSettingRow control={control} name="addon_port" label="Port" badge={<EnvOverrideIndicator show={envOverrides.includes('addon_port')} />} description={<>The local port where the addon server listens.</>}>
               {(field) => (
-                <Input type="number" className={`h-9 ${controlMediumClass}`} {...field} onChange={e => field.onChange(e.target.valueAsNumber)} onBlur={blurCommit(field, 'addon_port')} />
+                <Input type="number" className={`${controlMediumClass}`} {...field} onChange={e => field.onChange(e.target.valueAsNumber)} onBlur={blurCommit(field, 'addon_port')} />
               )}
             </FormSettingRow>
           </SettingsCard>
@@ -199,7 +202,7 @@ export const GeneralSettingsSection = React.memo(function GeneralSettingsSection
             </>}>
             <FormSettingRow control={control} name="database_driver" label="Backend" badge={<EnvOverrideIndicator show={envOverrides.includes('database_driver')} />} description={<>SQLite keeps everything in a local <code>streamnzb.db</code> and needs no setup. Switching to Postgres copies that file across, so your library and history come with you. Selecting Postgres saves once you fill in the connection string below.</>}>
               {(field) => (
-                <Select className="overflow-hidden text-ellipsis whitespace-nowrap sm:max-w-56" {...field} onChange={(e) => { field.onChange(e); commitDatabaseDriver() }}>
+                <Select className="overflow-hidden text-ellipsis whitespace-nowrap" {...field} onChange={(e) => { field.onChange(e); commitDatabaseDriver() }}>
                 <option value="sqlite">SQLite (default)</option>
                 <option value="postgres">Postgres</option>
                 </Select>
@@ -207,12 +210,12 @@ export const GeneralSettingsSection = React.memo(function GeneralSettingsSection
             </FormSettingRow>
             <FormSettingRow control={control} name="database_url" label="Connection String" badge={<EnvOverrideIndicator show={envOverrides.includes('database_url')} />} description={<>The password is hidden here. Editing this field replaces the whole connection string, so include the password when you change it. Saving verifies the server is reachable, then switches over without a restart.</>}>
               {(field) => (
-                <Input placeholder="postgres://user:password@db-host:5432/streamnzb?sslmode=disable" disabled={!usingPostgres} className={`h-9 ${controlWideClass}`} {...field} value={field.value || ''} onBlur={commitDatabaseURL(field)} />
+                <Input placeholder="postgres://user:password@db-host:5432/streamnzb?sslmode=disable" disabled={!usingPostgres} className={`${controlWideClass}`} {...field} value={field.value || ''} onBlur={commitDatabaseURL(field)} />
               )}
             </FormSettingRow>
             <FormSettingRow control={control} name="nzb_history_retention_days" label="NZB history retention (days)" description={<>Delete NZB history entries older than this many days on startup.</>}>
               {(field) => (
-                <Input type="number" min={0} max={3650} className={`h-9 ${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; const next = Number(v); field.onChange(v === '' ? 90 : Math.min(3650, Math.max(0, Number.isNaN(next) ? 90 : next))) }} onBlur={blurCommit(field, 'nzb_history_retention_days')} />
+                <Input type="number" min={0} max={3650} className={`${controlMediumClass}`} {...field} value={field.value ?? ''} onChange={e => { const v = e.target.value; const next = Number(v); field.onChange(v === '' ? 90 : Math.min(3650, Math.max(0, Number.isNaN(next) ? 90 : next))) }} onBlur={blurCommit(field, 'nzb_history_retention_days')} />
               )}
             </FormSettingRow>
           </SettingsCard>
@@ -235,17 +238,17 @@ export const GeneralSettingsSection = React.memo(function GeneralSettingsSection
           </SettingsCardBlock>
           <FormSettingRow control={control} name="indexer_query_header" label="Indexer Query Header" badge={<EnvOverrideIndicator show={envOverrides.includes('indexer_query_header')} />} description={<>Used for indexer search and capability requests.</>}>
             {(field) => (
-              <Input className={`h-9 ${controlWideClass}`} {...field} value={field.value || ''} placeholder="Prowlarr/2.3.0.5236" onBlur={blurCommit(field, 'indexer_query_header')} />
+              <Input className={`${controlWideClass}`} {...field} value={field.value || ''} placeholder="Prowlarr/2.3.0.5236" onBlur={blurCommit(field, 'indexer_query_header')} />
             )}
           </FormSettingRow>
           <FormSettingRow control={control} name="indexer_grab_header" label="Indexer Grab Header" badge={<EnvOverrideIndicator show={envOverrides.includes('indexer_grab_header')} />} description={<>Used when grabbing NZBs from indexers.</>}>
             {(field) => (
-              <Input className={`h-9 ${controlWideClass}`} {...field} value={field.value || ''} placeholder="SABnzbd/4.5.5" onBlur={blurCommit(field, 'indexer_grab_header')} />
+              <Input className={`${controlWideClass}`} {...field} value={field.value || ''} placeholder="SABnzbd/4.5.5" onBlur={blurCommit(field, 'indexer_grab_header')} />
             )}
           </FormSettingRow>
           <FormSettingRow control={control} name="provider_header" label="Provider Header" badge={<EnvOverrideIndicator show={envOverrides.includes('provider_header')} />} description={<>Custom provider-facing User-Agent header.</>}>
             {(field) => (
-              <Input className={`h-9 ${controlWideClass}`} {...field} value={field.value || ''} placeholder="VLC/1.2.3.4" onBlur={blurCommit(field, 'provider_header')} />
+              <Input className={`${controlWideClass}`} {...field} value={field.value || ''} placeholder="VLC/1.2.3.4" onBlur={blurCommit(field, 'provider_header')} />
             )}
           </FormSettingRow>
         </SettingsCard>

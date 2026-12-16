@@ -36,7 +36,7 @@ class ErrorBoundary extends Component {
 
     const { label, onReload } = this.props
     return (
-      <div className="flex flex-1 items-start justify-center p-4 lg:p-5">
+      <div className="flex flex-1 items-start justify-center p-4 lg:p-6">
         <Card className="w-full max-w-xl border-destructive/40">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-xl">

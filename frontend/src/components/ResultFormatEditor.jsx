@@ -66,7 +66,7 @@ const FORMAT_FIELDS = [
   },
 ]
 
-const templateBoxClass = "w-full resize-y rounded-md border border-input bg-background p-2.5 font-mono text-xs leading-relaxed focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+const templateBoxClass = "w-full resize-y rounded-md border border-input bg-background p-3 font-mono text-xs leading-relaxed focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
 
 // FormatPreview renders the live sample output for the result templates being
 // edited, debounced against the admin preview endpoint. Compile errors are
@@ -98,19 +98,19 @@ function FormatPreview({ nameTemplate, descriptionTemplate, onErrorsChange }) {
 
   return (
     <div className="space-y-2">
-      <div className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Live preview</div>
+      <div className="eyebrow">Live preview</div>
       {previewError && <p className="text-xs text-destructive">{previewError}</p>}
       {preview?.name_error && <p className="text-xs text-destructive">Name template: {preview.name_error}</p>}
       {preview?.description_error && <p className="text-xs text-destructive">Description template: {preview.description_error}</p>}
       <div className="space-y-2">
         {(preview?.samples || []).map((sample) => (
-          <div key={sample.label} className="rounded-md border border-border/60 bg-card/40 p-2.5">
-            <div className="mb-1.5 text-[11px] text-muted-foreground">{sample.label}</div>
+          <div key={sample.label} className="rounded-md border border-border/60 bg-card/40 p-3">
+            <div className="mb-1.5 text-xs text-muted-foreground">{sample.label}</div>
             <div className="flex gap-3">
-              <div className="w-28 shrink-0 whitespace-pre-line rounded bg-background/80 p-2 text-[11px] font-medium leading-snug">
+              <div className="w-28 shrink-0 whitespace-pre-line rounded-sm bg-background/80 p-2 text-xs font-medium leading-snug">
                 {sample.name}
               </div>
-              <div className="min-w-0 flex-1 whitespace-pre-line rounded bg-background/80 p-2 text-[11px] leading-snug text-muted-foreground">
+              <div className="min-w-0 flex-1 whitespace-pre-line rounded-sm bg-background/80 p-2 text-xs leading-snug text-muted-foreground">
                 {sample.description}
               </div>
             </div>
@@ -152,7 +152,7 @@ function AIOStreamsImport({ onNameChange, onDescriptionChange }) {
 
   return (
     <div className="rounded-md border border-border/60 p-3">
-      <button type="button" className="w-full text-left text-xs font-medium uppercase tracking-wider text-muted-foreground"
+      <button type="button" className="w-full text-left eyebrow"
         onClick={() => setOpen(!open)}>
         {open ? '▾' : '▸'} Import from AIOStreams
       </button>
@@ -179,13 +179,13 @@ function AIOStreamsImport({ onNameChange, onDescriptionChange }) {
             placeholder={"AIOStreams description template, e.g. {stream.audioTags::lsort::join(' · ')}"}
             className={templateBoxClass}
           />
-          <Button type="button" variant="secondary" size="sm" className="h-7 px-3 text-xs"
+          <Button type="button" variant="secondary" size="sm" className="px-3 text-xs"
             disabled={converting || (!aioName.trim() && !aioDescription.trim())} onClick={convert}>
             {converting ? 'Converting…' : 'Convert'}
           </Button>
           {error && <p className="text-xs text-destructive">{error}</p>}
           {warnings.length > 0 && (
-            <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground">
+            <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
               {warnings.map((warning) => <li key={warning}>{warning}</li>)}
             </ul>
           )}
@@ -209,10 +209,10 @@ function FieldReference() {
         className="flex w-full items-center gap-2 px-3 py-2.5 text-left"
       >
         <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform", !open && "-rotate-90")} />
-        <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+        <span className="eyebrow">
           Available fields
         </span>
-        <span className="text-[11px] text-muted-foreground/70">
+        <span className="text-xs text-muted-foreground/70">
           {open ? "" : "everything a template can read"}
         </span>
       </button>
@@ -222,16 +222,16 @@ function FieldReference() {
           <div className="space-y-1.5">
             {FORMAT_FIELDS.map((group) => (
               <div key={group.group} className="flex flex-wrap items-baseline gap-1.5">
-                <span className="w-16 shrink-0 text-[11px] text-muted-foreground">{group.group}</span>
+                <span className="w-16 shrink-0 text-xs text-muted-foreground">{group.group}</span>
                 {group.fields.map((f) => (
-                  <code key={f} className="rounded bg-muted px-1 py-0.5 font-mono text-[10px]">
+                  <code key={f} className="rounded-sm bg-muted px-1 py-0.5 font-mono text-xs">
                     {group.raw ? f : `{{${f}}}`}
                   </code>
                 ))}
               </div>
             ))}
           </div>
-          <p className="mt-2 max-w-prose text-[11px] text-muted-foreground">
+          <p className="mt-2 max-w-prose text-xs text-muted-foreground">
             Lines that render empty are removed, so a false conditional on its own line never leaves a blank line.
             Lists render comma-separated until you join them yourself. Rules are the profile rules that paid out on
             this release, in configuration order — one that rejected it never reaches a template. Caps, Verified and
@@ -258,7 +258,7 @@ export function ResultFormatEditor({ nameTemplate, descriptionTemplate, onNameCh
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <Label className="text-sm font-medium">Name template</Label>
-          <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
+          <Button type="button" variant="ghost" size="sm" className="px-2 text-xs"
             onClick={() => onNameChange(EXAMPLE_NAME_TEMPLATE)}>
             Insert example
           </Button>
@@ -277,7 +277,7 @@ export function ResultFormatEditor({ nameTemplate, descriptionTemplate, onNameCh
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <Label className="text-sm font-medium">Description template</Label>
-          <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
+          <Button type="button" variant="ghost" size="sm" className="px-2 text-xs"
             onClick={() => onDescriptionChange(EXAMPLE_DESCRIPTION_TEMPLATE)}>
             Insert example
           </Button>

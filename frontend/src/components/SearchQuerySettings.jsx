@@ -222,8 +222,8 @@ function TitleLanguagesField({ languages, onChange, error }) {
                 <Button
                   type="button"
                   variant="outline"
-                  size="icon"
-                  className={`h-8 w-8 ${error ? 'border-destructive text-destructive' : ''}`}
+                  size="icon-sm"
+                  className={`${error ? 'border-destructive text-destructive' : ''}`}
                   disabled={available.length === 0}
                 >
                   <Plus className="h-4 w-4" />
@@ -407,7 +407,7 @@ function AttemptRow({ kind, index, attempt, onChange, onRemove, canRemove, dupli
         </Button>
       ) : null}
       {isSeries && target === TARGET_ABSOLUTE ? (
-        <Badge variant="outline" className="rounded-full px-2 py-0 text-[11px] font-normal text-muted-foreground">anime only</Badge>
+        <Badge variant="outline" className="rounded-full px-2 py-0 text-xs font-normal text-muted-foreground">anime only</Badge>
       ) : null}
       {isSeries && target === TARGET_AIR_DATE ? (
         <AirDateGenresPicker index={index} attempt={attempt} onChange={(genres) => update({ genres })} />
@@ -415,7 +415,7 @@ function AttemptRow({ kind, index, attempt, onChange, onRemove, canRemove, dupli
       {duplicateOf >= 0 ? (
         <Tooltip>
           <TooltipTrigger asChild>
-            <Badge variant="outline" className="rounded-full border-destructive/50 px-2 py-0 text-[11px] font-normal text-destructive">
+            <Badge variant="outline" className="rounded-full border-destructive/50 px-2 py-0 text-xs font-normal text-destructive">
               same as #{duplicateOf + 1}
             </Badge>
           </TooltipTrigger>
@@ -429,8 +429,8 @@ function AttemptRow({ kind, index, attempt, onChange, onRemove, canRemove, dupli
           <Button
             type="button"
             variant="ghost"
-            size="icon"
-            className="ml-auto h-8 w-8 text-muted-foreground hover:text-destructive"
+            size="icon-sm"
+            className="ml-auto text-muted-foreground hover:text-destructive"
             onClick={onRemove}
             disabled={!canRemove}
             aria-label={`Remove attempt ${index + 1}`}
@@ -490,7 +490,7 @@ export function QueryDraftFields({ kind, draft, setDraft, editing = false, field
   const attemptsError = fieldErrors.attempts
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {showName ? (
         <div className={`${sectionCardClass} p-3`}>
           <div className={rowClass}>
@@ -499,7 +499,7 @@ export function QueryDraftFields({ kind, draft, setDraft, editing = false, field
                 <Label className="text-sm font-medium">Name</Label>
               </div>
               <div className={controlWideClass}>
-                <Input className={`h-9 ${fieldClass('name')}`} value={draft.name || ''} onChange={(event) => update({ name: event.target.value })} placeholder={kind === 'movie' ? 'MovieQuery01' : 'TVQuery01'} disabled={editing} />
+                <Input className={`${fieldClass('name')}`} value={draft.name || ''} onChange={(event) => update({ name: event.target.value })} placeholder={kind === 'movie' ? 'MovieQuery01' : 'TVQuery01'} disabled={editing} />
               </div>
             </div>
           </div>
@@ -615,7 +615,7 @@ export function QueryDraftFields({ kind, draft, setDraft, editing = false, field
                     type="number"
                     min={1}
                     step={1}
-                    className={`h-9 ${fieldClass('min_hits')}`}
+                    className={`${fieldClass('min_hits')}`}
                     value={draft.min_hits ?? ''}
                     onChange={(event) => update({ min_hits: event.target.value === '' ? '' : Number(event.target.value) })}
                   />
@@ -720,7 +720,7 @@ export function QueryDraftFields({ kind, draft, setDraft, editing = false, field
                   min={0}
                   max={5000}
                   placeholder="Max"
-                  className={`h-9 ${fieldClass('search_result_limit')}`}
+                  className={`${fieldClass('search_result_limit')}`}
                   value={Number(draft.search_result_limit || 0) === 0 ? '' : draft.search_result_limit}
                   onChange={(event) => update({ search_result_limit: event.target.value === '' ? 0 : Number(event.target.value) })}
                 />
@@ -737,7 +737,7 @@ export function QueryDraftFields({ kind, draft, setDraft, editing = false, field
               </div>
               <div className={controlMediumClass}>
                 <Input
-                  className={`h-9 ${fieldClass('categories')}`}
+                  className={`${fieldClass('categories')}`}
                   value={draft.categories ?? ''}
                   onChange={(event) => update({ categories: event.target.value })}
                   placeholder="From indexer caps"
