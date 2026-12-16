@@ -18,6 +18,43 @@ The addon itself. A stream manifest carries whatever providers, indexers, search
 
 Multiple manifests run from one instance, each with its own resources, display language and rating cap, so one server can serve a household with different rules per device. See [Stream model](stream-model.md) and [Metadata & catalogs](metadata.md).
 
+### Subtitle providers
+
+StreamNZB can fetch **external subtitles** for the Stremio addon from Stremio-compatible subtitle add-ons that you choose. Add a provider once and every manifest you hand out offers it, instead of installing the subtitle add-on on each device.
+
+It is **off until you add a provider**. None is built in or suggested. While at least one is configured, every stream's manifest gains a `subtitles` resource (and nothing else changes); with none, the manifest is what it was before.
+
+**Setup.** Open **Streams → Subtitles** and add up to five providers: a name, and the add-on's manifest URL.
+
+- The URL must be `https://`, end in `/manifest.json` and carry no username or password. Settings such as the language list and API keys are part of that URL: configure them on the add-on's own page and paste the final URL.
+- Saving only checks the URL's shape; nothing is requested until a player asks for subtitles. Changes apply without a restart.
+- **Players cache the addon manifest**, so after adding the first provider or removing the last one, refresh or reinstall the StreamNZB addon in the player.
+- **Self-hosted providers** (an add-on on your LAN, an IP address or a local name) work once their network is listed in `catalog_source_networks`, the same allowlist [self-hosted catalog sources](metadata.md#self-hosted-catalog-sources) use. Without it, StreamNZB refuses to connect to a non-public address. Changes to the list apply to the next request.
+- There is no environment variable for this setting, and the list is global, not per stream. Language preference stays with the player and the provider's own URL settings.
+
+**How it works.** When playback starts, a player asks `/{token}/subtitles/{type}/{id}.json`. StreamNZB asks each provider whose manifest declares `subtitles` for that type and id, in parallel, and returns the combined list: only the language, a generated id and the file URL of each subtitle. A provider that is down, slow, rate-limited or answers badly is skipped and never affects playback or the other providers. Searching, listing streams, validation and playback make no subtitle requests and no Usenet traffic. Nothing is cached on the server: every lookup asks each provider again, and the responses are `Cache-Control: no-store`.
+
+**Rating limits.** Subtitles follow the same rating limit as playback: the stream's metadata profile and the title's certification are resolved as the playback gate does, so a title that limit blocks gets no subtitles. Other reasons a title may not play (no release found, say) do not affect subtitles. A stream with no limit costs no metadata lookups. See [Metadata & catalogs](metadata.md).
+
+**Trust and credentials.** Providers are chosen and trusted by you.
+
+- A manifest URL often carries your API key or token. It is stored as a secret, masked in the settings page, blanked for non-admin viewers, and kept out of logs, errors and everything StreamNZB builds. A provider you add still receives that URL and can read it.
+- StreamNZB drops a returned subtitle whose link visibly repeats a value from your manifest URL. This is a best-effort check: a key that is hashed, encoded or split is not recognised, so a provider you trust today can still hand your key, or something derived from it, to any player that asks. Only add providers you trust with that URL.
+- Each provider receives the title id and, when the player supplies them, the file name, size and hash of the release being played.
+
+**Direct player retrieval.** StreamNZB does not fetch, proxy or store subtitle files: the player downloads each one straight from the link the provider returned. The player must be able to reach it, and the provider's file host sees the **player's IP address**. A file link on a private address (from a self-hosted provider) is passed on as is: it works only for players on that network.
+
+**Provider terms.** Providers set their own terms, keys, quotas and rate limits, and some forbid aggregation or automated lookups. You are responsible for checking that a provider allows this use; StreamNZB does not certify or endorse any of them.
+
+**Troubleshooting.**
+
+- *No subtitles, and the addon is new or changed:* refresh or reinstall the StreamNZB addon in the player.
+- *A provider seems ignored:* its manifest must declare a `subtitles` resource covering the content type and id. Set the log level to Debug to see which provider failed and why (the log names the provider and a fixed reason such as `timed out` or `refused: not a public address`, never the URL).
+- *A self-hosted provider is refused:* list its network in `catalog_source_networks`.
+- *Subtitles are missing for one profile only:* check the profile's rating limit.
+- *Some of a provider's subtitles are missing:* a file link that repeats part of your provider URL, or is not a valid `https://` URL, is dropped.
+- *Saving is refused:* the message names the provider and what is wrong (not https, credentials in the URL, a duplicate, more than five).
+
 ## Prowlarr, Sonarr, Radarr
 
 StreamNZB re-serves **every indexer you have configured** as a single Newznab API. Instead of adding each indexer to each app, you add StreamNZB once.

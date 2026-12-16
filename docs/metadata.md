@@ -5,7 +5,7 @@ StreamNZB is a full metadata provider — your client needs no other addon or ap
 ## Profiles
 
 - **A profile per audience** — Create as many profiles as you like on the **Metadata** page: a full catalog board in English for the living room, a capped kids profile in another language for the tablet. Each stream picks its profile on the Streams page, so two installs of the same server can serve completely different boards.
-- **Binding is the enablement** — A stream with **no** metadata profile bound serves streams only: the manifest is byte-identical to the pre-metadata addon, and clients keep using Cinemeta or whatever they already have. There is no separate on/off switch anymore.
+- **Binding is the enablement** — A stream with **no** metadata profile bound serves streams only: the manifest is the pre-metadata addon's (plus one optional `subtitles` resource while [subtitle providers](integrations.md#subtitle-providers) are configured), and clients keep using Cinemeta or whatever they already have. There is no separate on/off switch anymore.
 - **Migration** — Upgrading from the single global metadata config seeds a **Default** profile from the old settings and binds it to every existing stream, so nothing changes until you say so. If the old master switch was off, the profile is created but left unbound.
 - **Renames follow, deletes clear** — Renaming a profile updates every stream bound to it; deleting one unbinds its streams, which fall back to the stream-only manifest.
 - `METADATA_ENABLED=false` (env) remains a deployment-level kill-switch that blanks metadata for every stream regardless of bindings.
@@ -68,7 +68,7 @@ Browse rows can come from somewhere else: a public Stremio addon manifest, or a 
 
 A pasted row serves its whole list, not just its first page. A source that declares paging is asked for each page; one that hands its entire list over in a single response is paged locally. Both spellings of the manifest's paging contract are read (`extra` and the older `extraSupported`), so a row is not capped at 20 items because its addon uses the older one.
 
-Only catalogs are imported. An external addon's search, streams, subtitles and configuration are never used, no credentials are ever sent, and the artwork and titles shown come from your own metadata sources rather than the pasted source.
+Only catalogs are imported. An external addon's search, streams, subtitles and configuration are never used from a catalog source (subtitles come only from the providers you add under [Subtitle providers](integrations.md#subtitle-providers)), no credentials are ever sent, and the artwork and titles shown come from your own metadata sources rather than the pasted source.
 
 ### Self-hosted catalog sources
 
@@ -82,7 +82,7 @@ List them in `catalog_source_networks` in `config.json`, or set `CATALOG_SOURCE_
 }
 ```
 
-Entries are CIDRs or single addresses, exactly like `trusted_proxies`. A catch-all such as `0.0.0.0/0` is rejected rather than quietly turning the check off. The setting is intentionally config/env only and is not shown in the dashboard, so a compromised dashboard session cannot widen it.
+Entries are CIDRs or single addresses, exactly like `trusted_proxies`. A catch-all such as `0.0.0.0/0` is rejected rather than quietly turning the check off. The setting is intentionally config/env only and is not shown in the dashboard, so a compromised dashboard session cannot widen it. The same list also decides which self-hosted [subtitle providers](integrations.md#subtitle-providers) StreamNZB may reach.
 
 The manifest URL itself must still be `https://`, so a self-hosted addon needs TLS — a reverse proxy with a certificate for an internal hostname is the usual way. If a source that should be reachable still is not, the source test says which address it refused.
 

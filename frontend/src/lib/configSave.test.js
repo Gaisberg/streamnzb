@@ -28,6 +28,16 @@ describe('summarizeSaveErrors', () => {
     expect(summarizeSaveErrors({ 'providers.0.host': 'auth failed' }, patch)).toBe('Eweka: auth failed')
   })
 
+  it('never names a subtitle provider by its URL, which holds a secret', () => {
+    const url = 'https://subs.example.com/apikey=SECRET-123/manifest.json'
+    const patch = { subtitle_providers: [{ name: '', url }, { name: 'Named', url }] }
+    const errors = { 'subtitle_providers.0.url': 'Must be an https:// manifest URL', 'subtitle_providers.1.url': 'Duplicate' }
+    const summary = summarizeSaveErrors(errors, patch)
+    expect(summary).toBe('Subtitle provider 1: Must be an https:// manifest URL | Named: Duplicate')
+    expect(summary).not.toContain('SECRET')
+    expect(summarizeSaveErrors({ 'indexers.0.url': 'bad url' }, { indexers: [{ url: 'https://idx.example.com' }] })).toBe('https://idx.example.com: bad url')
+  })
+
   it('falls back to a numbered label and to the bare message', () => {
     expect(summarizeSaveErrors({ 'indexers.2.url': 'bad url' }, {})).toBe('Indexer 3: bad url')
     expect(summarizeSaveErrors({ addon_port: 'Port in use' }, {})).toBe('Port in use')
