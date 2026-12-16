@@ -136,6 +136,11 @@ func streamEncryptedRAR(ctx context.Context, bp *ArchiveBlueprint, password stri
 			logger.Debug("Serving multi-volume encrypted RAR via rardecode fallback", "file", name, "parts", len(bp.Parts))
 			return stream, name, size, nil
 		}
+		// A failure to read is no finding about the volumes: the plaintext stream below would
+		// present packed bytes as media. It is returned, and noted for the attempt.
+		if IsUnsettledRetrieval(noteInterrupt(ctx, decErr)) {
+			return nil, "", 0, decErr
+		}
 		logger.Debug("Multi-volume rardecode stream fallback failed for encrypted archive, trying standard virtual path", "file", bp.MainFileName, "err", decErr)
 	}
 

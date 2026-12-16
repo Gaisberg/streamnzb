@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +42,13 @@ func TestMain(m *testing.M) {
 			_ = os.WriteFile(filepath.Join(dir, strconv.Itoa(os.Getpid())), nil, 0o600)
 		}
 		switch mode {
+		case "fetch-ok": // reads what its loopback URL serves, answers with no video stream and exits 0
+			if resp, err := http.Get(os.Args[len(os.Args)-1]); err == nil {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+			}
+			_, _ = os.Stdout.WriteString(`{"streams":[],"format":{}}`)
+			os.Exit(0)
 		case "hang": // never answers: the only way out is a kill
 			time.Sleep(time.Minute)
 		case "ok": // answers and ends on its own, whatever the input does next

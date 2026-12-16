@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/textproto"
 	"strings"
 	"sync"
 	"testing"
@@ -43,7 +42,7 @@ func (f *damagedSegmentFetcher) FetchSegment(_ context.Context, segment *nzb.Seg
 	f.mu.Unlock()
 
 	if _, gone := f.missing[index]; gone {
-		return pool.SegmentData{}, fmt.Errorf("fetch segment %s: %w", segment.ID, &textproto.Error{Code: 430, Msg: "No Such Article"})
+		return pool.SegmentData{}, definitiveMissing(segment.ID)
 	}
 	return pool.SegmentData{Body: segmentPayload(index, f.segmentSize)}, nil
 }

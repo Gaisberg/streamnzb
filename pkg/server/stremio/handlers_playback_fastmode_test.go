@@ -3,6 +3,8 @@ package stremio
 import (
 	"context"
 	"errors"
+	"fmt"
+	"streamnzb/pkg/media/decode"
 	"testing"
 	"time"
 
@@ -28,7 +30,7 @@ func TestShouldReportBadReleaseToAvailNZBFastModeAlwaysOn(t *testing.T) {
 	if !s.shouldReportBadReleaseToAvailNZB(ErrFirstSegmentUnavailable) {
 		t.Fatalf("expected definitive unavailable error to stay reportable in fast mode")
 	}
-	if !s.shouldReportBadReleaseToAvailNZB(errors.New("[rapidyenc] data corruption detected")) {
+	if !s.shouldReportBadReleaseToAvailNZB(fmt.Errorf("read: %w", decode.ErrCorrupt)) {
 		t.Fatalf("expected data corruption to stay reportable in fast mode")
 	}
 }

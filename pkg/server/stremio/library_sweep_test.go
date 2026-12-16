@@ -60,7 +60,7 @@ type sweepFixture struct {
 // than the TTL, so the real sweep selects it.
 func newSweepFixture(t *testing.T, verify func(nzb []byte) (bool, error)) *sweepFixture {
 	t.Helper()
-	logger.Init("ERROR")
+	initFailoverTestLogger()
 	if sharedDBUnrestored != "" {
 		t.Fatalf("an earlier test left the shared database unrestored: %s", sharedDBUnrestored)
 	}

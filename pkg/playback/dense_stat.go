@@ -2,12 +2,14 @@ package playback
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"streamnzb/pkg/core/logger"
+	"streamnzb/pkg/media/loader"
 	"streamnzb/pkg/media/unpack"
 )
 
@@ -135,6 +137,7 @@ func VerifySelectedFileArticlesDense(ctx context.Context, bp unpack.Blueprint) e
 		checked    atomic.Int64
 		missMu     sync.Mutex
 		missDetail string
+		structural bool
 	)
 	for _, j := range jobs {
 		if statCtx.Err() != nil {
@@ -150,14 +153,16 @@ func VerifySelectedFileArticlesDense(ctx context.Context, bp unpack.Blueprint) e
 			}
 			exists, err := j.vol.StatSegmentAt(statCtx, j.segIdx)
 			checked.Add(1)
-			if err != nil {
+			notInNZB := errors.Is(err, loader.ErrSegmentNotInNZB)
+			if err != nil && !notInNZB {
 				transient.Add(1) // inconclusive; never reject on transient errors
 				return
 			}
-			if !exists {
+			if notInNZB || !exists {
 				missMu.Lock()
 				if missDetail == "" {
 					missDetail = fmt.Sprintf("volume %d (%s) segment %d", j.volIdx+1, j.vol.Name(), j.segIdx)
+					structural = notInNZB
 				}
 				missMu.Unlock()
 				cancel() // stop remaining work; verdict is already definitive
@@ -167,7 +172,7 @@ func VerifySelectedFileArticlesDense(ctx context.Context, bp unpack.Blueprint) e
 	wg.Wait()
 
 	missMu.Lock()
-	miss := missDetail
+	miss, notInNZB := missDetail, structural
 	missMu.Unlock()
 
 	logger.Debug("Dense article STAT sweep finished",
@@ -179,6 +184,9 @@ func VerifySelectedFileArticlesDense(ctx context.Context, bp unpack.Blueprint) e
 		"duration", time.Since(start))
 
 	if miss != "" {
+		if notInNZB {
+			return &errNZBIncomplete{msg: fmt.Sprintf("dense article verification: %s is not in the NZB itself", miss), cause: loader.ErrSegmentNotInNZB}
+		}
 		// Wrap ErrFirstSegmentUnavailable so the bad-release classification
 		// (preloadConfirmsBadRelease → persistent verdict + AvailNZB report) fires.
 		return fmt.Errorf("dense article verification: %s missing on all providers: %w", miss, ErrFirstSegmentUnavailable)

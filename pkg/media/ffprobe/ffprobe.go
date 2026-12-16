@@ -336,16 +336,15 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 		if cutShort(ctx, err, sent.Load(), cmd.ProcessState) {
 			killed.Store(true)
 		}
-		if err != nil {
-			var streamErr error
-			if rr != nil {
-				streamErr = rr.lastErr
-			} else if srv != nil {
-				streamErr = srv.LastErr()
-			}
-			return stdout.String(), stderr.String(), err, streamErr
+		// The input's own failure is kept on a clean exit too: ffprobe can exit 0 on
+		// the part of the file it managed to read (see below).
+		var streamErr error
+		if rr != nil {
+			streamErr = rr.lastErr
+		} else if srv != nil {
+			streamErr = srv.LastErr()
 		}
-		return stdout.String(), stderr.String(), nil, nil
+		return stdout.String(), stderr.String(), err, streamErr
 	}
 
 	stdout, stderr, runErr, streamErr := run(showEntries)
@@ -400,12 +399,28 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 		return nil, fmt.Errorf("ffprobe execution failed (%v): %s", runErr, strings.TrimSpace(stderr))
 	}
 
+	// A clean exit does not mean the file was read: when the input failed under the
+	// probe, ffprobe reports what it saw of the part it got, and an answer without a
+	// video stream then says nothing about the file. The input's failure is what is
+	// returned, so a caller does not read it as a negative verdict.
+	inputFailed := func() error {
+		if killed.Load() {
+			return fmt.Errorf("ffprobe output incomplete (input read failed): %w: %w", streamErr, ErrInterrupted)
+		}
+		return fmt.Errorf("ffprobe output incomplete (input read failed): %w", streamErr)
+	}
 	var output FFprobeOutput
 	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		if streamErr != nil {
+			return nil, inputFailed()
+		}
 		return nil, fmt.Errorf("parse ffprobe json output: %w", err)
 	}
 
 	res := summarizeStreams(output.Streams)
+	if streamErr != nil && !res.HasVideo {
+		return nil, inputFailed()
+	}
 	res.Title = strings.TrimSpace(output.Format.Tags.Title)
 	if seconds, err := strconv.ParseFloat(strings.TrimSpace(output.Format.Duration), 64); err == nil && seconds > 0 {
 		res.DurationSeconds = seconds

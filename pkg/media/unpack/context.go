@@ -84,7 +84,11 @@ func markArchiveFastProbe(err error) error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("%w: %v", ErrArchiveFastProbe, err)
+	// Both stay on the chain: the marker says the scan was a fast probe, and the
+	// cause says why it failed. Flattening the cause to text lost its typed
+	// verdict (an inconclusive retrieval, a cancellation) and left only words
+	// for later layers to guess from.
+	return fmt.Errorf("%w: %w", ErrArchiveFastProbe, err)
 }
 
 // definitiveArchiveErrs are structural verdicts about the release itself:
@@ -176,6 +180,9 @@ type interruptRecorder struct {
 	parent  *interruptRecorder
 	hit     atomic.Bool
 	listing atomic.Bool
+	// cause is the first typed error recorded, so the verdict that finally returns can
+	// carry it even when a later layer swallowed or replaced it.
+	cause atomic.Pointer[error]
 }
 
 func recorderFrom(ctx context.Context) *interruptRecorder {
@@ -215,6 +222,7 @@ func (r *interruptRecorder) end(resolved bool) {
 	}
 	if !resolved && r.hit.Load() {
 		r.parent.hit.Store(true)
+		r.parent.cause.CompareAndSwap(nil, r.cause.Load())
 	}
 }
 
@@ -223,9 +231,15 @@ func (r *interruptRecorder) end(resolved bool) {
 // status), and returns err unchanged so it can wrap any error already being
 // swallowed or returned.
 func noteInterrupt(ctx context.Context, err error) error {
-	if err != nil && (isContextErr(err) || errors.Is(err, ffprobe.ErrInterrupted)) {
+	if err != nil && isInterruptErr(err) {
 		if r := recorderFrom(ctx); r != nil {
 			r.hit.Store(true)
+			// The flag above is for any interruption. The cause is narrower: the first
+			// failure to retrieve, which the final error can replace with a parser result
+			// or a wrong-episode miss. A killed ffprobe run has no such cause to carry.
+			if IsUnsettledRetrieval(err) {
+				r.cause.CompareAndSwap(nil, &err)
+			}
 		}
 	}
 	return err
@@ -241,3 +255,65 @@ func unresolvedInterrupt(ctx context.Context) bool {
 	}
 	return false
 }
+
+// The segment retrieval verdicts are re-exported: the loader decides them, and the
+// layers above only classify on them.
+var (
+	ErrSegmentInconclusive = loader.ErrSegmentInconclusive
+	ErrSegmentMissing      = loader.ErrSegmentMissing
+	ErrSegmentNotInNZB     = loader.ErrSegmentNotInNZB
+)
+
+// IsUnsettledRetrieval reports a failure that says only that this attempt could not
+// read the release: the loader found a retrieval inconclusive, or the caller's
+// context ended. It is not a fact about the release, so it must not be cached as a
+// failed blueprint or counted against a copy.
+func IsUnsettledRetrieval(err error) bool {
+	return errors.Is(err, loader.ErrSegmentInconclusive) || isContextErr(err)
+}
+
+// isInterruptErr is what the recorder keeps: a failure to look, as opposed to a
+// finding about bytes that were read.
+func isInterruptErr(err error) bool {
+	return IsUnsettledRetrieval(err) || errors.Is(err, ffprobe.ErrInterrupted)
+}
+
+// unresolvedCause returns the first unsettled error recorded in ctx's stage or any
+// stage enclosing it, or nil.
+func unresolvedCause(ctx context.Context) error {
+	for r := recorderFrom(ctx); r != nil; r = r.parent {
+		if p := r.cause.Load(); p != nil {
+			return *p
+		}
+	}
+	return nil
+}
+
+// withUnresolvedCause keeps a failure to look on the chain of an error that may
+// have replaced it: a volume that could not be read can end up reported as a
+// parser result, a wrong episode or a missing first volume, each of them a finding
+// about bytes nobody saw. The returned error still matches both causes with
+// errors.Is; classifiers must check the unsettled one first. No verdict is exempt: a
+// definitive result about one candidate does not settle a sibling that could not be
+// read and might have played.
+func withUnresolvedCause(ctx context.Context, err error) error {
+	if err == nil || IsUnsettledRetrieval(err) {
+		return err
+	}
+	cause := unresolvedCause(ctx)
+	if cause == nil {
+		return err
+	}
+	if isContextErr(cause) {
+		// A deadline or cancellation keeps the message the result always had; only the
+		// chain changes, so classifiers see it.
+		return &unresolvedError{err: err, cause: cause}
+	}
+	return fmt.Errorf("%w (unresolved: %w)", cause, err)
+}
+
+// unresolvedError is err, matching its unsettled cause as well.
+type unresolvedError struct{ err, cause error }
+
+func (e *unresolvedError) Error() string   { return e.err.Error() }
+func (e *unresolvedError) Unwrap() []error { return []error{e.cause, e.err} }

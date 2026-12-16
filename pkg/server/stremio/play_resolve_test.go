@@ -3,6 +3,7 @@ package stremio
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"streamnzb/pkg/auth"
 	"streamnzb/pkg/core/logger"
+	"streamnzb/pkg/indexer"
 	"streamnzb/pkg/media/nzb"
 	"streamnzb/pkg/session"
 )
@@ -191,7 +193,7 @@ func TestFailedStartupMarksThrottledSlotsToo(t *testing.T) {
 func TestThrottledIndexerEarnsNoDurableVerdict(t *testing.T) {
 	// The half that actually protects the release: a quota error must never be
 	// recorded as a conclusive bad release.
-	if conclusiveBadRelease(errors.New("indexer api limit reached")) {
+	if conclusiveBadRelease(fmt.Errorf("indexer api limit reached: %w", indexer.ErrRateLimited)) {
 		t.Fatal("a quota error was treated as proof the release is bad")
 	}
 	if !conclusiveBadRelease(errors.New("archive is corrupt")) {

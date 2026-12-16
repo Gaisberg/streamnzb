@@ -170,6 +170,12 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 	if err := contextErr(ctx); err != nil {
 		return nil, "", 0, nil, err
 	}
+	ctx, _ = withInterruptRecorder(ctx)
+	s, name, size, bp, err := getMediaStreamForEpisode(ctx, files, cachedBP, password, target, hints)
+	return s, name, size, bp, withUnresolvedCause(ctx, err)
+}
+
+func getMediaStreamForEpisode(ctx context.Context, files []UnpackableFile, cachedBP Blueprint, password string, target EpisodeTarget, hints StreamSelectionHints) (ReadSeekCloser, string, int64, Blueprint, error) {
 	logger.Debug("GetMediaStreamForEpisode starting",
 		"target", target,
 		"files", len(files),
@@ -272,11 +278,16 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 		noteInterrupt(rarScanCtx, err)
 
 		// Fall back to 7z nested archive expansion (7z in 7z, RAR in 7z)
-		if s, n, sz, bp, nestedErr := TrySevenZipNestedArchive(rarScanCtx, archiveFiles, password, target); nestedErr == nil {
-			return s, n, sz, bp, nil
-		} else if errors.Is(nestedErr, ErrEpisodeTargetNotFound) {
+		s, n, sz, nbp, nestedErr := TrySevenZipNestedArchive(rarScanCtx, archiveFiles, password, target)
+		if nestedErr == nil {
+			return s, n, sz, nbp, nil
+		}
+		if errors.Is(nestedErr, ErrEpisodeTargetNotFound) {
 			return nil, "", 0, failedBlueprint(rarScanCtx, nestedErr, target), nestedErr
 		}
+		// A nested scan that could not read is an open finding too: the outer result below
+		// is about the movie alone and must not stand for the archive inside it.
+		noteInterrupt(rarScanCtx, nestedErr)
 
 		err = maybeMarkArchiveFastProbe(rarScanCtx, err)
 		return nil, "", 0, nil, err

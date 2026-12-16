@@ -30,15 +30,40 @@ var ErrFirstSegmentUnavailable = errors.New("first segment not found (430)")
 // the release cannot be vouched for, and nothing was found wrong with it.
 var ErrStatInconclusive = errors.New("stat check inconclusive")
 
-// errNZBIncomplete is the missing-from-the-NZB-itself verdict. It classifies
-// as ErrFirstSegmentUnavailable — same consequences: definitive, reported bad,
-// failed over — without inheriting that sentinel's message, which would claim
-// a first segment was not found when the gap is elsewhere in the file.
-type errNZBIncomplete struct{ msg string }
+// ErrNZBStructurallyIncomplete marks a release the NZB itself cannot deliver: too
+// many articles, or too long a run of them, are missing from the NZB (blank or
+// absent message ids). No provider was asked, so it is not evidence about any
+// provider and is never described or reported as one. Locally it is as final as
+// ErrFirstSegmentUnavailable (the release cannot stream, so it fails over), but it
+// is a different cause and does not alias it.
+var ErrNZBStructurallyIncomplete = errors.New("NZB is structurally incomplete")
+
+// errNZBIncomplete is that verdict with the volume and counts it names.
+type errNZBIncomplete struct {
+	msg   string
+	cause error
+}
 
 func (e *errNZBIncomplete) Error() string { return e.msg }
+func (e *errNZBIncomplete) Unwrap() error { return e.cause }
 
-func (e *errNZBIncomplete) Is(target error) bool { return target == ErrFirstSegmentUnavailable }
+func (e *errNZBIncomplete) Is(target error) bool { return target == ErrNZBStructurallyIncomplete }
+
+// structuralStartupErr turns a header article the NZB never carried into the
+// structural verdict startup rejects on, keeping the loader's typed cause on the
+// chain. Every other result passes through untouched.
+func structuralStartupErr(f *loader.File, err error) error {
+	if err == nil || !errors.Is(err, loader.ErrSegmentNotInNZB) {
+		return err
+	}
+	return &errNZBIncomplete{msg: fmt.Sprintf("archive volume %s has no header article in the NZB itself", f.Name()), cause: err}
+}
+
+// isStartupRejection reports a verdict that fails startup at once: the STAT
+// sweep proved an article missing, or the NZB cannot deliver the release.
+func isStartupRejection(err error) bool {
+	return errors.Is(err, ErrFirstSegmentUnavailable) || errors.Is(err, ErrNZBStructurallyIncomplete)
+}
 
 // ErrPlaybackStartupTimeout is the sentinel wrapped into every startup-budget
 // failure; callers match it with errors.Is to distinguish timeouts from
@@ -151,7 +176,7 @@ func ClassifyStartupErr(phase string, startupTimeout time.Duration, startupCtx c
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, ErrFirstSegmentUnavailable) {
+	if isStartupRejection(err) {
 		return err
 	}
 	// context.Cause covers both shapes of an expired budget: a WithTimeout
@@ -165,11 +190,14 @@ func ClassifyStartupErr(phase string, startupTimeout time.Duration, startupCtx c
 	return err
 }
 
-// StartupTimeoutErr wraps ErrPlaybackStartupTimeout with phase context; the
-// cause is flattened (%v) so the sentinel stays the only matchable error.
+// StartupTimeoutErr wraps ErrPlaybackStartupTimeout with phase context. The
+// underlying cause stays on the chain too (typed, never flattened to text), so a
+// layer above can still tell a typed inconclusive retrieval or a missing article
+// behind the deadline from a bare timeout. Callers that classify must check the
+// timeout sentinel first: it makes the failure temporary whatever the cause says.
 func StartupTimeoutErr(startupTimeout time.Duration, phase string, cause error) error {
 	if cause != nil {
-		return fmt.Errorf("%w during %s after %s: %v", ErrPlaybackStartupTimeout, phase, startupTimeout, cause)
+		return fmt.Errorf("%w during %s after %s: %w", ErrPlaybackStartupTimeout, phase, startupTimeout, cause)
 	}
 	return fmt.Errorf("%w during %s after %s", ErrPlaybackStartupTimeout, phase, startupTimeout)
 }
@@ -428,6 +456,14 @@ func CacheReturnedBlueprint(sess *session.Session, bp unpack.Blueprint) {
 	if sess == nil || bp == nil {
 		return
 	}
+	// A failed blueprint is replayed to every later open of the session, so only
+	// a failure that is a fact about the release may be cached. One that merely
+	// records a failure to look (an inconclusive retrieval, a cancellation, a
+	// deadline) would replay an outage long after the providers recovered; the
+	// scan already declines to build one, and this refuses any that arrives.
+	if fb, ok := bp.(*unpack.FailedBlueprint); ok && unpack.IsUnsettledRetrieval(fb.Err) {
+		return
+	}
 	sess.SetBlueprint(bp)
 }
 
@@ -507,6 +543,11 @@ func VerifyRequiredArchivesExist(ctx context.Context, files []*loader.File) (boo
 		if f == nil {
 			continue
 		}
+		// The header article is checked here for every volume, sampled or not: an absent
+		// id is the NZB's own gap, never a clean STAT miss.
+		if !f.SegmentHasMessageID(0) {
+			return false, &errNZBIncomplete{msg: fmt.Sprintf("archive volume %s has no header article in the NZB itself", f.Name()), cause: loader.ErrSegmentNotInNZB}
+		}
 		if missing := f.MissingFromNZB(); missing > loader.MaxZeroFills {
 			return false, &errNZBIncomplete{msg: fmt.Sprintf(
 				"archive volume %s is missing %d articles from the NZB itself", f.Name(), missing)}
@@ -520,7 +561,8 @@ func VerifyRequiredArchivesExist(ctx context.Context, files []*loader.File) (boo
 		}
 	}
 	if len(files) == 1 {
-		return files[0].CheckFirstSegmentExists(ctx)
+		ok, err := files[0].CheckFirstSegmentExists(ctx)
+		return ok, structuralStartupErr(files[0], err)
 	}
 
 	n := len(files)
@@ -571,7 +613,7 @@ func VerifyRequiredArchivesExist(ctx context.Context, files []*loader.File) (boo
 		f := files[idx]
 		go func(targetFile *loader.File) {
 			ok, err := targetFile.CheckFirstSegmentExists(ctx)
-			ch <- statResult{file: targetFile, ok: ok, err: err}
+			ch <- statResult{file: targetFile, ok: ok, err: structuralStartupErr(targetFile, err)}
 		}(f)
 	}
 
@@ -584,6 +626,10 @@ func VerifyRequiredArchivesExist(ctx context.Context, files []*loader.File) (boo
 	var firstErr error
 	for range indices {
 		res := <-ch
+		if errors.Is(res.err, ErrNZBStructurallyIncomplete) {
+			// The NZB cannot deliver this volume's header: final, and no provider's.
+			return false, res.err
+		}
 		if res.err != nil {
 			if firstErr == nil {
 				firstErr = res.err
@@ -644,7 +690,7 @@ func (p *Service) OpenSource(ctx context.Context, sess *session.Session) (io.Rea
 		exists, statErr := VerifyRequiredArchivesExist(ctx, files)
 		statMS = time.Since(statStart).Milliseconds()
 		switch {
-		case errors.Is(statErr, ErrFirstSegmentUnavailable):
+		case isStartupRejection(statErr):
 			logger.Debug("Stat archive volume segment missing", "id", sessionID, "err", statErr)
 			return nil, "", 0, statErr
 		case statErr != nil:
@@ -803,7 +849,7 @@ func (p *Service) Preload(ctx context.Context, sess *session.Session) (bool, err
 	if len(files) > 0 {
 		exists, statErr := VerifyRequiredArchivesExist(ctx, files)
 		switch {
-		case errors.Is(statErr, ErrFirstSegmentUnavailable):
+		case isStartupRejection(statErr):
 			return false, fmt.Errorf("stat check: %w", statErr)
 		case statErr != nil:
 			// The pre-probe still fails — it cannot vouch for this release —
@@ -811,7 +857,7 @@ func (p *Service) Preload(ctx context.Context, sess *session.Session) (bool, err
 			// classifier to act on.
 			return false, fmt.Errorf("%w: %w", ErrStatInconclusive, statErr)
 		case !exists:
-			return false, errors.New("archive volume segment unavailable")
+			return false, fmt.Errorf("archive volume segment unavailable: %w", ErrFirstSegmentUnavailable)
 		}
 	}
 

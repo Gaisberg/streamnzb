@@ -2,9 +2,11 @@ package stremio
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"streamnzb/pkg/core/logger"
+	"streamnzb/pkg/media/unpack"
 	"streamnzb/pkg/session"
 )
 
@@ -87,7 +89,7 @@ func (s *Server) sweepStaleLibraryItems(ttl time.Duration, verifier libraryVerif
 	}
 	logger.Debug("Library freshness sweep verifying stale items", "count", len(items))
 
-	verified, expired := 0, 0
+	verified, expired, invalid := 0, 0, 0
 	for _, item := range items {
 		// Each item can cost a provider round trip, so stop between them rather
 		// than draining the batch while the database is being closed.
@@ -102,6 +104,17 @@ func (s *Server) sweepStaleLibraryItems(ttl time.Duration, verifier libraryVerif
 		ctx, cancel := context.WithTimeout(context.Background(), librarySweepVerifyTimout)
 		exists, verr := verifier.VerifyLibraryNZB(ctx, item.NZBData, libraryItemReportMeta(item))
 		cancel()
+		if errors.Is(verr, unpack.ErrSegmentNotInNZB) {
+			// The stored NZB itself lacks its header article: no provider was asked, so this
+			// is not expiry. Left untouched it would stay the oldest row and starve the batch.
+			// Written through the same snapshot guard as every other verdict, so a replaced
+			// row is left alone and cleanup runs only for an applied write.
+			if s.applySweepVerdict(libStore.MarkBadIfSnapshot(item, "stored NZB is structurally invalid: header article missing from the NZB (freshness sweep; not a provider finding)")) {
+				invalid++
+				logger.Info("Library freshness sweep marked release bad (NZB structurally invalid)", "id", item.ID, "title", item.ReleaseTitle)
+			}
+			continue
+		}
 		if verr != nil {
 			// Transient (timeout / no providers) — leave it for the next sweep.
 			logger.Trace("Library freshness sweep verify inconclusive", "id", item.ID, "err", verr)
@@ -121,10 +134,10 @@ func (s *Server) sweepStaleLibraryItems(ttl time.Duration, verifier libraryVerif
 		expired++
 		logger.Info("Library freshness sweep marked release bad (articles expired)", "id", item.ID, "title", item.ReleaseTitle)
 	}
-	if verified > 0 || expired > 0 {
-		logger.Info("Library freshness sweep completed", "checked", len(items), "verified", verified, "marked_bad", expired)
+	if verified > 0 || expired > 0 || invalid > 0 {
+		logger.Info("Library freshness sweep completed", "checked", len(items), "verified", verified, "marked_bad", expired, "marked_structural", invalid)
 	}
-	if expired > 0 {
+	if expired > 0 || invalid > 0 {
 		s.libraryRowsWentBad("articles no longer available")
 	}
 }

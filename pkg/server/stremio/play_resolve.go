@@ -160,13 +160,26 @@ func (s *Server) resolvePlaybackSlot(w http.ResponseWriter, r *http.Request, str
 			return nil, false
 		}
 		if isPlayPrepareCancellation(prepareErr) {
-			// The prepare context ends with the client or with the session.
-			// A session closed on purpose (the dashboard, shutdown) ends the
-			// request too. A session whose copy another request retired says
-			// nothing about this client, still connected, which carries on
-			// with whatever the slot holds now.
+			// A cancellation in the error is not by itself the client leaving: the
+			// request context was checked above and is live. What ended the prepare
+			// is one of three things, told apart by state, not by the error:
+			//
+			//  - a session whose copy another request retired says nothing about this
+			//    client, still connected, which carries on with whatever the slot
+			//    holds now;
+			//  - a session closed on purpose (the dashboard, shutdown) ends the request;
+			//  - otherwise request and session are both live and an operation under
+			//    them (an NZB or indexer fetch) returned a cancellation of its own. That
+			//    is a failure to look, like a timeout: a retryable 503, nothing settled.
 			if !sess.CopyRetired() {
-				logger.Debug("play prepare canceled", "session", sessionID, "err", prepareErr)
+				select {
+				case <-sess.Done():
+					logger.Debug("play prepare canceled: session closed", "session", sessionID, "err", prepareErr)
+					return nil, false
+				default:
+				}
+				logger.Info("Playback startup was cancelled under a live request; answering retryably", "session", sessionID, "err", prepareErr)
+				answerRetryable(w)
 				return nil, false
 			}
 			logger.Debug("Copy retired while this request was preparing it; continuing with the slot", "slot", sessionID)
@@ -174,6 +187,24 @@ func (s *Server) resolvePlaybackSlot(w http.ResponseWriter, r *http.Request, str
 				return nil, false
 			}
 			continue
+		}
+
+		// A startup that failed for a reason that proves nothing about the copy (an
+		// unproven retrieval, a startup deadline, a heuristic fast probe, an NZB that
+		// could not be downloaded, an indexer limit) settles nothing: no copy is
+		// retired, no slot failed, no failure or verdict written to History, no grab
+		// debited, no candidate dropped, no report sent. The session stays as it is, and
+		// the next request opens this same copy again. Nothing has been written to the
+		// client, so the answer is a retryable 503.
+		//
+		// History is the one place that is not left untouched: the session's pending row
+		// was inserted before the prepare (see recordPreloadAttempt) and stays. It is
+		// the row the next attempt settles, or, if none comes, the session's close
+		// resolves it as a short play, which is no verdict on the release.
+		if isTemporaryStartupErr(prepareErr) {
+			logger.Info("Playback startup failed without a verdict; answering retryably", "session", sessionID, "err", prepareErr)
+			answerRetryable(w)
+			return nil, false
 		}
 
 		// Another indexer's copy of the same release comes before a different
@@ -232,6 +263,9 @@ func (s *Server) openPlaySession(w http.ResponseWriter, r *http.Request, streamC
 
 	recoveredSess, recoveredID, recoverErr := s.recoverPlaySessionAfterEviction(r.Context(), sessionID, streamConfig)
 	if recoverErr != nil {
+		if r.Context().Err() != nil {
+			return nil, "", false
+		}
 		logger.Debug("Play: session not found", "slot", sessionID, "err", err, "recovery_err", recoverErr)
 		http.Error(w, "Session expired or not found", http.StatusNotFound)
 		return nil, "", false
@@ -465,6 +499,10 @@ func (s *Server) redirectToResolvedSlot(w http.ResponseWriter, r *http.Request, 
 	resolved.cancel()
 	if resolved.stream != nil {
 		resolved.stream.Close()
+	}
+	// The client may have left while the prepared copy was closed.
+	if r.Context().Err() != nil {
+		return
 	}
 	logger.Info("Redirecting client to resolved/failover slot", "from", requestedSessionID, "to", resolved.sessionID)
 	w.Header().Set("Location", s.slotLocation(r, streamConfig, resolved.sessionID))

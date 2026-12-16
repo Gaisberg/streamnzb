@@ -2,7 +2,6 @@ package stremio
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -54,7 +53,9 @@ func (g *gatedNZBIndexer) DownloadNZB(ctx context.Context, url string) ([]byte, 
 	g.once1.Do(func() { close(g.entered1) })
 	select {
 	case <-g.release1:
-		return nil, errors.New("nzb unavailable")
+		// An empty NZB is a finding about this copy; a failed download would be a
+		// temporary failure, which settles nothing (see isTemporaryStartupErr).
+		return nil, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -612,21 +613,29 @@ func (f *fatalAfterGate) Read([]byte) (int, error) {
 	return 0, errFatalRead
 }
 
-// A fatal first read is a verdict even when the client leaves at the same
-// moment: the client-gone exit is only for inconclusive reads.
-func TestFatalPrimeReadIsAVerdictEvenAfterTheClientLeft(t *testing.T) {
+// A request that has been cancelled initiates no verdict, whatever its first read
+// returns: the copy is not retired, nothing is recorded, and nothing is written
+// to the connection that has gone. (This used to assert the opposite; a verdict
+// reached on a cancelled request's account is not one this request may issue.)
+func TestFatalPrimeReadIssuesNoVerdictOnceTheClientHasLeft(t *testing.T) {
 	f := newCopyRetireFixture(t, 2)
 	copy0 := f.resolve(t, "NZBGeek")
 	file := &fatalAfterGate{diagFile: &diagFile{size: 1 << 20}, reading: make(chan struct{}), release: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
-	_, done := f.serveResolved(t, ctx, copy0, file, file.size)
+	rec, done := f.serveResolved(t, ctx, copy0, file, file.size)
 	waitFor(t, file.reading, done, "B's first read")
 	cancel()
 	close(file.release)
 	waitDone(t, done)
 
-	if !copy0.OnceDone(onceFailureRecorded) || f.manager.SlotCopyIndex(f.slot) != 1 {
-		t.Fatal("a fatal first read was dropped because the client left")
+	if loc := rec.Header().Get("Location"); loc != "" || rec.Body.Len() != 0 {
+		t.Fatalf("a response was written to a client that had gone: status %d, Location %q", rec.Code, loc)
+	}
+	if copy0.OnceDone(onceFailureRecorded) || copy0.CopyRetired() || f.manager.SlotCopyIndex(f.slot) != 0 {
+		t.Fatal("a cancelled request retired the copy or recorded a failure")
+	}
+	if f.manager.GetSlotFailedDuringPlayback(f.slot) {
+		t.Fatal("a cancelled request failed the slot")
 	}
 }
 

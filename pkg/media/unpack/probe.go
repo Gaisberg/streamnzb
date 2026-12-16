@@ -245,6 +245,14 @@ func ProbeMediaStreamByContent(ctx context.Context, stream ReadSeekCloser, name 
 	noteInterrupt(ctx, readErr)
 	header = header[:n]
 	_, _ = stream.Seek(0, io.SeekStart)
+	// A short file ends the read with EOF, which is fine. Any other failure means
+	// the header was not read, and what is then concluded about "the format" is a
+	// conclusion about bytes nobody saw: it is reported as the read failure it is,
+	// with its cause intact, so a transient outage is not mistaken for a candidate
+	// that is not media.
+	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		return fmt.Errorf("read candidate header %q: %w", name, readErr)
+	}
 
 	info := InspectContainerHeader(header, name)
 	if !info.Detected && !HasMediaExtension(name) {

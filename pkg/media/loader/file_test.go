@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/textproto"
 	"sort"
 	"sync"
 	"testing"
@@ -195,7 +194,7 @@ func TestDownloadSegmentDeduplicatesConcurrentCalls(t *testing.T) {
 }
 
 func TestConcurrentDownloadFailureCountsOnce(t *testing.T) {
-	fetcher := newDedupBlockingSegmentFetcher(nil, fmt.Errorf("fetch segment: %w", &textproto.Error{Code: 430, Msg: "No Such Article"}))
+	fetcher := newDedupBlockingSegmentFetcher(nil, definitiveMissing("<dedup>"))
 	f := NewFile(context.Background(), testNZBFileWithSegments(3, 4), nil, fetcher)
 
 	results := make(chan []byte, 2)

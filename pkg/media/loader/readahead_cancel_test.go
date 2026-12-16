@@ -267,7 +267,7 @@ func inflightAbandoned(f *File) int {
 	defer f.downloadMu.Unlock()
 	n := 0
 	for _, req := range f.inflightDownloads {
-		if !req.countFailures {
+		if req.counted == 0 {
 			n++
 		}
 	}
