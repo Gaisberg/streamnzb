@@ -98,6 +98,14 @@ type fakeCatalog struct {
 	people      map[int]*stremio.PersonDetails
 	personErr   error
 	personCalls int
+	// filmographies are the rows Filmography lists per TMDB person, before
+	// its movies/series split; filmographyErr fails every call, and
+	// filmographyCalls counts them. filmographyLimit, when set, keeps that
+	// many rows per call, as the addon bounds each call.
+	filmographies    map[int][]stremio.MetaPreview
+	filmographyErr   error
+	filmographyCalls int
+	filmographyLimit int
 }
 
 // releaseCaps is what ffprobe measured on the candidate that played: a
@@ -210,6 +218,36 @@ func (f *fakeCatalog) Person(_ *auth.Stream, tmdbID int) (*stremio.PersonDetails
 		return p, nil
 	}
 	return nil, stremio.ErrPersonNotFound
+}
+
+func (f *fakeCatalog) Filmography(_ context.Context, _ *auth.Stream, tmdbID int, movies, series bool, start, limit int) ([]stremio.MetaPreview, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.filmographyCalls++
+	if f.filmographyErr != nil {
+		return nil, 0, f.filmographyErr
+	}
+	if f.disabled {
+		return nil, 0, stremio.ErrMetadataDisabled
+	}
+	rows, ok := f.filmographies[tmdbID]
+	if !ok {
+		return nil, 0, stremio.ErrPersonNotFound
+	}
+	var out []stremio.MetaPreview
+	for _, row := range rows {
+		if (row.Type == "movie" && movies) || (row.Type != "movie" && series) {
+			out = append(out, row)
+		}
+	}
+	if f.filmographyLimit > 0 && len(out) > f.filmographyLimit {
+		out = out[:f.filmographyLimit]
+	}
+	total := len(out)
+	if limit <= 0 || start >= total {
+		return nil, total, nil
+	}
+	return out[start:min(start+limit, total)], total, nil
 }
 
 func (f *fakeCatalog) Playlist(context.Context, *auth.Stream, string, string) (*stremio.PlaylistView, error) {

@@ -1236,6 +1236,31 @@ func (c *Client) GetPersonDetails(personID int, lang string) (*PersonDetails, er
 	return getJSON[PersonDetails](c, fmt.Sprintf(c.BaseURL+"/person/%d", personID), params, "person details")
 }
 
+// PersonCredit is one entry of a person's combined credits: a movie or series
+// in the search-result shape, plus what a filmography ranks and screens it by.
+type PersonCredit struct {
+	SearchMultiResult
+	Popularity float64 `json:"popularity"`
+	Adult      bool    `json:"adult"`
+}
+
+// PersonCredits is /person/{id}/combined_credits. A title appears once per
+// role it was credited for, in cast or crew.
+type PersonCredits struct {
+	Cast []PersonCredit `json:"cast"`
+	Crew []PersonCredit `json:"crew"`
+}
+
+// GetPersonCombinedCredits fetches a person's movie and TV credits. lang
+// behaves as in GetPersonDetails.
+func (c *Client) GetPersonCombinedCredits(personID int, lang string) (*PersonCredits, error) {
+	params := url.Values{}
+	if lang != "" {
+		params.Set("language", lang)
+	}
+	return getJSON[PersonCredits](c, fmt.Sprintf(c.BaseURL+"/person/%d/combined_credits", personID), params, "person credits")
+}
+
 // appendedLanguages lists the languages appended images and videos are
 // filtered to: the display language plus the English and textless/undubbed
 // entries the pickers fall back to. lang is a TMDB-style tag ("de-DE").

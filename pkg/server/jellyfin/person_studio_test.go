@@ -52,6 +52,11 @@ func (c *countingCatalog) Person(s *auth.Stream, tmdbID int) (*stremio.PersonDet
 	return c.inner.Person(s, tmdbID)
 }
 
+func (c *countingCatalog) Filmography(ctx context.Context, s *auth.Stream, tmdbID int, movies, series bool, start, limit int) ([]stremio.MetaPreview, int, error) {
+	c.n.Add(1)
+	return c.inner.Filmography(ctx, s, tmdbID, movies, series, start, limit)
+}
+
 func (c *countingCatalog) Playlist(ctx context.Context, s *auth.Stream, contentType, id string) (*stremio.PlaylistView, error) {
 	c.n.Add(1)
 	return c.inner.Playlist(ctx, s, contentType, id)
