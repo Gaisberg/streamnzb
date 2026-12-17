@@ -66,13 +66,16 @@ func (s *Server) Filmography(ctx context.Context, stream *auth.Stream, personID 
 	var wg sync.WaitGroup
 launch:
 	for i, credit := range candidates {
-		if ctx.Err() != nil {
-			break
-		}
 		// A lookup already sent cannot be cancelled (the TMDB client takes no
-		// ctx), but none waits for a slot past the deadline.
+		// ctx), but none waits for a slot past the deadline. select picks at
+		// random when a slot frees as the deadline passes, so the slot is
+		// given back if the deadline won.
 		select {
 		case sem <- struct{}{}:
+			if ctx.Err() != nil {
+				<-sem
+				break launch
+			}
 		case <-ctx.Done():
 			break launch
 		}

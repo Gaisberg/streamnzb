@@ -289,9 +289,19 @@ func TestFilmographyFailures(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := filmographyAll(srv, ctx, filmographyStream, 500, true, true); err == nil {
-		t.Fatal("an ended request must not answer with a partial filmography")
+	// A free slot and an ended request are both ready to select, which picks
+	// at random: repeated, a dispatcher that ever takes the slot is caught.
+	for range 64 {
+		if _, err := filmographyAll(srv, ctx, filmographyStream, 500, true, true); err == nil {
+			t.Fatal("an ended request must not answer with a partial filmography")
+		}
 	}
+	paths.Range(func(key, _ any) bool {
+		if strings.HasSuffix(key.(string), "/external_ids") {
+			t.Errorf("an ended request looked up %s", key)
+		}
+		return true
+	})
 }
 
 // The profile's catalog filters apply: a title scheduled past the unreleased
@@ -436,6 +446,7 @@ func TestFilmographySlotWaitEndsAtDeadline(t *testing.T) {
 		fmt.Fprintf(&credits, `{"id":%d,"media_type":"movie","title":"M%d","popularity":%d}`, i, i, 100-i)
 	}
 	credits.WriteString(`]}`)
+	entered := make(chan struct{}, 20)
 	release := make(chan struct{})
 	var started atomic.Int32
 	srv := metaTestServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -444,17 +455,31 @@ func TestFilmographySlotWaitEndsAtDeadline(t *testing.T) {
 			return
 		}
 		started.Add(1)
+		entered <- struct{}{}
 		<-release
 		_, _ = w.Write([]byte(`{"imdb_id":null}`))
 	}, nil, nil)
-	// Released well after the deadline: a loop still waiting for a slot
-	// would then start a ninth lookup.
-	timer := time.AfterFunc(300*time.Millisecond, func() { close(release) })
-	defer timer.Stop()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if _, _, err := srv.Filmography(ctx, filmographyStream, 500, true, false, 0, 20); err == nil {
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := srv.Filmography(ctx, filmographyStream, 500, true, false, 0, 20)
+		done <- err
+	}()
+	// Every slot is taken, so the dispatcher is waiting for one.
+	for range externalIDConcurrency {
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("lookups never filled the slots")
+		}
+	}
+	// The deadline passes, then the slots free: a dispatcher that still
+	// takes a freed slot would start a ninth lookup.
+	cancel()
+	close(release)
+	if err := <-done; err == nil {
 		t.Fatal("a filmography past its deadline must not answer")
 	}
 	if n := started.Load(); n != externalIDConcurrency {

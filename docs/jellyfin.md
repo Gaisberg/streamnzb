@@ -99,10 +99,13 @@ stream never sees another's.
   - Two credits that resolve to the same item (two TMDB entries for one
     Kitsu anime, say) are listed once within a page, but can appear on two
     different pages.
-  - A failed lookup lists nothing; the person page itself still opens. A
-    request that runs past its 15-second deadline starts no further title
-    lookup, but one already sent to TMDB runs to its own 10-second timeout,
-    as for every catalog.
+  - A failed lookup lists nothing; the person page itself still opens. The
+    15-second deadline limits title identification only: once it passes, no
+    further title is identified, but an identification already sent to TMDB
+    runs on. The certification check that follows is the catalogs' shared
+    one and does not stop at the deadline, so it can still start TMDB
+    requests after it. The 10-second timeout bounds each TMDB request, not
+    the whole listing, as for every catalog.
 - **Search** — the client's search box runs the addon's search carriers
   (TMDB movies, TMDB series, Kitsu anime) in parallel.
 - **Images** — posters and backdrops are fetched from the provider's CDN and
@@ -450,8 +453,9 @@ stream never sees another's.
   TMDB-backed `PersonIds` with nothing else that narrows the listing, which
   is the person's filmography (above). Anything else alongside it (`ParentId`,
   `Ids`, a search, favourites or other `Filters`, genres, years, a
-  `PersonTypes` role, a second person, a name-derived person id, or a query
-  that does not parse) keeps the empty answer. Parameters that only shape the
+  `PersonTypes` role, a second person or a name-derived person id) keeps the
+  empty answer. A query that does not parse is never a filmography.
+  Parameters that only shape the
   answer (`Fields`, `SortBy`, `Recursive`, image options) are fine. The
   metadata carries no studio, so there is nothing to filter on, and an
   unfiltered answer would show unrelated titles. A blank or absent parameter
