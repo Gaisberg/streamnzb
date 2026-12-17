@@ -3,6 +3,7 @@ package kitsu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"streamnzb/pkg/core/logger"
+	"streamnzb/pkg/services/metadata/certification"
 	"streamnzb/pkg/services/metadata/metacache"
 )
 
@@ -44,6 +46,9 @@ type AnimeDetails struct {
 	Nsfw           bool     `json:"nsfw,omitempty"`
 }
 
+// ErrNotFound marks Kitsu answering that it has no such record (a 404).
+var ErrNotFound = errors.New("not found")
+
 // detailsCacheTTL is the response TTL for anime detail lookups.
 const detailsCacheTTL = 24 * time.Hour
 
@@ -75,9 +80,20 @@ func NewClientWithCache(httpClient *http.Client, cache *metacache.Cache) *Client
 }
 
 // getBody GETs path (relative to BaseURL, cache key) through the response
-// cache. Only 200 bodies are cached.
+// cache. Only 200 bodies are cached. The cache is read and written under ctx,
+// so a request that ends is not held by the database; a cache that fails is a
+// miss, as it always was (an ended ctx then fails the request below).
 func (c *Client) getBody(ctx context.Context, path string, ttl time.Duration) (body []byte, fromCache bool, err error) {
-	if body, ok := c.cache.Get(path); ok {
+	return c.getBodyChecked(ctx, path, path, ttl, nil)
+}
+
+// getBodyChecked is getBody with a vetting step and the cache key given
+// apart from the path: check, when not nil, sees every body before it is
+// returned or stored. A fetched body it rejects is an error and is not cached;
+// a cached one it rejects (whoever stored it) is a miss, so Kitsu is asked
+// again.
+func (c *Client) getBodyChecked(ctx context.Context, key, path string, ttl time.Duration, check func([]byte) error) (body []byte, fromCache bool, err error) {
+	if body, ok, _ := c.cache.GetContext(ctx, key); ok && (check == nil || check(body) == nil) {
 		return body, true, nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
@@ -93,6 +109,9 @@ func (c *Client) getBody(ctx context.Context, path string, ttl time.Duration) (b
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, false, fmt.Errorf("kitsu API returned status %d: %w", resp.StatusCode, ErrNotFound)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, false, fmt.Errorf("kitsu API returned status %d", resp.StatusCode)
 	}
@@ -100,7 +119,12 @@ func (c *Client) getBody(ctx context.Context, path string, ttl time.Duration) (b
 	if err != nil {
 		return nil, false, err
 	}
-	c.cache.Put(path, body, ttl)
+	if check != nil {
+		if err := check(body); err != nil {
+			return nil, false, fmt.Errorf("invalid kitsu API response: %w", err)
+		}
+	}
+	_ = c.cache.PutContext(ctx, key, body, ttl) // a failed store loses only the cache entry
 	return body, false, nil
 }
 
@@ -281,6 +305,95 @@ func (c *Client) GetAnimeMeta(ctx context.Context, kitsuID string) (*AnimeMeta, 
 		AgeRating:      strings.TrimSpace(attr.AgeRating),
 		Nsfw:           attr.Nsfw,
 	}, nil
+}
+
+// Rating is what one anime record says about its audience, read for a
+// decision that gates content (GetAnimeRating).
+type Rating struct {
+	// AgeRating is Kitsu's ageRating label, "" when Unrated.
+	AgeRating string
+	// Unrated is Kitsu's null ageRating: the record has no rating.
+	Unrated bool
+	Nsfw    bool
+}
+
+// GetAnimeRating reads one anime record's rating strictly. The body must be
+// one JSON object, with no field twice and well-formed Unicode
+// (certification.ParseStrictJSON), whose data is the anime kitsuID asked for
+// (id as the string Kitsu sends, type "anime"), with attributes that carry
+// nsfw as a bool and ageRating as a string or null. Kitsu sends both fields
+// on every record, null for a title without a rating, so null is the only
+// "unrated"; a missing field is an incomplete answer, not that one. Anything
+// else is an error: such a body is never cached, and a cached body that
+// fails the check is a miss, so Kitsu is asked again. A label outside Kitsu's
+// enum is returned as it is: it is an answer, which the caller cannot place.
+//
+// The record is cached under its own key ("rating" + path), which
+// GetAnimeMeta and the other display reads never write, so a display read
+// that answers late cannot replace the rating a decision was made on; and
+// reads of one record run one at a time (metacache Exclusive), so neither can
+// another rating read.
+func (c *Client) GetAnimeRating(ctx context.Context, kitsuID string) (Rating, error) {
+	kitsuID = strings.TrimSpace(kitsuID)
+	if kitsuID == "" {
+		return Rating{}, fmt.Errorf("empty kitsu id")
+	}
+	var out Rating
+	check := func(body []byte) error {
+		r, err := parseRating(body, kitsuID)
+		if err == nil {
+			out = r
+		}
+		return err
+	}
+	path := "/anime/" + kitsuID
+	err := c.cache.Exclusive(ctx, "rating"+path, func() error {
+		_, _, err := c.getBodyChecked(ctx, "rating"+path, path, detailsCacheTTL, check)
+		return err
+	})
+	if err != nil {
+		return Rating{}, err
+	}
+	return out, nil
+}
+
+// parseRating is GetAnimeRating's check of one body.
+func parseRating(body []byte, kitsuID string) (Rating, error) {
+	parsed, err := certification.ParseStrictJSON(body)
+	if err != nil {
+		return Rating{}, err
+	}
+	root, _ := parsed.(map[string]any)
+	data, ok := root["data"].(map[string]any)
+	if !ok {
+		return Rating{}, errors.New("no anime record")
+	}
+	if id, _ := data["id"].(string); id != kitsuID {
+		return Rating{}, fmt.Errorf("answer for anime %v, not %s", data["id"], kitsuID)
+	}
+	if kind, _ := data["type"].(string); kind != "anime" {
+		return Rating{}, fmt.Errorf("record type %v, not anime", data["type"])
+	}
+	attrs, ok := data["attributes"].(map[string]any)
+	if !ok {
+		return Rating{}, errors.New("no attributes")
+	}
+	nsfw, ok := attrs["nsfw"].(bool)
+	if !ok {
+		return Rating{}, errors.New(`"nsfw" is not a bool`)
+	}
+	label, present := attrs["ageRating"]
+	switch v := label.(type) {
+	case string:
+		return Rating{AgeRating: v, Nsfw: nsfw}, nil
+	case nil:
+		if present {
+			return Rating{Unrated: true, Nsfw: nsfw}, nil
+		}
+		return Rating{}, errors.New(`no "ageRating"`)
+	default:
+		return Rating{}, errors.New(`"ageRating" is not a string or null`)
+	}
 }
 
 // EpisodeInfo is one episode from the Kitsu episodes endpoint. Number is the

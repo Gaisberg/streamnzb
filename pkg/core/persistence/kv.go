@@ -1,6 +1,7 @@
 package persistence
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -12,7 +13,11 @@ import (
 )
 
 func setKV(c *connRef, key string, value []byte) error {
-	_, err := c.Exec(`
+	return setKVContext(context.Background(), c, key, value)
+}
+
+func setKVContext(ctx context.Context, c *connRef, key string, value []byte) error {
+	_, err := c.ExecContext(ctx, `
 		INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?)
 		ON CONFLICT(key) DO UPDATE SET
 			value = excluded.value,
@@ -22,8 +27,12 @@ func setKV(c *connRef, key string, value []byte) error {
 }
 
 func getKV(c *connRef, key string) ([]byte, bool, error) {
+	return getKVContext(context.Background(), c, key)
+}
+
+func getKVContext(ctx context.Context, c *connRef, key string) ([]byte, bool, error) {
 	var value []byte
-	err := c.QueryRow("SELECT value FROM kv WHERE key = ?", key).Scan(&value)
+	err := c.QueryRowContext(ctx, "SELECT value FROM kv WHERE key = ?", key).Scan(&value)
 	if err == sql.ErrNoRows {
 		return nil, false, nil
 	}

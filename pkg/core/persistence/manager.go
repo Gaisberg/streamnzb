@@ -74,7 +74,7 @@ type StateManager struct {
 	animeMappings   *AnimeMappingStore
 	metadataCache   *MetadataCacheStore
 	jellyfinPlay    *JellyfinPlaystateStore
-	mu              sync.RWMutex
+	mu              stateLock
 	saveTimer       *time.Timer
 	saveMu          sync.Mutex
 	// gen names the database the write handle points at: unique in the
@@ -585,8 +585,16 @@ func boolToInt(v bool) int {
 }
 
 func (m *StateManager) Get(key string, target interface{}) (bool, error) {
-	m.mu.RLock()
-	value, ok, err := getKV(m.db, key)
+	return m.GetContext(context.Background(), key, target)
+}
+
+// GetContext is Get bounded by ctx: the wait for the manager's lock as well as
+// the database read, so a writer stuck on the database does not hold it here.
+func (m *StateManager) GetContext(ctx context.Context, key string, target interface{}) (bool, error) {
+	if err := m.mu.RLockContext(ctx); err != nil {
+		return false, err
+	}
+	value, ok, err := getKVContext(ctx, m.db, key)
 	m.mu.RUnlock()
 	if err != nil {
 		return false, err
@@ -601,7 +609,15 @@ func (m *StateManager) Get(key string, target interface{}) (bool, error) {
 }
 
 func (m *StateManager) withWriteLock(fn func(*connRef) error) error {
-	m.mu.Lock()
+	return m.withWriteLockContext(context.Background(), fn)
+}
+
+// withWriteLockContext is withWriteLock for a caller that stops waiting for
+// the lock when ctx ends.
+func (m *StateManager) withWriteLockContext(ctx context.Context, fn func(*connRef) error) error {
+	if err := m.mu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer m.mu.Unlock()
 	return fn(m.wdb)
 }
@@ -637,12 +653,17 @@ func (m *StateManager) execIfGen(gen int64, query string, args ...any) (applied 
 }
 
 func (m *StateManager) Set(key string, value interface{}) error {
+	return m.SetContext(context.Background(), key, value)
+}
+
+// SetContext is Set bounded by ctx, the wait for the manager's lock included.
+func (m *StateManager) SetContext(ctx context.Context, key string, value interface{}) error {
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	err = m.withWriteLock(func(c *connRef) error {
-		return setKV(c, key, raw)
+	err = m.withWriteLockContext(ctx, func(c *connRef) error {
+		return setKVContext(ctx, c, key, raw)
 	})
 	if err != nil {
 		return err

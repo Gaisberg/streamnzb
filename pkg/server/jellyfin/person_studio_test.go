@@ -37,6 +37,11 @@ func (c *countingCatalog) Genres(s *auth.Stream, contentType string) ([]stremio.
 	return c.inner.Genres(s, contentType)
 }
 
+func (c *countingCatalog) VerifiedGenres(ctx context.Context, s *auth.Stream, contentType string) ([]stremio.Genre, error) {
+	c.n.Add(1)
+	return c.inner.VerifiedGenres(ctx, s, contentType)
+}
+
 func (c *countingCatalog) Catalog(ctx context.Context, s *auth.Stream, catalogID, contentType, search string, skip int) ([]stremio.MetaPreview, error) {
 	c.n.Add(1)
 	return c.inner.Catalog(ctx, s, catalogID, contentType, search, skip)
@@ -312,4 +317,9 @@ func TestItemsPersonAndStudioDuplicateKeys(t *testing.T) {
 			}
 		}
 	}
+}
+
+func (c *countingCatalog) Filmography(ctx context.Context, s *auth.Stream, tmdbID int, movies, series bool) ([]stremio.MetaPreview, error) {
+	c.n.Add(1)
+	return c.inner.Filmography(ctx, s, tmdbID, movies, series)
 }

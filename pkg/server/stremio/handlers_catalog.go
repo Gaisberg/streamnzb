@@ -1200,41 +1200,50 @@ func (s *Server) tmdbCatalog(_ context.Context, def CatalogDef, req catalogReque
 	previews := make([]MetaPreview, 0, len(resp.Results))
 	ids := s.resolveIMDbIDs(mediaType, resp.Results)
 	for i, res := range resp.Results {
-		name := res.Title
-		if name == "" {
-			name = res.Name
-		}
-		if name == "" {
-			continue
-		}
 		// tt ids keep catalog rows playable by any other stream addon the
 		// user has installed; tmdb: is the fallback our own handlers accept.
 		id := ids[i]
 		if id == "" {
 			id = fmt.Sprintf("tmdb:%d", res.ID)
 		}
-		preview := MetaPreview{ID: id, Type: def.Type, Name: name, Description: res.Overview, GenreIDs: res.GenreIDs}
-		if date := res.ReleaseDate; date != "" || res.FirstAirDate != "" {
-			if date == "" {
-				date = res.FirstAirDate
-			}
-			preview.released = date
-			if len(date) >= 4 {
-				preview.ReleaseInfo = date[:4]
-			}
+		if preview, ok := tmdbPreview(def.Type, id, res); ok {
+			previews = append(previews, preview)
 		}
-		if res.VoteAverage > 0 {
-			preview.IMDBRating = fmt.Sprintf("%.1f", res.VoteAverage)
-		}
-		if res.PosterPath != "" {
-			preview.Poster = tmdbPosterURL + res.PosterPath
-		}
-		if res.BackdropPath != "" {
-			preview.Background = tmdbBackdropURL + res.BackdropPath
-		}
-		previews = append(previews, preview)
 	}
 	return previews, nil
+}
+
+// tmdbPreview is the catalog row of one TMDB listing result under id, false
+// for a result with no name. The catalogs and a person's filmography share it,
+// so a title reads the same wherever it is listed.
+func tmdbPreview(contentType, id string, res tmdb.SearchMultiResult) (MetaPreview, bool) {
+	name := res.Title
+	if name == "" {
+		name = res.Name
+	}
+	if name == "" {
+		return MetaPreview{}, false
+	}
+	preview := MetaPreview{ID: id, Type: contentType, Name: name, Description: res.Overview, GenreIDs: res.GenreIDs}
+	if date := res.ReleaseDate; date != "" || res.FirstAirDate != "" {
+		if date == "" {
+			date = res.FirstAirDate
+		}
+		preview.released = date
+		if len(date) >= 4 {
+			preview.ReleaseInfo = date[:4]
+		}
+	}
+	if res.VoteAverage > 0 {
+		preview.IMDBRating = fmt.Sprintf("%.1f", res.VoteAverage)
+	}
+	if res.PosterPath != "" {
+		preview.Poster = tmdbPosterURL + res.PosterPath
+	}
+	if res.BackdropPath != "" {
+		preview.Background = tmdbBackdropURL + res.BackdropPath
+	}
+	return preview, true
 }
 
 // resolveIMDbIDs fans out external-id lookups for one catalog page, bounded to

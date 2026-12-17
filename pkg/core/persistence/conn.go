@@ -50,18 +50,30 @@ func (r *connRef) dialect() Dialect { return r.ptr.Load().dialect }
 func (r *connRef) pool() *sql.DB { return r.ptr.Load().db }
 
 func (r *connRef) Exec(query string, args ...any) (sql.Result, error) {
+	return r.ExecContext(context.Background(), query, args...)
+}
+
+func (r *connRef) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	c := r.ptr.Load()
-	return c.db.Exec(c.dialect.Rebind(query), args...)
+	return c.db.ExecContext(ctx, c.dialect.Rebind(query), args...)
 }
 
 func (r *connRef) Query(query string, args ...any) (*sql.Rows, error) {
+	return r.QueryContext(context.Background(), query, args...)
+}
+
+func (r *connRef) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	c := r.ptr.Load()
-	return c.db.Query(c.dialect.Rebind(query), args...)
+	return c.db.QueryContext(ctx, c.dialect.Rebind(query), args...)
 }
 
 func (r *connRef) QueryRow(query string, args ...any) *sql.Row {
+	return r.QueryRowContext(context.Background(), query, args...)
+}
+
+func (r *connRef) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
 	c := r.ptr.Load()
-	return c.db.QueryRow(c.dialect.Rebind(query), args...)
+	return c.db.QueryRowContext(ctx, c.dialect.Rebind(query), args...)
 }
 
 func (r *connRef) Begin() (*txn, error) {

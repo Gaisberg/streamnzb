@@ -11,6 +11,7 @@ import (
 
 	"streamnzb/pkg/core/config"
 	"streamnzb/pkg/search/query"
+	"streamnzb/pkg/services/metadata/certification"
 	"streamnzb/pkg/services/metadata/kitsu"
 )
 
@@ -198,18 +199,29 @@ func TestKidsAnimeListingTightensWithCap(t *testing.T) {
 	}
 }
 
-func TestResolveSearchCertificationKitsuInline(t *testing.T) {
+func TestResolveSearchCertificationNeedsAVerifiedAnimeRating(t *testing.T) {
 	srv := &Server{}
+	cap := certification.Cap{MaxAge: 18}
+	// The display record's rating is not evidence: with no source to read the
+	// rating from, the anime is unavailable, which blocks.
 	params := &query.SearchParams{Metadata: &query.ResolvedSearchMetadata{
-		KitsuDetails: &kitsu.AnimeDetails{AgeRating: "R18"},
+		KitsuDetails: &kitsu.AnimeDetails{ID: "1", AgeRating: "G"},
 	}}
-	age, known := srv.resolveSearchCertification("anime", params)
-	if !known || age != 18 {
-		t.Fatalf("kitsu inline cert = (%d, %v), want (18, true)", age, known)
+	ev, err := srv.resolveSearchCertification(context.Background(), nil, "anime", params)
+	if err != nil || ev.decide(cap) != certUnavailable {
+		t.Fatalf("inline-only anime = %v, %v; want unavailable", ev.decide(cap), err)
 	}
-	// No metadata at all: unknown.
-	if _, known := srv.resolveSearchCertification("movie", &query.SearchParams{}); known {
-		t.Error("no ids must resolve to unknown")
+	// An anime record with no Kitsu id is still an anime: never judged by the
+	// TMDB or TVDB ids beside it.
+	params = &query.SearchParams{Metadata: &query.ResolvedSearchMetadata{KitsuDetails: &kitsu.AnimeDetails{AgeRating: "G"}}}
+	params.Req.TMDBID = "1"
+	if ev, err := srv.resolveSearchCertification(context.Background(), nil, "anime", params); err != nil || ev.decide(cap) != certUnavailable {
+		t.Fatalf("id-less anime = %v, %v; want unavailable", ev.decide(cap), err)
+	}
+	// No ids at all: one unknown rating, unrated.
+	ev, _ = srv.resolveSearchCertification(context.Background(), nil, "movie", &query.SearchParams{})
+	if ev.decide(cap) != certUnrated {
+		t.Errorf("no ids = %v, want unrated", ev.decide(cap))
 	}
 }
 

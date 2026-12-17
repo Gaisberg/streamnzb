@@ -63,7 +63,8 @@ stream never sees another's.
   blank when TMDB has none in that language. A person is looked up by
   `GET /Items/{personId}`, and by an authenticated primary-image or thumbnail
   request this server has no cached image for. A bulk `/Items?Ids=...` list
-  never looks one up, and nothing starts a search or lists a filmography.
+  never looks one up, and nothing starts a search. A person's filmography is
+  listed with `PersonIds` (below).
   Name-only credits (TVDB, Cinemeta) keep showing as before, photos included,
   but get no TMDB-backed person page. A title's metadata refresh replaces an
   older name-derived id only where TMDB identifies the person, and a link
@@ -407,15 +408,320 @@ stream never sees another's.
   scans that would lead nowhere.
 - **No live TV, no sync, no downloads, no plugins.** These are answered as
   empty rather than implemented.
-- **No person or studio filters.** A listing that names a person or a studio
-  (`PersonIds`, `Person`, `Studios` or `StudioIds` with any value other than
-  blank) answers an empty result with the requested `StartIndex`, whatever
-  else it asks for (`ParentId`, `Ids`, a search, favourites), instead of the
-  unfiltered library, and runs no catalog, metadata or play-state call. Person
-  pages carry no filmography and the metadata carries no studio, so there is
-  nothing to filter on, and an unfiltered answer would show unrelated
-  titles as a person's filmography. A blank or absent parameter changes
-  nothing, and `PersonTypes` alone is not a filter.
+- **Person filmography only, no studio filters.** `PersonIds` naming one
+  TMDB person (the id a title's cast and crew carry) lists that person's
+  movie and series credits, paged by `StartIndex` and `Limit` and narrowed by
+  `IncludeItemTypes`. A title is listed under the id the libraries serve it
+  with, its IMDb id, so it opens as the same item, with the same watched
+  state, favourite and resume position. Adult titles, and credits with no
+  IMDb id, are left out (never listed under a TMDB id), as are those TMDB has
+  no record of.
+  *Anime.* The IMDb id is looked up in the anime lists (the same Fribb list
+  the anime search and playback use). When exactly one Kitsu entry carries
+  it, the credit is listed as the item the Kitsu anime libraries serve: the
+  same GUID, a series (an anime film too, as the libraries show it, with its
+  one generated episode), so its watched state, favourite and resume
+  position are shared with the anime library's item. Its genres are not
+  TMDB's. When two or more entries share the IMDb id the credit is left out:
+  none of them is picked, and it is not listed under its IMDb id either.
+  When no entry carries it, it is listed under its IMDb id as before; the
+  lists are incomplete and keep one IMDb id per entry, so that is not proof
+  the title is not anime. Until the lists have been imported (shortly after
+  the first start), a filmography that reaches a title answers `502` rather
+  than list an anime under an id it may not keep; a database error is a
+  `502` as well, never "no entry". `IncludeItemTypes` names the types the
+  rows are served as: an anime film is in `Series`, not in `Movie`, so a
+  `Series` request looks at the person's movie credits too, after their
+  series credits (see "How much is looked at").
+  Under a maximum certification such an anime must pass TMDB's rating (read
+  first: a title it blocks costs no further lookup) and the rating of the page
+  it opens. That page follows the profile's anime sources (Settings →
+  Metadata) in their order, and the first that can serve it decides, by its
+  own rating, as the page and playback decide (all three also hold the title
+  to TMDB's rating of every TMDB record carrying the entry's IMDb id, a film
+  and a series alike: those TMDB's find returns and the one the anime lists
+  name, checked against the IMDb id; an IMDb id more than two records carry,
+  a listed record TMDB gives another IMDb id, or records that do not include
+  the credit, keep the title out); when TVDB serves it and the
+  profile names Kitsu too, a Kitsu rating over the cap still keeps it out (a
+  profile that names TVDB alone does not ask Kitsu). Kitsu cannot serve a title it
+  has no record of (`404`); TVDB cannot without a key, without a TVDB series
+  the anime lists map the entry to, or when it has no such series (`404`).
+  When no source the profile names can serve it, the page cannot be opened
+  and the title is not listed; Kitsu is not assumed as a fallback the profile
+  does not name. Kitsu's rating is judged as the anime libraries judge it,
+  from a record read strictly.
+  The record must be one JSON object, with no field twice and well-formed
+  Unicode, of the anime asked for (`data.id` the Kitsu id, `type` `anime`),
+  with `attributes` carrying `nsfw` as a boolean and `ageRating` as a string
+  or `null`. Kitsu sends both on every record, so `null` is the only
+  "unrated", and only it follows the profile's "allow unrated"; a label
+  outside Kitsu's `G`, `PG`, `R`, `R18` (an empty one included) is an answer
+  that cannot be placed, and leaves the title out. A Kitsu read that fails
+  (other than its `404`),
+  or a record that is missing a field, has `attributes` or `data` null,
+  repeats a field, is not valid JSON or answers for another record, ends the
+  request (`502`) whatever the profile allows, so an incomplete record can
+  never list a title as unrated. Kitsu's answer is cached under a key of its
+  own, which the anime pages' reads of the same record never write, so a page
+  read that answers late cannot replace the rating; reads of one record's
+  rating run one at a time, so neither can another rating read. A cached
+  record that fails this check is ignored and read again, and one that fails
+  is never cached.
+  When TVDB serves the page (TMDB `PG` and Kitsu `G` pass a cap of 13, but
+  with TVDB first, TVDB `TV-MA` leaves the title out), its rating is judged
+  as the TVDB page judges it, from `/series/{id}/extended` read strictly:
+  status `success`, the series asked for, and `contentRatings` present, each rating with a name
+  and a country. `contentRatings` empty or `null` is TVDB's "unrated" and
+  follows "allow unrated"; a missing or damaged field, another record, or a
+  failed read ends the request (`502`). The TVDB rating is cached apart from
+  the TVDB pages' reads, under a key that also names the endpoint and API key
+  as a digest, and a request that rests on it ends with an error, as for a
+  TMDB change, when the TVDB key or endpoint changes while it runs. Waiting
+  for TVDB's login, and the login itself, end with the request.
+  The stream's maximum certification applies as it does to a library: a
+  credit over it is left out, and one TMDB has no certification for is left
+  out unless the profile allows unrated titles. A certification that could
+  not be read is not "unrated": it ends the request (below), whatever the
+  profile allows, and each certification is read before the credit's IMDb id.
+  Only an answer that is a complete list of ratings, an empty one included,
+  says a title is unrated. `null`, `{}`, a missing or null `results`, an entry
+  that is not an object, a country whose `release_dates` (movies) or `rating`
+  (series) is missing or null, a `certification` that is not a string, a field
+  that appears twice (in any casing, so a later empty rating cannot erase a
+  restrictive one), or anything after the JSON value is not an answer. It
+  ends the request the way a timeout does and is kept nowhere. Text that is not well-formed Unicode is not an answer either: bytes that
+  are not UTF-8, or a `\u` escape of a surrogate that is not half of a pair,
+  which a JSON decoder would silently turn into a character no rating table
+  knows (so `R` could read as unrecognized); correctly encoded Unicode is kept
+  as it is. The genre lists the rows are named from are read strictly too (a
+  list of genres with a whole-number id and a name, an empty list included),
+  and a malformed one is a `502`; it is never cached, and a copy an earlier
+  run cached that is not one is ignored and replaced by the next valid
+  answer. So are the person's credits and each title's external ids. The
+  credits must be the person's (`id`), with a `cast` and a `crew` list (empty
+  is fine, missing or `null` is not) of objects that each have a whole-number
+  `id` and a `media_type` string (an `adult` that is there must be a
+  boolean; other display fields may be missing or `null`); a credit whose id
+  is not positive, or whose type is not a movie or a series, is simply not
+  listed. So `{}` is a `502`, never an empty filmography. External ids must
+  be the title's (`id`) and carry `imdb_id`: a well-formed IMDb id, or `null`
+  or `""`, which is TMDB saying there is none and leaves the title out; a
+  missing or malformed `imdb_id` is a `502`, not "no IMDb id". A `404` is
+  still "no such record". Only the filmography reads these answers this way: the catalogs and
+  the playback gate read a title's certification, and every other Jellyfin
+  route (`/Genres`, `/Genres/{name}`, `/Items/Filters`, library listings)
+  reads the genre lists, as they always did, through the response cache, so
+  an unrelated property that appears twice in TMDB's answer does not make
+  them take a restrictive rating for "none", and a list with one entry that
+  is not a genre still names the others. The response cache is the one it
+  always was: the latest write to a key stands, written to memory first and
+  the database second, so a write that is slow in the database cannot put an
+  older body over a newer one in memory. It does not make the two layers one
+  value: concurrent writers of one key can leave the database holding another
+  body than memory until the entry expires, which is why no TMDB
+  certification decision reads it. The answers the filmography reads
+  strictly (credits, external ids, genre lists) are cached under keys that
+  also name their TMDB source, the endpoint and token as a digest (never the
+  token itself), so after the token or endpoint changes they are read again
+  from the new source and never served from the old one, while a reload that
+  keeps both reuses them. Entries cached before this, and the catalogs'
+  lenient reads, keep their shared path-only keys. Kitsu and TVDB ratings
+  are cached under their own `rating/` keys, as described above.
+
+  *The certification authority.* The filmography does not read a
+  certification through the metadata cache at all. A small authority owned by
+  the server (memory only, no database, so a failing database cannot change an
+  answer) reads it from TMDB with an uncached, strict request and keeps only
+  what was learned, the age and whether there is one, never a stream's
+  decision about it: each stream applies its own cap and its own "allow
+  unrated" setting to the same kept answer, so one read serves them all. An
+  entry is kept for 12 hours when TMDB has a rating and for 1 hour when it has
+  none (the answer that becomes wrong when a rating is added, and the one that
+  lets a title through where unrated ones are allowed), counted from the read,
+  on a clock that does not run back. Movies and series are separate titles
+  (their numbers overlap) and each belongs to the TMDB source it was read from.
+  Rules it keeps:
+
+  - One read per title at a time: requests for a title in flight join it; titles
+    are read in parallel, up to 32 reads in the whole process. At that ceiling
+    a title not already being read is refused (the request answers `502`, as
+    for any failed certification) rather than queued; one already being read
+    can still be joined by a request that is still there.
+  - A read has its own 15-second deadline and belongs to no request: one
+    request leaving does not stop the others waiting for it. A request that
+    has ended starts no read and is never answered "unrated": its context is
+    checked where the read would be reserved, so one that ends between its
+    first check and its admission reserves nothing. A read whose own deadline
+    (or the server's shutdown) has passed by the time its answer arrives
+    publishes nothing, however valid the answer; its waiters are told the
+    deadline passed. Whatever ends a read gives its slot back once.
+  - A request that waited for a read uses what the authority holds when it
+    wakes, not what that read returned: an entry that expired, was pushed out
+    (at most 20,000 are kept; expired ones go first) or was replaced by a newer
+    answer meanwhile is not used for a decision, so a request that waited
+    never lists a title on an answer the authority no longer stands behind.
+    Nothing is answered from an expired entry; it is read again.
+  - A failed or invalid read is every waiter's error and is kept by no one; it
+    is never "unrated".
+  - Nothing is ordered by time: reads of a title never overlap, so none can
+    overwrite a newer one, and the clock moving (or two answers carrying the
+    same time) changes nothing.
+  - Stopping the server cancels every read in progress and admits no new one.
+
+  *When the TMDB source changes.* The authority belongs to the server, not to
+  the settings snapshot a reload replaces, so a settings reload that keeps the
+  TMDB source keeps what it has learned: editing a metadata profile, changing
+  an unrelated setting, or rebuilding the client from the same endpoint and
+  token changes nothing. A reload that changes the TMDB token or endpoint, or
+  removes TMDB, starts a new epoch: everything read in the old one is dropped,
+  a read of it still in progress is cancelled and its result thrown away.
+  Two things are kept apart: the source's identity (a digest of the endpoint
+  and the token, which reveals neither; neither is logged or used as a key)
+  and its epoch, a number that advances at every actual change and is never
+  reused. A source that leaves and comes back (A to B to A, A to none to A)
+  is a new epoch with an old identity, so a request cannot tell the difference
+  by comparing digests; it does not need to.
+
+  A filmography takes its epoch together with its runtime snapshot, in one
+  look, and does not exchange it: not for a newer epoch, and not for one with
+  the same digest. It requires the epoch to be current when it asks for each
+  certification (before reading the cached answer or joining a read), when the
+  read it waited for finishes, before applying the profile's certification cap
+  to the answer, before and after each identity lookup, after the credits are
+  read and as the rows are returned. At each of those a retired epoch is an
+  error (`502`), never an empty or an unrated success: a title is not listed
+  because a source that has since been retired said it was unrated. The same
+  holds for "no such person": TMDB's 404 for the credits is believed only if
+  the request is still wanted and its epoch is current, otherwise it is an
+  error (a deadline or a cancellation is that error, never "unknown person").
+  The Jellyfin layer makes the same check once more just before it writes the
+  page, after the rows' genre names are read, for every answer the provider
+  had a say in: a list, and equally an empty page for an unknown person or a
+  stream without metadata. What that guarantees is precise: a page is written
+  only if, at the instant of that last check, the rows' source epoch was
+  current. A request the filmography does not support is answered, empty,
+  before any backend is asked, and has nothing to check. A page that is
+  already being written when the source changes has been committed, and no
+  check can recall it; the gap between the last look and the first byte is as
+  short as the handler can make it, not zero.
+
+  *What is not guaranteed.* A rating TMDB changes is seen after the entry
+  expires, up to 12 hours (1 for an unrated title) later; that staleness is the
+  provider's, bounded by those times, and is separate from the authority's own
+  guarantee that it never uses an answer it knows was replaced. Several
+  StreamNZB processes do not share the authority; each reads its own.
+
+  *One runtime per request.* A filmography reads the credits, every
+  certification and every identity from the TMDB client and configuration it
+  began with, and a title's certification is never read from a runtime with no
+  TMDB (which would look unrated); a missing client is an error. A reload that
+  keeps the TMDB source lets the request finish as it was; one that changes it
+  ends the request as above.
+
+  *How much is looked at.* A person's eligible credits are their movies and
+  series (as `IncludeItemTypes` asks; `Series` alone counts movies too, for
+  anime films), each title once, named, not adult. The 60 most popular are the
+  candidates, the only ones tried; the rest are never listed. For `Series`
+  alone, series credits come first: the most popular series fill the 60, and
+  movie credits (which list only when they are anime films) take the places
+  left, so popular films cannot push every series out. The rows keep the
+  popularity order. `Movie` alone, and `Movie,Series`, choose by popularity
+  alone, as before. A candidate
+  costs at most two TMDB reads (its certification, only under a cap, then its
+  IMDb id), two indexed queries of the local anime lists, and, only under a
+  cap and only for a title mapped to one Kitsu entry, the rating of the anime
+  sources: one Kitsu and one TVDB read at most (with TVDB first, Kitsu is read
+  too when the profile names it, for its restriction), and TMDB's records for
+  its IMDb id: one find, then one more read at most, the rating of a second
+  record or a check of the record the anime lists name when find does not
+  return it (the credit's own rating and ids are already read; a title that
+  needs more is left out); at most
+  8 candidates (workers) at a time per request. A cold request without a cap
+  makes at most 61 provider reads; under a cap at most 241 when the profile
+  names one anime source, or Kitsu first serves the title, and no TMDB read
+  follows the find (1 for the credits, and 4 for each of the 60, the rating
+  reads within the same 8 workers), and 361 at most (6 for each), not
+  counting a TVDB login when its token has expired, and it returns at most
+  60 rows: the candidates that resolve.
+  Naming the rows' genres can add the movie and the series genre lists, 243
+  reads in all along the whole Jellyfin path. Those are logical reads:
+  answers TMDB and Kitsu have given are served from the response cache, in
+  memory or persisted, and cost no request. The request and its rows' genre names run
+  under one 20-second deadline (the credit and identity reads within it get
+  15); when the client leaves or a deadline passes, nothing further is read,
+  including a wait for the cache's database, and the answer is an error.
+
+  *Errors and paging.* A candidate is left out only on a definitive answer
+  (no record, no IMDb id, over the certification, an IMDb id several anime
+  entries share, or a type the request did not ask for). A timeout, an HTTP error,
+  an answer that does not decode, or the request ending, on any read, answers
+  `502` and lists nothing: the first failure stops the candidates not yet
+  started, nothing is retried within the request, and a failed read is not
+  cached, so asking again repeats only what is missing. So does a genre list
+  that cannot be read when the rows are named: a row without its genres is
+  not the person's filmography. A `200` is therefore never thinned by a
+  transient fault, and it is the same on every page while TMDB's cached
+  answers are. It is not stable beyond that: when a cached answer expires and
+  TMDB's has changed (a popularity, a new credit), when a title TMDB had no
+  record or IMDb id for gains one, or when the cache lost an entry, the set
+  can differ from one request to the next, and pages requested across that
+  change can repeat or skip a title; the server keeps nothing that would hold
+  it still. An unknown person, or a stream without metadata, answers an empty
+  list.
+
+  *What it is not.* Credits are not checked against a library's rows: the
+  server keeps no index of what a library holds. A title can appear here that
+  no library of the stream lists, library rows without a poster are hidden
+  (the profile's "hide incomplete" setting) but credits without one are not.
+  Identity is shared with the anime libraries only for titles the anime lists
+  map to exactly one Kitsu entry. An anime the lists do not map by its IMDb
+  id is listed under that IMDb id while an anime library serves it under its
+  Kitsu id: two items. And the TMDB movie and series libraries do not consult
+  the anime lists, so a mapped anime film the TMDB movie library lists under
+  its IMDb id (as a movie) is a different item from the filmography's (and
+  the anime library's) Kitsu series.
+
+  *Which requests it answers.* The parameters are a closed list: `PersonIds`,
+  `IncludeItemTypes`, `StartIndex` and `Limit`, which it implements; `api_key`,
+  `apikey`, `UserId`, `Fields`, `EnableUserData`, `EnableImages`,
+  `EnableImageTypes`, `ImageTypeLimit`, `EnableTotalRecordCount` and
+  `Recursive`, which only shape the answer; `SortBy` and `SortOrder`, which
+  are accepted and ignored (the set is returned in popularity order, so a
+  client that sorts by name sees it unsorted); and `IsMissing=false`,
+  `ExcludeLocationTypes=Virtual` and `CollapseBoxSetItems=false`, whose only
+  accepted value is one the credits already satisfy. That is the request
+  Swiftfin's person page sends, and its `SortBy=Random&Limit=1` probe; no
+  other client's traffic has been looked at. Any other parameter with a value
+  (`IsMovie`, `MinWidth`, `AudioLanguages`, `PersonTypes`, `ExcludeItemTypes`,
+  `ParentId`, `Ids`, a search, `IsFavorite`, `IsPlayed`, `Filters`, a genre,
+  `Years`, an unknown name) is a selector the credits cannot apply, so the
+  request answers an empty result with the requested `StartIndex`; so do
+  `Person`, `Studios` and `StudioIds` (the metadata carries no studio), a
+  `PersonIds` that is malformed, a legacy name-derived id, or names more than
+  one person (any or all of them is not something to guess at), and a raw
+  query that does not parse and might have dropped one of those. A pair the
+  parser refused is judged by its key alone: a key that decodes is a filter
+  only if it is one (`Fields=productionstudio%zz` is a `Fields` parameter and
+  the listing goes on), and a key that does not decode (`Pers%zzonIds`), or a
+  `;`-joined or percent-encoded name that decodes to a filter, is answered
+  empty. None of these runs a catalog, metadata or play-state call. Every
+  occurrence of a parameter counts, in any casing and spelling, so a blank
+  first value hides nothing; a blank or absent parameter changes nothing.
+  A parameter name is read for these filters in one place, for choosing the
+  listing and for the filmography alike: names are ASCII, in any casing and
+  percent-encoding (`%50ersonIds` is `PersonIds`). A name that is not ASCII but
+  that case-folds to one of them (`PerſonIds` with the long s) is never taken
+  for the filter and never an ordinary listing either: it names a filter this
+  server cannot honour, so the answer is empty. Other non-ASCII names are
+  ordinary unknown parameters.
+  Repeated `StartIndex` or `Limit` values, in any casing, must all say the
+  same number (`1`, `01` and ` 1` do); two that differ answer empty from the
+  start of the list instead of one of them, which would depend on the order
+  the server read them in. Other listings keep their paging as it was. A client that sends a parameter outside
+  the list gets an empty page rather than a wider one, and the list grows when
+  a client's request shows a parameter that is harmless. Requests that name no
+  person are unaffected.
 
 ## Failover
 

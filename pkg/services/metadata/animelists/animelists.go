@@ -334,6 +334,30 @@ func (s *Store) LookupTVDB(tvdbID string) (*Mapping, bool) {
 	return mappingFromRow(row), true
 }
 
+// ErrNotReady is LookupIMDb's answer while no list has been imported.
+var ErrNotReady = persistence.ErrAnimeMappingsNotReady
+
+// LookupIMDb resolves an IMDb id to the one entry that carries it. matches is
+// how many entries do, counted to two: 0 is a miss of an imported list, 1 the
+// entry, 2 two or more, of which none is chosen. A list not imported yet
+// (ErrNotReady), a database failure and ctx ending are errors, never a miss.
+//
+// A miss does not say the title is not anime: the import keeps only the first
+// IMDb id of an entry, and the source list is incomplete.
+func (s *Store) LookupIMDb(ctx context.Context, imdbID string) (mapping *Mapping, matches int, err error) {
+	if s == nil {
+		return nil, 0, ErrNotReady
+	}
+	rows, err := s.mappings.LookupIMDb(ctx, imdbID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(rows) != 1 {
+		return nil, len(rows), nil
+	}
+	return mappingFromRow(&rows[0]), 1, nil
+}
+
 func mappingFromRow(row *persistence.AnimeMapping) *Mapping {
 	return &Mapping{
 		KitsuID:       row.KitsuID,

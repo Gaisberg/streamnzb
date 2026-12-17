@@ -96,6 +96,16 @@ type Server struct {
 	stopCh   chan struct{}
 	stopOnce sync.Once
 
+	// certs answers a title's certification for the requests that must not
+	// list one they cannot vouch for. It is the Server's own, not a part of
+	// the runtime Reload replaces, so it survives a reload that keeps the TMDB
+	// source (certification_authority.go).
+	certs certAuthority
+
+	// filmographyStage, when set (tests only), runs at the named points of a
+	// filmography ("certified", "identified", "complete") on the worker that reached them.
+	filmographyStage func(stage string)
+
 	// beforeSessionStartup, when set (tests only), runs just before a play
 	// request registers its startup on sess.
 	beforeSessionStartup func(sess *session.Session)
@@ -229,6 +239,8 @@ func NewServer(opts *ServerOptions) (*Server, error) {
 		}
 	}()
 
+	s.certs.setSource(opts.TMDBClient, opts.TVDBClient)
+
 	// Started once the constructor can no longer fail, so a rejected port does
 	// not leave goroutines behind on a Server nobody holds.
 	go s.searchCacheJanitor()
@@ -272,6 +284,7 @@ func clearSyncMap(m *sync.Map) int {
 // NewServer, and safe to call more than once.
 func (s *Server) Shutdown() {
 	s.stopOnce.Do(func() {
+		s.certs.close()
 		if s.stopCh != nil {
 			close(s.stopCh)
 		}
@@ -468,6 +481,7 @@ func (s *Server) Reload(opts *ServerOptions) {
 	}
 	s.availNZBIndexerHosts = opts.AvailNZBIndexerHosts
 	s.tmdbClient = opts.TMDBClient
+	s.certs.setSource(opts.TMDBClient, opts.TVDBClient)
 	s.tvdbClient = opts.TVDBClient
 	s.simklClients = opts.SimklClients
 	s.mdblistClients = opts.MDBListClients

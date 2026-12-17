@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"streamnzb/pkg/auth"
 	"streamnzb/pkg/core/logger"
@@ -62,10 +64,17 @@ type Catalog interface {
 	EnabledCatalogs(stream *auth.Stream) ([]stremio.CatalogDef, error)
 	SearchCatalogs(stream *auth.Stream) []stremio.CatalogDef
 	Genres(stream *auth.Stream, contentType string) ([]stremio.Genre, error)
+	// VerifiedGenres is Genres for a listing that names its rows with them
+	// (a person's filmography): a damaged list is an error, and the read ends
+	// with ctx.
+	VerifiedGenres(ctx context.Context, stream *auth.Stream, contentType string) ([]stremio.Genre, error)
 	Catalog(ctx context.Context, stream *auth.Stream, catalogID, contentType, search string, skip int) ([]stremio.MetaPreview, error)
 	Meta(ctx context.Context, stream *auth.Stream, contentType, id string) (*stremio.MetaObject, error)
 	// Person reads a TMDB person; stremio.ErrPersonNotFound when there is none.
 	Person(stream *auth.Stream, tmdbID int) (*stremio.PersonDetails, error)
+	// Filmography lists a TMDB person's credits of the asked content types as
+	// catalog rows; stremio.ErrPersonNotFound when there is no such person.
+	Filmography(ctx context.Context, stream *auth.Stream, tmdbID int, movies, series bool) ([]stremio.MetaPreview, error)
 	Playlist(ctx context.Context, stream *auth.Stream, contentType, id string) (*stremio.PlaylistView, error)
 	PlaylistCached(stream *auth.Stream, contentType, id string) (*stremio.PlaylistView, bool)
 	ServePlay(w http.ResponseWriter, r *http.Request, stream *auth.Stream, slotPath string, opts stremio.PlayServeOptions)
@@ -196,8 +205,22 @@ type request struct {
 	// namesIdentity is true when any occurrence of a person or studio filter
 	// (identityFilterKeys, any casing) holds more than whitespace.
 	namesIdentity bool
+	// namesOtherIdentity is true when a filter other than PersonIds (Person,
+	// Studios, StudioIds) is named too.
+	namesOtherIdentity bool
+	// values is every occurrence of every query parameter, as sent; query
+	// keeps one per key. malformed is true when the raw query did not parse,
+	// so some pair was dropped from both.
+	values    url.Values
+	malformed bool
 	// genres memoizes the genre lists by content type for this request.
-	genres map[string][]stremio.Genre
+	// verifiedGenres is true for a listing that cannot do without the names
+	// (a filmography): its lists are read verified, and genreErr is the first
+	// failure to read one, which it turns into an error. Any other listing
+	// reads them as it always did, and a failure leaves the rows unnamed.
+	genres         map[string][]stremio.Genre
+	verifiedGenres bool
+	genreErr       error
 	// prefixed holds the stored rows this request has read by item id prefix
 	// (prefixStates), by prefix.
 	prefixed map[string]map[string]persistence.JellyfinPlaystate
@@ -217,24 +240,143 @@ func parseRequest(r *http.Request) *request {
 		segs = segs[1:]
 	}
 	q := make(map[string]string)
-	named := false
-	for key, values := range r.URL.Query() {
+	// url.Values.Query would drop a malformed pair without a word, and with it
+	// maybe a filter; parse it here to know that happened.
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	rq := &request{Request: r, segs: segs, query: q, values: values, malformed: err != nil}
+	if err != nil && rawNamesIdentity(r.URL.RawQuery) {
+		rq.namesIdentity, rq.namesOtherIdentity = true, true
+	}
+	for key, values := range values {
+		kind := classifyIdentityKey(key)
 		key = strings.ToLower(key)
 		if len(values) > 0 {
 			q[key] = values[0]
 		}
 		// q keeps one value per key, so a blank first value or a blank
 		// spelling could hide a named filter. Look at every occurrence.
-		if slices.Contains(identityFilterKeys, key) && slices.ContainsFunc(values, func(v string) bool { return strings.TrimSpace(v) != "" }) {
-			named = true
+		if kind == notIdentity || !slices.ContainsFunc(values, func(v string) bool { return strings.TrimSpace(v) != "" }) {
+			continue
+		}
+		rq.namesIdentity = true
+		if kind != personIDsKey {
+			rq.namesOtherIdentity = true
 		}
 	}
-	return &request{Request: r, segs: segs, query: q, namesIdentity: named}
+	return rq
+}
+
+// rawNamesIdentity reports whether a pair of an unparseable raw query could be
+// a person or studio filter, so that the request is answered as naming one
+// rather than as the unfiltered listing the parser's surviving pairs ask for.
+// Only a pair's key says what it is, so only the key is read:
+//
+//   - a key that decodes (strictly, as the parser would have) is a filter
+//     when it is one, and is not otherwise, however malformed the value after
+//     it is: Fields=productionstudio%zz is a Fields parameter;
+//   - a key that cannot be decoded cannot be told from a filter, so it counts
+//     as one, conservatively: Pers%zzonIds.
+//
+// A pair the parser refused is read the way a lenient parser might, split at
+// the semicolons Go rejects (ASP.NET, which Jellyfin clients are written
+// against, does not split at them, and a proxy might), each piece's key read
+// in the same way. Pairs that parse are not looked at again. One pass; each
+// pair is scanned a constant number of times.
+func rawNamesIdentity(raw string) bool {
+	for raw != "" {
+		var pair string
+		pair, raw, _ = strings.Cut(raw, "&")
+		if _, err := url.ParseQuery(pair); err == nil {
+			continue
+		}
+		for pair != "" {
+			var piece string
+			piece, pair, _ = strings.Cut(pair, ";")
+			key, _, _ := strings.Cut(piece, "=")
+			decoded, err := url.QueryUnescape(key)
+			if err != nil || classifyIdentityKey(decoded) != notIdentity {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // identityFilterKeys are the person and studio filters of a listing, which
 // the server has no data to honour (see handleItems), lower-cased.
 var identityFilterKeys = []string{"personids", "person", "studios", "studioids"}
+
+// identityKey is what a query parameter's name says about person and studio
+// filters.
+type identityKey int
+
+const (
+	notIdentity identityKey = iota
+	// personIDsKey is PersonIds, in any ASCII casing.
+	personIDsKey
+	// otherIdentityKey is Person, Studios or StudioIds, in any ASCII casing.
+	otherIdentityKey
+	// aliasIdentityKey is a name that is not one of those in ASCII but that
+	// case-folds to one, as PerſonIds (long s) does. Nothing here binds it as
+	// the filter, but a lenient reader might, so it counts as naming a filter
+	// that this server cannot honour.
+	aliasIdentityKey
+)
+
+// classifyIdentityKey is the one place a parameter name is read for a person or
+// studio filter, for the dispatch to a listing and for the filmography's own
+// parsing alike, so the two cannot disagree. Names are ASCII; a name outside
+// ASCII is never taken for a filter, and is told apart from an unrelated one
+// only when case folding would make it one. Linear in the name.
+func classifyIdentityKey(key string) identityKey {
+	key = strings.TrimSpace(key)
+	switch asciiLower(key) {
+	case "personids":
+		return personIDsKey
+	case "person", "studios", "studioids":
+		return otherIdentityKey
+	}
+	if isASCII(key) {
+		return notIdentity
+	}
+	folded := strings.Map(func(r rune) rune { return unicode.ToLower(unicode.ToUpper(r)) }, key)
+	if slices.Contains(identityFilterKeys, folded) {
+		return aliasIdentityKey
+	}
+	return notIdentity
+}
+
+// asciiLower lower-cases the ASCII letters of s and nothing else: Jellyfin's
+// parameter names are ASCII, and Unicode case mapping would equate some
+// non-ASCII letters with them (the long s with s, the Kelvin sign with k).
+func asciiLower(s string) string {
+	upper := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			upper = true
+			break
+		}
+	}
+	if !upper {
+		return s
+	}
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
 
 func (rq *request) param(name string) string {
 	return strings.TrimSpace(rq.query[strings.ToLower(name)])

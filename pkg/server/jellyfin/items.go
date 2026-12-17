@@ -251,14 +251,20 @@ func (s *Server) handleVirtualFolders(w http.ResponseWriter, rq *request) {
 	writeJSON(w, http.StatusOK, folders)
 }
 
+// clampLimit is a listing's page size: the default for a missing or
+// non-positive one, and at most maxLimit.
+func clampLimit(limit int) int {
+	if limit <= 0 || limit > maxLimit {
+		return min(max(limit, defaultLimit), maxLimit)
+	}
+	return limit
+}
+
 // handleItems serves the listing route: a catalog's rows, a series' seasons
 // or episodes, a search, a lookup by ids, or the resumable set.
 func (s *Server) handleItems(w http.ResponseWriter, rq *request) {
 	start := max(rq.intParam("startIndex", 0), 0)
-	limit := rq.intParam("limit", defaultLimit)
-	if limit <= 0 || limit > maxLimit {
-		limit = min(max(limit, defaultLimit), maxLimit)
-	}
+	limit := clampLimit(rq.intParam("limit", defaultLimit))
 	include := rq.listParam("includeItemTypes")
 	filters := rq.listParam("filters")
 	// Likes are kept (SetLikes) but not filtered on, so the web client's
@@ -266,16 +272,16 @@ func (s *Server) handleItems(w http.ResponseWriter, rq *request) {
 	// below, not just a listing.
 	wantFavorites := rq.boolParam("isFavorite") || slices.Contains(filters, "isfavorite") || slices.Contains(filters, "isfavoriteorlikes")
 
-	// Person and studio filters have no data behind them: person ids are
-	// one-way hashes of a name, and the metadata carries no studio. Like an
-	// unknown genre, a request that names one matches nothing rather than
-	// everything, and costs no catalog, meta or play-state call. PersonTypes
-	// alone only narrows a person filter, so it does not count. parseRequest
-	// looked at every occurrence, so a blank duplicate cannot hide a name.
+	// A person filter is answered with the person's filmography only for one
+	// TMDB person id and nothing else that selects items. Every other person
+	// or studio filter has no data behind it (a legacy person id is a one-way
+	// hash of a name, the metadata carries no studio) and, like an unknown
+	// genre, matches nothing rather than everything, at no catalog, meta or
+	// play-state cost. PersonTypes alone only narrows a person filter, so it
+	// does not count. parseRequest looked at every occurrence, so a blank
+	// duplicate cannot hide a name.
 	if rq.namesIdentity {
-		result := emptyResult()
-		result.StartIndex = start
-		writeJSON(w, http.StatusOK, result)
+		s.handleFilmography(w, rq)
 		return
 	}
 

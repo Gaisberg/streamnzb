@@ -22,6 +22,12 @@ func (s *Server) metadataProfileFor(stream *auth.Stream) *config.MetadataProfile
 	s.mu.RLock()
 	cfg := s.config
 	s.mu.RUnlock()
+	return metadataProfileIn(cfg, stream)
+}
+
+// metadataProfileIn is metadataProfileFor against a configuration the caller
+// already holds, for a request that works from one snapshot of the runtime.
+func metadataProfileIn(cfg *config.Config, stream *auth.Stream) *config.MetadataProfileConfig {
 	if cfg == nil || !cfg.EffectiveMetadataEnabled() || stream == nil {
 		return nil
 	}

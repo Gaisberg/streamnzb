@@ -1,7 +1,9 @@
 package persistence
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -135,7 +137,19 @@ func (as *AnimeMappingStore) LookupTVDB(tvdbID string) (*AnimeMapping, bool) {
 		kitsu_id ASC`, id)
 }
 
+// animeMappingColumns is the column list every lookup reads, in the order
+// scanAnimeMapping expects.
+const animeMappingColumns = `kitsu_id, imdb_id, tvdb_id, tmdb_id, has_season, season, episode_offset, entry_type, anilist_id, mal_id`
+
 func (as *AnimeMappingStore) lookupOne(where string, arg any) (*AnimeMapping, bool) {
+	m, err := scanAnimeMapping(as.db.QueryRow(`SELECT `+animeMappingColumns+` FROM anime_mappings `+where, arg))
+	if err != nil {
+		return nil, false
+	}
+	return m, true
+}
+
+func scanAnimeMapping(row interface{ Scan(...any) error }) (*AnimeMapping, error) {
 	var (
 		m         AnimeMapping
 		imdb      sql.NullString
@@ -144,17 +158,61 @@ func (as *AnimeMappingStore) lookupOne(where string, arg any) (*AnimeMapping, bo
 		entryType sql.NullString
 		hasSeason int
 	)
-	err := as.db.QueryRow(`
-		SELECT kitsu_id, imdb_id, tvdb_id, tmdb_id, has_season, season, episode_offset, entry_type, anilist_id, mal_id
-		FROM anime_mappings `+where, arg).
-		Scan(&m.KitsuID, &imdb, &tvdb, &tmdb, &hasSeason, &m.Season, &m.EpisodeOffset, &entryType, &m.AniListID, &m.MALID)
-	if err != nil {
-		return nil, false
+	if err := row.Scan(&m.KitsuID, &imdb, &tvdb, &tmdb, &hasSeason, &m.Season, &m.EpisodeOffset, &entryType, &m.AniListID, &m.MALID); err != nil {
+		return nil, err
 	}
 	m.IMDbID, m.TVDBID, m.TMDBID = imdb.String, tvdb.String, tmdb.String
 	m.EntryType = entryType.String
 	m.HasSeason = hasSeason != 0
-	return &m, true
+	return &m, nil
+}
+
+// ErrAnimeMappingsNotReady is LookupIMDb's answer while no list has been
+// imported: a miss then would say nothing about the title.
+var ErrAnimeMappingsNotReady = errors.New("persistence: anime mappings not imported yet")
+
+// LookupIMDb returns the entries whose IMDb id is imdbID, at most two, ordered
+// by Kitsu id: none, the one entry, or two of several. It is for a caller that
+// must tell "no entry" from "more than one", so it never picks one.
+//
+// A database error, the context ending, and a list not yet imported
+// (ErrAnimeMappingsNotReady) are errors, never an empty answer. Readiness is
+// read before the entries: a list once imported is only ever replaced by
+// another whole list (Replace is one transaction, and the importer refuses an
+// empty one), so an empty answer after a ready check is the list's answer.
+func (as *AnimeMappingStore) LookupIMDb(ctx context.Context, imdbID string) ([]AnimeMapping, error) {
+	if as == nil || as.db == nil {
+		return nil, ErrAnimeMappingsNotReady
+	}
+	id := strings.TrimSpace(imdbID)
+	if id == "" {
+		return nil, errors.New("persistence: empty IMDb id")
+	}
+	var one int
+	switch err := as.db.QueryRowContext(ctx, `SELECT 1 FROM anime_mappings LIMIT 1`).Scan(&one); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrAnimeMappingsNotReady
+	case err != nil:
+		return nil, err
+	}
+	rows, err := as.db.QueryContext(ctx, `SELECT `+animeMappingColumns+`
+		FROM anime_mappings WHERE imdb_id = ? ORDER BY kitsu_id LIMIT 2`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AnimeMapping
+	for rows.Next() {
+		m, err := scanAnimeMapping(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // LastUpdated reports when the list was last replaced. A zero time means it has

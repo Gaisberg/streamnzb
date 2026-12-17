@@ -2,6 +2,7 @@ package tvdb
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -77,8 +78,10 @@ type Client struct {
 	BaseURL string
 
 	// tokenMu guards tokenCache; the client is shared across concurrent
-	// requests and a 401 storm must not interleave invalidate/refresh.
-	tokenMu    sync.Mutex
+	// requests and a 401 storm must not interleave invalidate/refresh. It is
+	// a one-slot channel, not a mutex, so a request waiting for another's
+	// login can give up when its context ends (lockToken).
+	tokenMu    chan struct{}
 	tokenCache string
 
 	resolveCache sync.Map // remoteID -> string (TVDB id)
@@ -125,6 +128,7 @@ func NewClientWithCache(apiKey, dataDir string, cache *metacache.Cache) *Client 
 		},
 		BaseURL: baseURL,
 		cache:   cache,
+		tokenMu: make(chan struct{}, 1),
 	}
 }
 
@@ -132,9 +136,24 @@ func (c *Client) Ping() error {
 	if c.apiKey == "" {
 		return fmt.Errorf("TVDB API key not configured")
 	}
-	_, err := c.login()
+	_, err := c.login(context.Background())
 	return err
 }
+
+// lockToken takes tokenMu, or returns ctx's error if ctx ends first.
+func (c *Client) lockToken(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case c.tokenMu <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *Client) unlockToken() { <-c.tokenMu }
 
 // EnglishISO3 is the translation TVDB is asked for when the display language
 // is English or unset. TVDB's default record is the series' original language
@@ -320,13 +339,18 @@ type tokenState struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
-func (c *Client) ensureToken() (string, error) {
+// ensureToken returns the token to call TVDB with, logging in when there is
+// none. Callers share one token and one login at a time; one whose ctx ends
+// while it waits for another's login, or during its own, gets ctx's error.
+func (c *Client) ensureToken(ctx context.Context) (string, error) {
 	if c.apiKey == "" {
 		return "", fmt.Errorf("TVDB API key not configured")
 	}
 
-	c.tokenMu.Lock()
-	defer c.tokenMu.Unlock()
+	if err := c.lockToken(ctx); err != nil {
+		return "", err
+	}
+	defer c.unlockToken()
 
 	if c.tokenCache != "" {
 		return c.tokenCache, nil
@@ -338,7 +362,7 @@ func (c *Client) ensureToken() (string, error) {
 	}
 	fingerprint := credentialFingerprint(c.apiKey)
 	var stored tokenState
-	if found, _ := manager.Get(stateKey, &stored); found && stored.Token != "" {
+	if found, _ := manager.GetContext(ctx, stateKey, &stored); found && stored.Token != "" {
 		if stored.Fingerprint != fingerprint {
 			// A token written before this field existed, or one minted from a
 			// key the user has since replaced. Either way it does not speak
@@ -354,7 +378,7 @@ func (c *Client) ensureToken() (string, error) {
 		}
 	}
 
-	token, err := c.login()
+	token, err := c.login(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -364,20 +388,20 @@ func (c *Client) ensureToken() (string, error) {
 		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
 		Fingerprint: fingerprint,
 	}
-	if err := manager.Set(stateKey, state); err != nil {
+	if err := manager.SetContext(ctx, stateKey, state); err != nil {
 		logger.Warn("Failed to save TVDB token to state", "err", err)
 	}
 	c.tokenCache = token
 	return token, nil
 }
 
-func (c *Client) login() (string, error) {
+func (c *Client) login(ctx context.Context) (string, error) {
 	body := map[string]string{"apikey": c.apiKey}
 	b, err := json.Marshal(body)
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequest("POST", c.BaseURL+"/login", bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/login", bytes.NewReader(b))
 	if err != nil {
 		return "", err
 	}
@@ -409,31 +433,39 @@ func (c *Client) login() (string, error) {
 	return out.Data.Token, nil
 }
 
-func (c *Client) invalidateToken() {
-	c.tokenMu.Lock()
+func (c *Client) invalidateToken(ctx context.Context) {
+	if c.lockToken(ctx) != nil {
+		return // the request has ended; its retry fails on the same context
+	}
 	c.tokenCache = ""
-	c.tokenMu.Unlock()
+	c.unlockToken()
 	// Clear the persisted copy too, or ensureToken would reload the same
 	// server-rejected token and the retry could never succeed.
 	if manager, err := persistence.GetManager(c.dataDir); err == nil {
-		_ = manager.Set(stateKey, tokenState{})
+		_ = manager.SetContext(ctx, stateKey, tokenState{})
 	}
 }
 
 func (c *Client) doRequest(method, path string, body []byte) (*http.Response, error) {
+	return c.doRequestCtx(context.Background(), method, path, body)
+}
+
+// doRequestCtx is doRequest bounded by ctx as well as the client's timeout:
+// the wait for the token lock and the login it may need end with ctx too.
+func (c *Client) doRequestCtx(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
 	// One retry: the persisted token can be expired (e.g. past day 25); a 401
 	// invalidates it and the second attempt logs in fresh instead of failing
 	// the first request after every expiry.
 	for attempt := 0; ; attempt++ {
-		token, err := c.ensureToken()
+		token, err := c.ensureToken(ctx)
 		if err != nil {
 			return nil, err
 		}
 		var req *http.Request
 		if body != nil {
-			req, err = http.NewRequest(method, c.BaseURL+path, bytes.NewReader(body))
+			req, err = http.NewRequestWithContext(ctx, method, c.BaseURL+path, bytes.NewReader(body))
 		} else {
-			req, err = http.NewRequest(method, c.BaseURL+path, nil)
+			req, err = http.NewRequestWithContext(ctx, method, c.BaseURL+path, nil)
 		}
 		if err != nil {
 			return nil, err
@@ -449,7 +481,7 @@ func (c *Client) doRequest(method, path string, body []byte) (*http.Response, er
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
 			resp.Body.Close()
-			c.invalidateToken()
+			c.invalidateToken(ctx)
 			if attempt == 0 {
 				continue
 			}

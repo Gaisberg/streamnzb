@@ -147,6 +147,35 @@ func (s *Server) Genres(stream *auth.Stream, contentType string) ([]Genre, error
 	return out, nil
 }
 
+// VerifiedGenres is Genres for a listing whose rows are named with them (a
+// person's filmography), which cannot do with a damaged answer taken for
+// "fewer genres": a list TMDB answers with that is not a list of genres (an
+// empty one is a list) is an error, never cached, and the read is bound to
+// ctx. Entries without a name are left out, as in Genres. Everything else,
+// the catalogs and the ordinary Jellyfin genre routes included, reads the
+// list through Genres, as it always did.
+func (s *Server) VerifiedGenres(ctx context.Context, stream *auth.Stream, contentType string) ([]Genre, error) {
+	profile := s.metadataProfileFor(stream)
+	if profile == nil {
+		return nil, ErrMetadataDisabled
+	}
+	client := s.runtime().tmdbClient
+	if client == nil {
+		return nil, nil
+	}
+	list, err := client.GenreListVerifiedCtx(ctx, tmdbMediaType(contentType), profile.EffectiveLanguage())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Genre, 0, len(list))
+	for _, g := range list {
+		if g.Name != "" {
+			out = append(out, Genre{ID: g.ID, Name: g.Name})
+		}
+	}
+	return out, nil
+}
+
 // ErrCatalogNotFound is returned by Catalog for an id the stream's profile
 // cannot read: unknown, disabled, or a search carrier asked without a query.
 var ErrCatalogNotFound = errors.New("stremio: catalog not found")
@@ -279,7 +308,7 @@ func (s *Server) PlaylistCached(stream *auth.Stream, contentType, id string) (*P
 		return nil, false
 	}
 	ent, _ := v.(*playlistCacheEntry)
-	if ent == nil || ent.result == nil || !time.Now().Before(ent.until) {
+	if ent == nil || ent.result == nil || !time.Now().Before(ent.until) || s.certStale(stream, ent.result) {
 		return nil, false
 	}
 	list := ent.live

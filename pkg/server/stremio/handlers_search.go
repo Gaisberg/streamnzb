@@ -791,15 +791,26 @@ func (s *Server) buildRawSearchResult(ctx context.Context, contentType, id strin
 	// fail-closed on unknown certifications (unless the profile allows
 	// unrated) — this is a parental control, unlike the failure-open checks
 	// around it. A stream with no metadata profile bound is uncapped.
-	if cap, capped := capForProfile(s.metadataProfileFor(stream)); capped {
-		certAge, certKnown := s.resolveSearchCertification(contentType, params)
-		if params.Metadata != nil {
+	// certStamp is what the decision rests on (the source epoch, the cap and
+	// the anime sources), from one snapshot with the profile it is made for.
+	gateRT, gateEpoch := s.runtimeEpoch()
+	profile := metadataProfileIn(gateRT.config, stream)
+	certStamp := certStampFor(gateEpoch, profile)
+	if cap, capped := capForProfile(profile); capped {
+		evidence, certErr := s.resolveSearchCertification(ctx, profile, contentType, params)
+		certAge, certKnown := evidence.summary()
+		if params.Metadata != nil && certErr == nil {
 			params.Metadata.Certification = &query.ResolvedCertification{Age: certAge, Known: certKnown}
 		}
-		if !cap.Allows(certAge, certKnown) {
+		if outcome := evidence.decide(cap); certErr != nil || outcome != certAllowed {
 			reason := fmt.Sprintf("age %d over cap %d", certAge, cap.MaxAge)
-			if !certKnown {
+			switch {
+			case certErr != nil:
+				reason = "certification could not be read: " + certErr.Error()
+			case outcome == certUnrated:
 				reason = "certification unknown (cap fails closed)"
+			case outcome == certUnavailable:
+				reason = "no configured source can serve the title (cap fails closed)"
 			}
 			logger.Info("Content blocked by certification cap; skipping search",
 				"stream", streamLabel,
@@ -815,6 +826,7 @@ func (s *Server) buildRawSearchResult(ctx context.Context, contentType, id strin
 					AvailableByDetailsURL:   make(map[string]bool),
 					UnavailableByDetailsURL: make(map[string]bool),
 				},
+				certStamp: certStamp,
 			}, nil
 		}
 	}
@@ -862,11 +874,19 @@ func (s *Server) buildRawSearchResult(ctx context.Context, contentType, id strin
 						AvailableByDetailsURL:   make(map[string]bool),
 						UnavailableByDetailsURL: make(map[string]bool),
 					},
+					certStamp: certStamp,
 				}, nil
 			}
 		}
 	}
 
+	// Authorization is checked again before any indexer is asked: a decision
+	// whose source was retired, or whose profile changed, while it was being
+	// made (or since) dispatches no search. A change during the search is
+	// caught as the result is published (certStale in getOrBuildRawSearchResult).
+	if s.certStamp(stream) != certStamp {
+		return nil, errCertificationRetired
+	}
 	availChan := make(chan *AvailContext, 1)
 	go func() {
 		availChan <- s.loadAvailContext(params, stream)
@@ -914,6 +934,7 @@ func (s *Server) buildRawSearchResult(ctx context.Context, contentType, id strin
 		Params:          params,
 		IndexerReleases: indexerReleases,
 		Avail:           availCtx,
+		certStamp:       certStamp,
 	}, nil
 }
 

@@ -3,6 +3,8 @@ package tmdb
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -183,6 +185,10 @@ type SearchMultiResult struct {
 	BackdropPath  string  `json:"backdrop_path"`
 	Overview      string  `json:"overview"`
 	VoteAverage   float64 `json:"vote_average"`
+	// Popularity orders a person's credits and Adult marks the ones a catalog
+	// row never lists; both are read from a person's combined credits.
+	Popularity float64 `json:"popularity"`
+	Adult      bool    `json:"adult"`
 	// GenreIDs name the row's genres by id; GenreList turns them into names.
 	GenreIDs []int `json:"genre_ids"`
 }
@@ -252,7 +258,12 @@ type TVTranslationData struct {
 
 // fetch performs an uncached GET against the TMDB API.
 func (c *Client) fetch(reqURL string) (*http.Response, error) {
-	req, err := http.NewRequest("GET", reqURL, nil)
+	return c.fetchCtx(context.Background(), reqURL)
+}
+
+// fetchCtx is fetch bound to ctx: a cancelled context ends the request.
+func (c *Client) fetchCtx(ctx context.Context, reqURL string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -265,21 +276,62 @@ func (c *Client) fetch(reqURL string) (*http.Response, error) {
 // Caching sits here so every endpoint method benefits without per-method
 // bookkeeping; only 200 responses are cached. Cache keys are the request path
 // relative to BaseURL so persisted entries are independent of base-URL
-// overrides (tests, STREAMNZB_TMDB_BASE_URL). refresh skips the cached copy
-// but still stores the answer, so later cached reads see it.
+// overrides (tests, STREAMNZB_TMDB_BASE_URL), except for checked answers
+// (doRequestChecked). refresh skips the cached copy but still stores the
+// answer, so later cached reads see it.
 func (c *Client) doRequest(endpoint string, params url.Values, refresh bool) (*http.Response, error) {
-	reqURL := fmt.Sprintf("%s?%s", endpoint, params.Encode())
-	cacheKey := strings.TrimPrefix(reqURL, c.BaseURL)
+	return c.doRequestCtx(context.Background(), endpoint, params, refresh)
+}
 
-	if body, ok := c.cache.Get(cacheKey); ok && !refresh {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(bytes.NewReader(body)),
-			Header:     make(http.Header),
-		}, nil
+// doRequestCtx is doRequest bound to ctx. A context that is already done makes
+// no request and reads no cache: the caller is told, never given an answer.
+func (c *Client) doRequestCtx(ctx context.Context, endpoint string, params url.Values, refresh bool) (*http.Response, error) {
+	return c.doRequestChecked(ctx, endpoint, params, refresh, nil)
+}
+
+// ErrInvalidResponse marks a 200 answer whose body is not a complete answer in
+// the shape its endpoint promises. It is never cached.
+var ErrInvalidResponse = errors.New("invalid TMDB response")
+
+// doRequestChecked is doRequestCtx with a vetting step: check, when not nil,
+// sees every 200 body before it is returned or stored. A fetched body it
+// rejects is an error and is never cached; a cached body it rejects counts as
+// a miss, so a provider's later valid answer replaces it. The cache reads and
+// writes run under ctx too, so a request waiting on the persistent layer's
+// database lock ends with its context.
+//
+// A checked answer is one a decision rests on, so its key also names the
+// source it came from (Source: the endpoint and token, as a digest), and a
+// client for another endpoint or account never reads it, while an equivalent
+// rebuilt client does, under the same scope (metacache.WithScope): what was
+// read under one scope is never read under another. Unchecked reads keep
+// their path-only keys, shared by every client as they always were.
+func (c *Client) doRequestChecked(ctx context.Context, endpoint string, params url.Values, refresh bool, check func([]byte) error) (*http.Response, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	reqURL := fmt.Sprintf("%s?%s", endpoint, params.Encode())
+	path := strings.TrimPrefix(reqURL, c.BaseURL)
+	cacheKey := path
+	if check != nil {
+		cacheKey = "source/" + c.Source() + metacache.Scope(ctx) + path
 	}
 
-	resp, err := c.fetch(reqURL)
+	if !refresh {
+		body, ok, err := c.cache.GetContext(ctx, cacheKey)
+		if err != nil {
+			return nil, err
+		}
+		if ok && (check == nil || check(body) == nil) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewReader(body)),
+				Header:     make(http.Header),
+			}, nil
+		}
+	}
+
+	resp, err := c.fetchCtx(ctx, reqURL)
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +343,14 @@ func (c *Client) doRequest(endpoint string, params url.Values, refresh bool) (*h
 	if err != nil {
 		return nil, err
 	}
-	c.cache.Put(cacheKey, body, ttlForEndpoint(cacheKey))
+	if check != nil {
+		if err := check(body); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidResponse, err)
+		}
+	}
+	if err := c.cache.PutContext(ctx, cacheKey, body, ttlForEndpoint(path)); err != nil {
+		return nil, err
+	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	return resp, nil
 }
@@ -320,31 +379,80 @@ func getJSON[T any](c *Client, endpoint string, params url.Values, label string)
 
 // requestJSON is getJSON with doRequest's refresh.
 func requestJSON[T any](c *Client, endpoint string, params url.Values, label string, refresh bool) (*T, error) {
-	if c.apiKey == "" {
-		return nil, fmt.Errorf("TMDB Read Access Token not configured")
+	return requestJSONCtx[T](context.Background(), c, endpoint, params, label, refresh)
+}
+
+// requestJSONCtx is requestJSON bound to ctx.
+func requestJSONCtx[T any](ctx context.Context, c *Client, endpoint string, params url.Values, label string, refresh bool) (*T, error) {
+	var out T
+	if err := request(ctx, c, endpoint, params, label, refresh, nil, &out); err != nil {
+		return nil, err
 	}
-	resp, err := c.doRequest(endpoint, params, refresh)
+	return &out, nil
+}
+
+// requestVerifiedCtx is requestJSONCtx for an answer a decision rests on.
+// check judges the shape of the strictly parsed body (decodeVerified) before
+// it is returned or stored: a fetched body it rejects is ErrInvalidResponse
+// and is never cached, and a cached one it rejects is a miss, so TMDB's next
+// valid answer replaces it at once. Such an answer is also bound to its
+// source (see doRequestChecked), so a client for another endpoint or token
+// never reads it.
+func requestVerifiedCtx[T any](ctx context.Context, c *Client, endpoint string, params url.Values, label string, check func(map[string]any) error) (*T, error) {
+	var out T
+	vet := func(body []byte) error {
+		var v T
+		if err := decodeVerified(body, check, &v); err != nil {
+			return err
+		}
+		out = v
+		return nil
+	}
+	if err := request(ctx, c, endpoint, params, label, false, vet, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// request runs one cached GET into out: through vet when it is not nil, which
+// then also decodes, otherwise with the lenient decode.
+func request(ctx context.Context, c *Client, endpoint string, params url.Values, label string, refresh bool, vet func([]byte) error, out any) error {
+	if c.apiKey == "" {
+		return fmt.Errorf("TMDB Read Access Token not configured")
+	}
+	resp, err := c.doRequestChecked(ctx, endpoint, params, refresh, vet)
 	if err != nil {
-		return nil, fmt.Errorf("TMDB %s request failed: %w", label, err)
+		return fmt.Errorf("TMDB %s request failed: %w", label, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("%w: TMDB returned status: %d", ErrNotFound, resp.StatusCode)
+		return fmt.Errorf("%w: TMDB returned status: %d", ErrNotFound, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("TMDB returned status: %d", resp.StatusCode)
+		return fmt.Errorf("TMDB returned status: %d", resp.StatusCode)
 	}
-	var out T
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, fmt.Errorf("failed to decode TMDB %s response: %w", label, err)
+	if vet != nil {
+		return nil
 	}
-	return &out, nil
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("failed to decode TMDB %s response: %w", label, err)
+	}
+	return nil
 }
 
 func (c *Client) Find(externalID, source string) (*FindResponse, error) {
 	params := url.Values{}
 	params.Set("external_source", source)
 	return getJSON[FindResponse](c, fmt.Sprintf(c.BaseURL+"/find/%s", externalID), params, "find")
+}
+
+// FindIMDbVerifiedCtx is Find by IMDb id for an answer a decision rests on: every
+// movie and series record TMDB has for imdbID, read strictly (checkFindIMDb)
+// under ctx and cached bound to its source, as requestVerifiedCtx does.
+func (c *Client) FindIMDbVerifiedCtx(ctx context.Context, imdbID string) (*FindResponse, error) {
+	params := url.Values{}
+	params.Set("external_source", "imdb_id")
+	return requestVerifiedCtx[FindResponse](ctx, c, fmt.Sprintf(c.BaseURL+"/find/%s", url.PathEscape(imdbID)), params, "find", checkFindIMDb)
 }
 
 func (c *Client) SearchMulti(query string) (*SearchMultiResponse, error) {
@@ -1054,10 +1162,28 @@ func (c *Client) GetExternalIDs(tmdbID int, mediaType string) (*ExternalIDsRespo
 	return getJSON[ExternalIDsResponse](c, endpoint, url.Values{}, "external_ids")
 }
 
+// GetExternalIDsVerifiedCtx is GetExternalIDs for a caller that decides a
+// title's identity with the answer, bound to ctx. The answer must be for
+// tmdbID and say what its IMDb id is: a well-formed id, or null or "" for
+// none, which is TMDB saying the title has no IMDb id. Anything else (no
+// imdb_id field, a malformed id, another record's answer, a damaged body)
+// is ErrInvalidResponse and is never cached; a cached copy of it is a miss.
+// A 404 is ErrNotFound.
+func (c *Client) GetExternalIDsVerifiedCtx(ctx context.Context, tmdbID int, mediaType string) (*ExternalIDsResponse, error) {
+	endpoint := fmt.Sprintf(c.BaseURL+"/%s/%d/external_ids", mediaType, tmdbID)
+	return requestVerifiedCtx[ExternalIDsResponse](ctx, c, endpoint, url.Values{}, "external_ids", checkExternalIDs(tmdbID))
+}
+
 // Genre is a TMDB genre.
 type Genre struct {
 	ID   int    `json:"id"`
 	Name string `json:"name"`
+}
+
+// genreListResponse is /genre/{type}/list, read strictly: a body that is not a
+// list of genres (an empty list is one) is an error, never "no genres".
+type genreListResponse struct {
+	Genres []Genre `json:"genres"`
 }
 
 // GenreList is TMDB's genre list for mediaType ("movie" or "tv") in lang;
@@ -1071,6 +1197,23 @@ func (c *Client) GenreList(mediaType, lang string) ([]Genre, error) {
 	resp, err := getJSON[struct {
 		Genres []Genre `json:"genres"`
 	}](c, c.BaseURL+"/genre/"+mediaType+"/list", params, "genre list")
+	if err != nil {
+		return nil, err
+	}
+	return resp.Genres, nil
+}
+
+// GenreListVerifiedCtx is GenreList for a caller that names rows with the
+// genres and so cannot do with "none" for a damaged answer: the response has
+// to be a list of genres (an empty list is one), or the error is
+// ErrInvalidResponse and nothing is cached; a cached copy that is not one is a
+// miss. It is bound to ctx.
+func (c *Client) GenreListVerifiedCtx(ctx context.Context, mediaType, lang string) ([]Genre, error) {
+	params := url.Values{}
+	if lang != "" {
+		params.Set("language", lang)
+	}
+	resp, err := requestVerifiedCtx[genreListResponse](ctx, c, c.BaseURL+"/genre/"+mediaType+"/list", params, "genre list", checkGenreList)
 	if err != nil {
 		return nil, err
 	}
@@ -1234,6 +1377,27 @@ func (c *Client) GetPersonDetails(personID int, lang string) (*PersonDetails, er
 		params.Set("language", lang)
 	}
 	return getJSON[PersonDetails](c, fmt.Sprintf(c.BaseURL+"/person/%d", personID), params, "person details")
+}
+
+// PersonCredits is /person/{id}/combined_credits: the person's movie and TV
+// credits as listing rows (MediaType "movie" or "tv"). A title the person is
+// credited on more than once appears more than once.
+type PersonCredits struct {
+	Cast []SearchMultiResult `json:"cast"`
+	Crew []SearchMultiResult `json:"crew"`
+}
+
+// GetPersonCredits fetches one person's combined credits through the response
+// cache. lang is the display language tag; "" keeps the parameter-free key.
+// The answer is checked (checkPersonCredits): a damaged or incomplete one,
+// {} included, is ErrInvalidResponse, never an empty filmography, and is
+// never cached; a cached copy of it is a miss.
+func (c *Client) GetPersonCredits(ctx context.Context, personID int, lang string) (*PersonCredits, error) {
+	params := url.Values{}
+	if lang != "" {
+		params.Set("language", lang)
+	}
+	return requestVerifiedCtx[PersonCredits](ctx, c, fmt.Sprintf(c.BaseURL+"/person/%d/combined_credits", personID), params, "person credits", checkPersonCredits(personID))
 }
 
 // appendedLanguages lists the languages appended images and videos are
@@ -1444,11 +1608,86 @@ func (c *Client) GetMovieReleaseDates(movieID int) (*ReleaseDatesResponse, error
 	return getJSON[ReleaseDatesResponse](c, endpoint, url.Values{}, "movie release dates")
 }
 
+// FetchMovieCertifications asks TMDB for one movie's ratings and reads the
+// answer strictly, for a caller that decides on it (the certification
+// authority). It reads and writes no response cache: the caller keeps what it
+// needs, parsed, for as long as it chooses. The answer has to be one complete,
+// well-formed list of ratings, an empty list included (that is "unrated");
+// anything else (not JSON, a field missing or null or twice, text that is not
+// Unicode, a status other than 200) is an error, ErrInvalidResponse for a body
+// that is not an answer and ErrNotFound for a movie TMDB has no record of.
+func (c *Client) FetchMovieCertifications(ctx context.Context, movieID int) (*ReleaseDatesResponse, error) {
+	var out ReleaseDatesResponse
+	if err := c.fetchVerified(ctx, fmt.Sprintf(c.BaseURL+"/movie/%d/release_dates", movieID), "movie release dates", checkMovieCertifications, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // GetTVContentRatings fetches just the certification payload for one series —
 // the small cached lookup catalog filtering and the playback gate use.
 func (c *Client) GetTVContentRatings(tmdbID int) (*ContentRatingsResponse, error) {
 	endpoint := fmt.Sprintf(c.BaseURL+"/tv/%d/content_ratings", tmdbID)
 	return getJSON[ContentRatingsResponse](c, endpoint, url.Values{}, "TV content ratings")
+}
+
+// FetchTVCertifications is FetchMovieCertifications for a series' content
+// ratings.
+func (c *Client) FetchTVCertifications(ctx context.Context, tmdbID int) (*ContentRatingsResponse, error) {
+	var out ContentRatingsResponse
+	if err := c.fetchVerified(ctx, fmt.Sprintf(c.BaseURL+"/tv/%d/content_ratings", tmdbID), "TV content ratings", checkTVCertifications, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// maxVerifiedBody bounds what a verified fetch reads: a certification answer
+// is a few kilobytes.
+const maxVerifiedBody = 1 << 20
+
+// fetchVerified is one uncached GET of endpoint, read strictly into dst.
+func (c *Client) fetchVerified(ctx context.Context, endpoint, label string, check func(map[string]any) error, dst any) error {
+	if c.apiKey == "" {
+		return fmt.Errorf("TMDB Read Access Token not configured")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	resp, err := c.fetchCtx(ctx, endpoint)
+	if err != nil {
+		return fmt.Errorf("TMDB %s request failed: %w", label, err)
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return fmt.Errorf("%w: TMDB returned status: %d", ErrNotFound, resp.StatusCode)
+	case resp.StatusCode != http.StatusOK:
+		return fmt.Errorf("TMDB returned status: %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxVerifiedBody+1))
+	if err != nil {
+		return fmt.Errorf("TMDB %s request failed: %w", label, err)
+	}
+	if len(body) > maxVerifiedBody {
+		return fmt.Errorf("%w: TMDB %s answer is too large", ErrInvalidResponse, label)
+	}
+	if err := decodeVerified(body, check, dst); err != nil {
+		return fmt.Errorf("%w: TMDB %s: %w", ErrInvalidResponse, label, err)
+	}
+	return nil
+}
+
+// Source identifies the TMDB account and endpoint this client talks to, as a
+// digest that is the same for any two clients that talk to the same one and
+// reveals neither the credential nor the address. Rebuilding a client from
+// unchanged settings does not change it; changing the token or the endpoint
+// does.
+func (c *Client) Source() string {
+	if c == nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(c.BaseURL + "\x00" + c.apiKey))
+	return hex.EncodeToString(sum[:])
 }
 
 func (c *Client) GetMovieTranslations(movieID int) (*MovieTranslationsResponse, error) {

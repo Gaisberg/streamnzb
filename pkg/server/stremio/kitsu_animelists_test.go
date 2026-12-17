@@ -117,6 +117,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	testDataDir = dir
+	dropSchema := usePostgresIfConfigured()
 	mgr, err := persistence.GetManager(dir)
 	if err != nil {
 		panic(err)
@@ -125,13 +126,23 @@ func TestMain(m *testing.M) {
 
 	code := m.Run()
 
-	mgr.Close()
+	if current, err := persistence.GetManager(dir); err == nil { // the one open now, if a test reopened it
+		current.Close()
+	}
+	dropSchema()
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
 
 func mappingStoreForTest(t *testing.T) *persistence.AnimeMappingStore {
 	t.Helper()
+	// A test that closes the singleton (library_good_mark_test) leaves the
+	// store above on a closed database; take the current one, reopened if so.
+	mgr, err := persistence.GetManager(testDataDir)
+	if err != nil {
+		t.Fatalf("open the package database: %v", err)
+	}
+	testMappings = mgr.AnimeMappingStore()
 	if err := testMappings.Replace(nil, time.Time{}); err != nil {
 		t.Fatalf("reset mappings: %v", err)
 	}

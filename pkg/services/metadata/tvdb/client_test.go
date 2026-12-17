@@ -1,6 +1,7 @@
 package tvdb
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -510,7 +511,7 @@ func TestEnsureTokenRefreshesWhenKeyChanged(t *testing.T) {
 
 	client := NewClient("new-key", dir)
 	client.BaseURL = server.URL
-	token, err := client.ensureToken()
+	token, err := client.ensureToken(context.Background())
 	if err != nil {
 		t.Fatalf("ensureToken: %v", err)
 	}
@@ -522,7 +523,7 @@ func TestEnsureTokenRefreshesWhenKeyChanged(t *testing.T) {
 	// every rebuild of the client.
 	rebuilt := NewClient("new-key", dir)
 	rebuilt.BaseURL = server.URL
-	if token, err = rebuilt.ensureToken(); err != nil {
+	if token, err = rebuilt.ensureToken(context.Background()); err != nil {
 		t.Fatalf("ensureToken on rebuilt client: %v", err)
 	}
 	if token != "fresh-token" {

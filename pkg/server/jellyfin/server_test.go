@@ -98,6 +98,17 @@ type fakeCatalog struct {
 	people      map[int]*stremio.PersonDetails
 	personErr   error
 	personCalls int
+	// filmographies are the credit rows of a TMDB person by id, in the order
+	// the real call returns them; filmographyErr fails every call.
+	filmographies map[int][]stremio.MetaPreview
+	// onGenres, when set, runs at the start of every VerifiedGenres call with
+	// the call's context; an error it returns is the call's. The calls of each
+	// kind are counted.
+	onGenres            func(context.Context) error
+	genresCalls         int
+	verifiedGenresCalls int
+	filmographyErr      error
+	filmographyCalls    []filmographyCall
 }
 
 // releaseCaps is what ffprobe measured on the candidate that played: a
@@ -130,6 +141,9 @@ func (f *fakeCatalog) EnabledCatalogs(*auth.Stream) ([]stremio.CatalogDef, error
 // Genres is TMDB's list for the type; the movie and series lists share
 // Comedy and Drama under different ids, as TMDB's do.
 func (f *fakeCatalog) Genres(_ *auth.Stream, contentType string) ([]stremio.Genre, error) {
+	f.mu.Lock()
+	f.genresCalls++
+	f.mu.Unlock()
 	if f.disabled {
 		return nil, stremio.ErrMetadataDisabled
 	}
@@ -140,6 +154,20 @@ func (f *fakeCatalog) Genres(_ *auth.Stream, contentType string) ([]stremio.Genr
 		return []stremio.Genre{{ID: 28, Name: "Action"}, {ID: 35, Name: "Comedy"}, {ID: 18, Name: "Drama"}}, nil
 	}
 	return []stremio.Genre{{ID: 10759, Name: "Action & Adventure"}, {ID: 35, Name: "Comedy"}, {ID: 18, Name: "Drama"}}, nil
+}
+
+// VerifiedGenres is the list a filmography names its rows with: the same
+// lists, after onGenres has had its say with the call's context.
+func (f *fakeCatalog) VerifiedGenres(ctx context.Context, stream *auth.Stream, contentType string) ([]stremio.Genre, error) {
+	f.mu.Lock()
+	f.verifiedGenresCalls++
+	f.mu.Unlock()
+	if f.onGenres != nil {
+		if err := f.onGenres(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return f.Genres(stream, contentType)
 }
 
 func (f *fakeCatalog) SearchCatalogs(*auth.Stream) []stremio.CatalogDef {
@@ -3191,4 +3219,36 @@ func TestFavoriteWriteFailureIsAnError(t *testing.T) {
 			t.Fatalf("%s %s %s after recovery: %+v", c.method, c.path, c.body, ud)
 		}
 	}
+}
+
+// filmographyCall is one Filmography call: the person and the types asked.
+type filmographyCall struct {
+	person         int
+	movies, series bool
+}
+
+// Filmography serves f.filmographies[tmdbID] filtered to the asked types, as
+// the real one does, and records the call. An id with no entry is an unknown
+// person.
+func (f *fakeCatalog) Filmography(_ context.Context, _ *auth.Stream, tmdbID int, movies, series bool) ([]stremio.MetaPreview, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.filmographyCalls = append(f.filmographyCalls, filmographyCall{tmdbID, movies, series})
+	if f.filmographyErr != nil {
+		return nil, f.filmographyErr
+	}
+	if f.disabled {
+		return nil, stremio.ErrMetadataDisabled
+	}
+	rows, ok := f.filmographies[tmdbID]
+	if !ok {
+		return nil, stremio.ErrPersonNotFound
+	}
+	var out []stremio.MetaPreview
+	for _, row := range rows {
+		if (row.Type == "movie" && movies) || (row.Type == "series" && series) {
+			out = append(out, row)
+		}
+	}
+	return out, nil
 }

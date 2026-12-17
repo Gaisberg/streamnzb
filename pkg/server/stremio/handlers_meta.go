@@ -90,6 +90,7 @@ func (s *Server) buildMeta(ctx context.Context, profile *config.MetadataProfileC
 	if err != nil {
 		return nil, err
 	}
+	_, epoch := s.runtimeEpoch() // an anime page's certification is of this source
 	var meta *MetaObject
 	switch {
 	case rid.kitsuID != "":
@@ -110,6 +111,20 @@ func (s *Server) buildMeta(ctx context.Context, profile *config.MetadataProfileC
 	// external ids even when the request carried another id form.
 	if overlay := s.overlayPosterFor(ctx, profile, rid.imdbID); overlay != "" {
 		meta.Poster = overlay
+	}
+	// An anime page is handed off only to a request still waiting for it, and
+	// under a cap only while the source it was decided under is current: a
+	// source change or a request ending while it was built (an empty answer
+	// of a provider read included) leaves it unserved.
+	if rid.kitsuID != "" {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if _, capped := capForProfile(profile); capped {
+			if err := s.certs.check(epoch); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return meta, nil
 }
@@ -912,6 +927,23 @@ func (s *Server) applyAnimeArtwork(meta *MetaObject, profile *config.MetadataPro
 }
 
 func (s *Server) buildAnimeMeta(ctx context.Context, profile *config.MetadataProfileConfig, contentType string, rid *resolvedMetaID) (*MetaObject, error) {
+	// Under a cap the page is decided as its filmography listing and its
+	// playback are (animeCertEvidence), before any source builds it: a provider
+	// failure or no serving source fails the page, a rating blocks it. The
+	// sources' own gates below then only ever agree or block more.
+	if cap, capped := capForProfile(profile); capped {
+		evidence, err := s.animeCertEvidence(ctx, profile.EffectiveAnimeMetaSources(), rid.kitsuID)
+		if err != nil {
+			return nil, fmt.Errorf("anime certification could not be read: %w", err)
+		}
+		switch outcome := evidence.decide(cap); outcome {
+		case certAllowed:
+		case certUnavailable:
+			return nil, fmt.Errorf("no configured anime source can serve kitsu:%s", rid.kitsuID)
+		default:
+			return nil, fmt.Errorf("%w: kitsu:%s is %s under cap %d", errCertificationBlocked, rid.kitsuID, outcome, cap.MaxAge)
+		}
+	}
 	meta, err := buildMetaFromSources(profile.EffectiveAnimeMetaSources(), "anime",
 		[]any{"kitsu_id", rid.kitsuID},
 		func(source string) (*MetaObject, error) {

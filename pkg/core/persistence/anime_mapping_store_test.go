@@ -1,7 +1,12 @@
 package persistence
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -181,5 +186,152 @@ func TestAnimeMappingStoreNilSafe(t *testing.T) {
 	}
 	if err := store.Replace(animeMappingFixture(), time.Now()); err != nil {
 		t.Fatalf("nil store Replace: %v", err)
+	}
+}
+
+// LookupIMDb counts the entries of an IMDb id to two and never picks one:
+// none, the one, or two of several, ordered by Kitsu id. Before any import,
+// and on a database that fails, it is an error rather than a miss.
+func TestAnimeMappingStoreLookupIMDb(t *testing.T) {
+	m := suiteDB(t).open(t)
+	store := m.AnimeMappingStore()
+	ctx := context.Background()
+
+	if _, err := store.LookupIMDb(ctx, "tt0245429"); !errors.Is(err, ErrAnimeMappingsNotReady) {
+		t.Fatalf("before an import: %v, want ErrAnimeMappingsNotReady", err)
+	}
+	rows := append(animeMappingFixture(),
+		AnimeMapping{KitsuID: 176, IMDbID: "tt0245429", TMDBID: "129", EntryType: "Movie"},
+		AnimeMapping{KitsuID: 302, IMDbID: "tt7000002", Season: 2, HasSeason: true},
+		AnimeMapping{KitsuID: 300, IMDbID: "tt7000002", Season: 1, HasSeason: true},
+		AnimeMapping{KitsuID: 301, IMDbID: "tt7000002", Season: 3, HasSeason: true})
+	if err := store.Replace(rows, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		imdb string
+		want []int
+	}{
+		{"tt0245429", []int{176}},
+		{" tt0245429 ", []int{176}},
+		{"tt7000002", []int{300, 301}}, // two of three, by Kitsu id
+		{"tt0000001", nil},
+	} {
+		got, err := store.LookupIMDb(ctx, c.imdb)
+		if err != nil {
+			t.Fatalf("%q: %v", c.imdb, err)
+		}
+		var ids []int
+		for _, r := range got {
+			ids = append(ids, r.KitsuID)
+		}
+		if !slices.Equal(ids, c.want) {
+			t.Fatalf("%q: %v, want %v", c.imdb, ids, c.want)
+		}
+	}
+	if got, _ := store.LookupIMDb(ctx, "tt0245429"); got[0].TMDBID != "129" || got[0].EntryType != "Movie" {
+		t.Fatalf("row read back as %+v", got[0])
+	}
+	if _, err := store.LookupIMDb(ctx, " "); err == nil {
+		t.Fatal("an empty id must be an error")
+	}
+	// The other lookups still answer.
+	if r, ok := store.LookupTVDB("76703"); !ok || r.KitsuID != 486 {
+		t.Fatalf("tvdb lookup: %+v %v", r, ok)
+	}
+
+	// A replace is what the lookup sees, retired entries gone.
+	if err := store.Replace([]AnimeMapping{{KitsuID: 177, IMDbID: "tt0245429"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.LookupIMDb(ctx, "tt0245429"); err != nil || len(got) != 1 || got[0].KitsuID != 177 {
+		t.Fatalf("after a replace: %+v, %v", got, err)
+	}
+	if got, err := store.LookupIMDb(ctx, "tt7000002"); err != nil || len(got) != 0 {
+		t.Fatalf("a retired id after a replace: %+v, %v", got, err)
+	}
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := store.LookupIMDb(cancelled, "tt0245429"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled lookup: %v", err)
+	}
+	m.Close()
+	if got, err := store.LookupIMDb(ctx, "tt0245429"); err == nil || errors.Is(err, ErrAnimeMappingsNotReady) {
+		t.Fatalf("a closed database: %+v, %v, want a database error", got, err)
+	}
+	var nilStore *AnimeMappingStore
+	if _, err := nilStore.LookupIMDb(ctx, "tt0245429"); !errors.Is(err, ErrAnimeMappingsNotReady) {
+		t.Fatalf("nil store: %v", err)
+	}
+}
+
+// The reverse lookup is served by idx_anime_mappings_imdb on both backends.
+func TestAnimeMappingIMDbLookupIsIndexed(t *testing.T) {
+	m := openTestManager(t)
+	ctx := context.Background()
+	conn, err := m.db.pool().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	query := `EXPLAIN QUERY PLAN SELECT ` + animeMappingColumns + ` FROM anime_mappings WHERE imdb_id = 'tt1' ORDER BY kitsu_id LIMIT 2`
+	if m.Backend() == BackendPostgres {
+		// A tiny table is scanned whatever its indexes; forbid that to see one.
+		if _, err := conn.ExecContext(ctx, `SET enable_seqscan = off`); err != nil {
+			t.Fatal(err)
+		}
+		defer conn.ExecContext(ctx, `RESET enable_seqscan`)
+		query = strings.Replace(query, "EXPLAIN QUERY PLAN", "EXPLAIN", 1)
+	}
+	rows, err := conn.QueryContext(ctx, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	cols, _ := rows.Columns()
+	var plan []string
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, fmt.Sprint(vals...))
+	}
+	if !strings.Contains(strings.Join(plan, "\n"), "idx_anime_mappings_imdb") {
+		t.Fatalf("%s plan does not use idx_anime_mappings_imdb:\n%s", m.Backend(), strings.Join(plan, "\n"))
+	}
+}
+
+// A lookup blocked by a lock ends with its context, not with the lock.
+// Postgres only: SQLite readers are not blocked by a writer.
+func TestAnimeMappingIMDbLookupEndsWithItsContextWhileBlocked(t *testing.T) {
+	m := openTestManager(t)
+	if m.Backend() != BackendPostgres {
+		t.Skip("Postgres only: a SQLite reader does not wait on a writer")
+	}
+	store := m.AnimeMappingStore()
+	if err := store.Replace(animeMappingFixture(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	tx, err := m.db.pool().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE anime_mappings IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = store.LookupIMDb(short, "tt9307686")
+	if err == nil || short.Err() == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("blocked lookup: %v after %v (ctx %v)", err, time.Since(start), short.Err())
 	}
 }

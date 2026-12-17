@@ -21,7 +21,10 @@ func hasGenres(def stremio.CatalogDef) bool {
 	return def.Provider == "tmdb"
 }
 
-// genreList is a content type's genres, fetched once per request.
+// genreList is a content type's genres, fetched once per request. A failure
+// is remembered, so a request asks once. A listing that needs the names (a
+// filmography) reads them verified and keeps the failure in rq.genreErr; every
+// other reads them as it always did, and a failure leaves its rows unnamed.
 func (s *Server) genreList(rq *request, contentType string) []stremio.Genre {
 	key := "series"
 	if contentType == "movie" {
@@ -30,9 +33,18 @@ func (s *Server) genreList(rq *request, contentType string) []stremio.Genre {
 	if list, ok := rq.genres[key]; ok {
 		return list
 	}
-	list, err := s.opts.Catalog.Genres(rq.stream, contentType)
+	var list []stremio.Genre
+	var err error
+	if rq.verifiedGenres {
+		list, err = s.opts.Catalog.VerifiedGenres(rq.Context(), rq.stream, contentType)
+	} else {
+		list, err = s.opts.Catalog.Genres(rq.stream, contentType)
+	}
 	if err != nil && !errors.Is(err, stremio.ErrMetadataDisabled) {
 		logger.Debug("Jellyfin genre list failed", "type", contentType, "stream", rq.streamName(), "err", err)
+		if rq.verifiedGenres && rq.genreErr == nil {
+			rq.genreErr = err
+		}
 	}
 	if rq.genres == nil {
 		rq.genres = map[string][]stremio.Genre{}

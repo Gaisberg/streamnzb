@@ -23,6 +23,7 @@ import (
 	"streamnzb/pkg/search/ranking"
 	"streamnzb/pkg/search/triage"
 	"streamnzb/pkg/services/availnzb"
+	"streamnzb/pkg/session"
 )
 
 type namedIndexer interface {
@@ -73,6 +74,9 @@ type playlistResult struct {
 
 	IsAIOStreams bool
 	FilterMode   string
+	// certStamp is what the certification gate decided the search under
+	// (certStampFor; "": not gated); see certStale.
+	certStamp string
 }
 
 type AvailContext struct {
@@ -93,6 +97,9 @@ type rawSearchResult struct {
 	// running the normal TTL.
 	Unaired bool
 	Air     airWindow
+	// certStamp is what the certification gate decided this search under
+	// (certStampFor), "" when it was not gated; see certStale.
+	certStamp string
 }
 
 // emptyRawSearchTTL is how long a search that found nothing is cached. The
@@ -226,6 +233,7 @@ func filterPlaylistByOrder(list *playlistResult, key StreamSlotKey, order []stri
 		CachedAvailable:        list.CachedAvailable,
 		UnavailableDetailsURLs: list.UnavailableDetailsURLs,
 		SlotPaths:              paths,
+		certStamp:              list.certStamp,
 	}
 }
 
@@ -277,6 +285,7 @@ func filterPlaylistToAvailableForAIOStreams(list *playlistResult) *playlistResul
 		CachedAvailable:        list.CachedAvailable,
 		UnavailableDetailsURLs: list.UnavailableDetailsURLs,
 		SlotPaths:              filteredPaths,
+		certStamp:              list.certStamp,
 	}
 }
 
@@ -289,7 +298,7 @@ func (s *Server) buildPlaylist(ctx context.Context, key StreamSlotKey, isAIOStre
 	}
 	cacheKey := key.CacheKey()
 	if v, ok := s.playlistCache.Load(cacheKey); ok {
-		if ent, _ := v.(*playlistCacheEntry); ent != nil && time.Now().Before(ent.until) {
+		if ent, _ := v.(*playlistCacheEntry); ent != nil && time.Now().Before(ent.until) && !s.certStale(stream, ent.result) {
 			candidateCount := 0
 			if ent.result != nil {
 				candidateCount = len(ent.result.Candidates)
@@ -316,6 +325,9 @@ func (s *Server) buildPlaylist(ctx context.Context, key StreamSlotKey, isAIOStre
 	list, err := s.buildPlaylistUncached(ctx, key, isAIOStreams, stream)
 	if err != nil || list == nil {
 		return list, err
+	}
+	if s.certStale(stream, list) {
+		return nil, errCertificationRetired
 	}
 	// Cache the full list and filter the view: a fresh build can also be stale
 	// by the time it is replayed, and a quota that comes back should simply
@@ -344,6 +356,9 @@ func (s *Server) buildPlaylistUncached(ctx context.Context, key StreamSlotKey, i
 	}
 	list, err := s.buildPlaylistFromRaw(ctx, raw, isAIOStreams, stream)
 	if err == nil {
+		if list != nil {
+			list.certStamp = raw.certStamp
+		}
 		s.recordSearchDiagnostics(key, stream, raw, collector)
 	}
 	return list, err
@@ -375,7 +390,7 @@ func (s *Server) recordSearchDiagnostics(key StreamSlotKey, stream *auth.Stream,
 func (s *Server) getOrBuildRawSearchResult(ctx context.Context, contentType, id string, stream *auth.Stream) (*rawSearchResult, error) {
 	rawKey := streamID(stream) + ":" + contentType + ":" + id
 	if v, ok := s.rawSearchCache.Load(rawKey); ok {
-		if ent, _ := v.(*rawSearchCacheEntry); ent != nil && time.Now().Before(ent.until) {
+		if ent, _ := v.(*rawSearchCacheEntry); ent != nil && time.Now().Before(ent.until) && !s.certStale(stream, ent.raw) {
 			releaseCount := 0
 			if ent.raw != nil {
 				releaseCount = len(ent.raw.IndexerReleases)
@@ -393,6 +408,9 @@ func (s *Server) getOrBuildRawSearchResult(ctx context.Context, contentType, id 
 	raw, err := s.buildRawSearchResult(ctx, contentType, id, stream)
 	if err != nil || raw == nil {
 		return nil, err
+	}
+	if s.certStale(stream, raw) {
+		return nil, errCertificationRetired
 	}
 	s.rawSearchCache.Store(rawKey, &rawSearchCacheEntry{raw: raw, until: s.rawSearchCacheUntil(raw)})
 	return cloneRawSearchResult(raw), nil
@@ -715,10 +733,11 @@ func cloneRawSearchResult(raw *rawSearchResult) *rawSearchResult {
 		return nil
 	}
 	next := &rawSearchResult{
-		Params:  cloneSearchParams(raw.Params),
-		Avail:   cloneAvailContext(raw.Avail),
-		Unaired: raw.Unaired,
-		Air:     raw.Air,
+		Params:    cloneSearchParams(raw.Params),
+		Avail:     cloneAvailContext(raw.Avail),
+		Unaired:   raw.Unaired,
+		Air:       raw.Air,
+		certStamp: raw.certStamp,
 	}
 	if raw.IndexerReleases != nil {
 		next.IndexerReleases = make([]*release.Release, 0, len(raw.IndexerReleases))
@@ -738,6 +757,7 @@ func clonePlaylistResult(list *playlistResult) *playlistResult {
 		Params:                 cloneSearchParams(list.Params),
 		CachedAvailable:        make(map[string]bool, len(list.CachedAvailable)),
 		UnavailableDetailsURLs: make(map[string]bool, len(list.UnavailableDetailsURLs)),
+		certStamp:              list.certStamp,
 	}
 	if list.Candidates != nil {
 		next.Candidates = make([]triage.Candidate, 0, len(list.Candidates))
@@ -1611,4 +1631,65 @@ func atoiOrZero(s string) int {
 		return 0
 	}
 	return n
+}
+
+// certStamp is the stamp a decision for stream would carry now.
+func (s *Server) certStamp(stream *auth.Stream) string {
+	rt, epoch := s.runtimeEpoch()
+	return certStampFor(epoch, metadataProfileIn(rt.config, stream))
+}
+
+// certStale reports whether a cached or freshly built result may no longer
+// answer stream: the certification gate decided it (passed or blocked) under
+// another stamp than the stream's now (a retired source, a changed cap or
+// anime sources, a stream newly capped or uncapped), or it has releases to
+// play and was decided under none while the stream is capped. A stale result
+// is neither served nor published; it is searched again under the current
+// stamp. An empty result the gate never saw (an unaired episode) stays as it
+// is.
+func (s *Server) certStale(stream *auth.Stream, result interface{ certified() (string, bool) }) bool {
+	stamp, playable := result.certified()
+	if stamp == "" && !playable {
+		return false
+	}
+	return stamp != s.certStamp(stream)
+}
+
+func (r *rawSearchResult) certified() (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	return r.certStamp, len(r.IndexerReleases) > 0
+}
+
+func (l *playlistResult) certified() (string, bool) {
+	if l == nil {
+		return "", false
+	}
+	return l.certStamp, len(l.Candidates) > 0
+}
+
+// certSessionKey marks a session as authorized by the certification gate
+// under one stamp. Epochs never repeat, so a session authorized before a
+// source change (A, then B, then A again) carries no key for the stamp now,
+// and neither does one authorized before its profile's cap changed.
+func certSessionKey(stamp string) session.OnceKey {
+	return session.OnceKey("certified/" + stamp)
+}
+
+// playableSession is the live session for sessionID as far as playback may
+// use it. For a capped stream it must carry the authorization of the stamp
+// the stream has now; one that does not is treated as absent, so the caller
+// re-certifies the slot against the current profile and sources
+// (resolveStreamSlotFromPlaylist, through the gate) before the session plays
+// again.
+func (s *Server) playableSession(sessionID string, stream *auth.Stream) (*session.Session, error) {
+	sess, err := s.sessionManager.GetSession(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if stamp := s.certStamp(stream); stamp != "" && !sess.OnceDone(certSessionKey(stamp)) {
+		return nil, errCertificationRetired
+	}
+	return sess, nil
 }

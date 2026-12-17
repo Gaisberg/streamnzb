@@ -211,7 +211,7 @@ func (s *Server) resolvePlaybackSlot(w http.ResponseWriter, r *http.Request, str
 // when the slot survived but its session did not. It answers the request itself
 // when neither is possible.
 func (s *Server) openPlaySession(w http.ResponseWriter, r *http.Request, streamConfig *auth.Stream, sessionID string) (*session.Session, string, bool) {
-	sess, err := s.sessionManager.GetSession(sessionID)
+	sess, err := s.playableSession(sessionID, streamConfig)
 	if err == nil {
 		if streamFailoverEnabled(streamConfig) && s.sessionManager.GetSlotFailedDuringPlayback(sessionID) {
 			s.redirectToNextSlotOrFail(w, r, sessionID, streamConfig,

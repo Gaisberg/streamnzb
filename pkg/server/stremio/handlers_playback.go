@@ -458,7 +458,7 @@ func (s *Server) recoverPlaySessionAfterEviction(ctx context.Context, sessionID 
 			}
 			return nil, "", fmt.Errorf("no playable slot in rebuilt play list")
 		}
-		nextSess, err := s.sessionManager.GetSession(nextID)
+		nextSess, err := s.playableSession(nextID, stream)
 		if err != nil {
 			_, _, _, nextIndex, nextOK := parseStreamSlotID(nextID)
 			if !nextOK {
@@ -981,6 +981,9 @@ func (s *Server) slotCopyForPlay(slotPath string, rel *release.Release) *release
 }
 
 func (s *Server) resolveStreamSlotFromPlaylist(key StreamSlotKey, index int, list *playlistResult, stream *auth.Stream) (*session.Session, error) {
+	if s.certStale(stream, list) {
+		return nil, errCertificationRetired
+	}
 	rt := s.runtime()
 	requestedSlotPath := key.SlotPath(index)
 	candidateIndex := index
@@ -1016,6 +1019,9 @@ func (s *Server) resolveStreamSlotFromPlaylist(key StreamSlotKey, index int, lis
 	sess, err := s.sessionManager.GetSession(sessionID)
 	if err != nil {
 		return nil, err
+	}
+	if list.certStamp != "" { // checked current above (certStale)
+		sess.Once(certSessionKey(list.certStamp))
 	}
 	return sess, nil
 }
@@ -1604,7 +1610,7 @@ func (s *Server) switchToNextFallback(ctx context.Context, sess *session.Session
 		if nextID == "" {
 			return nil, "", nil
 		}
-		nextSess, err := s.sessionManager.GetSession(nextID)
+		nextSess, err := s.playableSession(nextID, stream)
 		if err != nil {
 			_, _, _, nextIndex, nextOK := parseStreamSlotID(nextID)
 			if !nextOK {
@@ -1629,7 +1635,7 @@ func (s *Server) switchToNextFallback(ctx context.Context, sess *session.Session
 }
 
 func (s *Server) getOrResolveSession(ctx context.Context, sessionID string, stream *auth.Stream) (*session.Session, error) {
-	sess, err := s.sessionManager.GetSession(sessionID)
+	sess, err := s.playableSession(sessionID, stream)
 	if err == nil {
 		return sess, nil
 	}
@@ -2414,7 +2420,7 @@ func (s *Server) preloadSlots(cacheKey string, slotPaths []string, list *playlis
 			if ctx.Err() != nil {
 				return
 			}
-			sess, err := s.sessionManager.GetSession(slotPath)
+			sess, err := s.playableSession(slotPath, stream)
 			if err != nil {
 				sess, err = s.resolvePreloadSession(ctx, slotPath, &list, stream)
 			}

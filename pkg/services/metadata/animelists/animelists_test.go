@@ -1,6 +1,8 @@
 package animelists
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -326,4 +328,38 @@ func mappingsOf(t *testing.T, store *persistence.AnimeMappingStore) []persistenc
 		out = append(out, *m)
 	}
 	return out
+}
+
+// LookupIMDb reports how many entries carry an IMDb id, to two, and the entry
+// only when there is exactly one; the first IMDb id of an entry is the one
+// imported. A list not imported yet is ErrNotReady, never a miss.
+func TestLookupIMDb(t *testing.T) {
+	ctx := context.Background()
+	s := NewStore(mappingStore(t))
+	if _, _, err := s.LookupIMDb(ctx, "tt0245429"); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("before an import: %v", err)
+	}
+	if _, _, err := NewStore(nil).LookupIMDb(ctx, "tt0245429"); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("no database: %v", err)
+	}
+	var nilStore *Store
+	if _, _, err := nilStore.LookupIMDb(ctx, "tt0245429"); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("nil store: %v", err)
+	}
+	if err := s.Load(strings.NewReader(`[
+		{"type":"Movie","kitsu_id":176,"imdb_id":["tt0245429","tt9999999"],"themoviedb_id":{"movie":[129]}},
+		{"type":"TV","kitsu_id":300,"imdb_id":["tt7000002"]},
+		{"type":"TV","kitsu_id":301,"imdb_id":["tt7000002"]}]`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		imdb    string
+		kitsu   int
+		matches int
+	}{{"tt0245429", 176, 1}, {"tt7000002", 0, 2}, {"tt9999999", 0, 0}, {"tt0000001", 0, 0}} {
+		m, n, err := s.LookupIMDb(ctx, c.imdb)
+		if err != nil || n != c.matches || (m == nil) != (c.kitsu == 0) || (m != nil && (m.KitsuID != c.kitsu || m.Type != "Movie" || m.TMDBID != "129")) {
+			t.Fatalf("%s: %+v, %d, %v", c.imdb, m, n, err)
+		}
+	}
 }

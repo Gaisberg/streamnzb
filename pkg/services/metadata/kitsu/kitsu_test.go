@@ -148,3 +148,30 @@ func TestGetAnimeListingDecodesEnglishTitle(t *testing.T) {
 		t.Fatalf("EnglishTitle = %q, want %q", listings[0].EnglishTitle, "Attack on Titan")
 	}
 }
+
+// A record is read through the cache under the caller's context: cached, it
+// costs no request; once the caller has ended, the read ends with it rather
+// than answering, from the cache or the provider.
+func TestKitsuRecordReadFollowsItsContext(t *testing.T) {
+	var calls int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Write([]byte(`{"data":{"id":"176","attributes":{"canonicalTitle":"Sen to Chihiro","ageRating":"G"}}}`))
+	}))
+	defer ts.Close()
+	c := NewClient(ts.Client())
+	c.BaseURL = ts.URL
+	for range 2 {
+		if meta, err := c.GetAnimeMeta(context.Background(), "176"); err != nil || meta.ID != "176" || meta.AgeRating != "G" {
+			t.Fatalf("%+v, %v", meta, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("%d requests, want 1: the second read is cached", calls)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.GetAnimeMeta(ended, "176"); err == nil {
+		t.Fatal("an ended context was answered")
+	}
+}

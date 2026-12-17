@@ -1,7 +1,12 @@
 package tmdb
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 )
 
@@ -141,5 +146,117 @@ func TestCreditsRepeatedKeysCombined(t *testing.T) {
 	// An absent array leaves the other alone.
 	if got := decode(`{"crew":[{"id":2,"name":"B","job":"Director"}]}`); len(got.Cast) != 0 || len(got.Crew) != 1 || got.Crew[0].ID != 2 {
 		t.Errorf("crew only: %+v", got)
+	}
+}
+
+// A person's combined credits decode as listing rows, keep the display
+// language in the request, and are served from the response cache after the
+// first read; a missing person is ErrNotFound.
+func TestGetPersonCredits(t *testing.T) {
+	var calls atomic.Int32
+	var langs []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		langs = append(langs, r.URL.Query().Get("language"))
+		if r.URL.Path != "/person/7/combined_credits" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":7,"cast":[{"id":603,"media_type":"movie","title":"The Matrix","popularity":12.5,"adult":false,"release_date":"1999-03-30"}],"crew":[{"id":1396,"media_type":"tv","name":"Breaking Bad","popularity":3,"adult":true}]}`))
+	}))
+	defer ts.Close()
+	c := NewClient("key")
+	c.BaseURL = ts.URL
+
+	got, err := c.GetPersonCredits(context.Background(), 7, "de-DE")
+	if err != nil || len(got.Cast) != 1 || len(got.Crew) != 1 {
+		t.Fatalf("credits: %+v, %v", got, err)
+	}
+	if m := got.Cast[0]; m.ID != 603 || m.MediaType != "movie" || m.Title != "The Matrix" || m.Popularity != 12.5 || m.ReleaseDate != "1999-03-30" {
+		t.Fatalf("cast row: %+v", m)
+	}
+	if s := got.Crew[0]; s.ID != 1396 || s.MediaType != "tv" || s.Name != "Breaking Bad" || !s.Adult {
+		t.Fatalf("crew row: %+v", s)
+	}
+	if _, err := c.GetPersonCredits(context.Background(), 7, "de-DE"); err != nil || calls.Load() != 1 {
+		t.Fatalf("second read: err %v, %d requests", err, calls.Load())
+	}
+	if _, err := c.GetPersonCredits(context.Background(), 7, ""); err != nil || calls.Load() != 2 || langs[0] != "de-DE" || langs[1] != "" {
+		t.Fatalf("another language is its own cache entry: err %v, languages %q", err, langs)
+	}
+	if _, err := c.GetPersonCredits(context.Background(), 8, ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown person: %v", err)
+	}
+}
+
+// The context-aware reads make no request once their context is done, even
+// for an answer the cache holds, and a request in flight is ended by it; the
+// plain reads are unchanged.
+func TestContextAwareReadsHonourCancellation(t *testing.T) {
+	var calls atomic.Int32
+	arrived := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/movie/9/external_ids" {
+			close(arrived)
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":1,"imdb_id":"tt0000009","results":[],"genres":[{"id":1,"name":"G"}],"cast":[],"crew":[]}`))
+	}))
+	defer ts.Close()
+	c := NewClient("key")
+	c.BaseURL = ts.URL
+
+	// Warm one entry of each kind, then ask with a context that is done.
+	if _, err := c.GetExternalIDsVerifiedCtx(context.Background(), 1, "movie"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.FetchMovieCertifications(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.FetchTVCertifications(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GenreListVerifiedCtx(context.Background(), "movie", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GetPersonCredits(context.Background(), 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	warm := calls.Load()
+	done, stop := context.WithCancel(context.Background())
+	stop()
+	reads := map[string]func() error{
+		"external ids":  func() error { _, err := c.GetExternalIDsVerifiedCtx(done, 1, "movie"); return err },
+		"movie ratings": func() error { _, err := c.FetchMovieCertifications(done, 1); return err },
+		"tv ratings":    func() error { _, err := c.FetchTVCertifications(done, 1); return err },
+		"genres":        func() error { _, err := c.GenreListVerifiedCtx(done, "movie", ""); return err },
+		"credits":       func() error { _, err := c.GetPersonCredits(done, 1, ""); return err },
+		"uncached":      func() error { _, err := c.GetExternalIDsVerifiedCtx(done, 2, "movie"); return err },
+	}
+	for name, read := range reads {
+		if err := read(); !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: err %v, want context.Canceled", name, err)
+		}
+	}
+	if calls.Load() != warm {
+		t.Fatalf("%d requests with a done context", calls.Load()-warm)
+	}
+	// The plain form is unchanged: its own path-only cache entry, then cached.
+	for range 2 {
+		if got, err := c.GetExternalIDs(1, "movie"); err != nil || got.IMDbID != "tt0000009" || calls.Load() != warm+1 {
+			t.Fatalf("plain read: %+v, %v, %d new requests", got, err, calls.Load()-warm)
+		}
+	}
+
+	// A request in flight ends with its context.
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { _, err := c.GetExternalIDsVerifiedCtx(ctx, 9, "movie"); result <- err }()
+	<-arrived
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("in flight: %v", err)
 	}
 }

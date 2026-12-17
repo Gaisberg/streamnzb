@@ -369,6 +369,7 @@ var migratedIndexes = []string{
 	`CREATE INDEX IF NOT EXISTS idx_library_nzbs_status ON library_nzbs(status)`,
 	`CREATE INDEX IF NOT EXISTS idx_library_nzbs_verified ON library_nzbs(last_verified_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_anime_mappings_mal ON anime_mappings(mal_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_anime_mappings_imdb ON anime_mappings(imdb_id)`,
 }
 
 // libraryListingIndex covers every library_nzbs column the listing reads, so
