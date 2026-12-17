@@ -66,6 +66,11 @@ type Catalog interface {
 	Meta(ctx context.Context, stream *auth.Stream, contentType, id string) (*stremio.MetaObject, error)
 	// Person reads a TMDB person; stremio.ErrPersonNotFound when there is none.
 	Person(stream *auth.Stream, tmdbID int) (*stremio.PersonDetails, error)
+	// Filmography lists credits [start, start+limit) of a TMDB person's movie
+	// and/or series candidates as catalog rows, and how many candidates there
+	// are; limit 0 only counts. stremio.ErrPersonNotFound when there is no
+	// such person.
+	Filmography(ctx context.Context, stream *auth.Stream, tmdbID int, movies, series bool, start, limit int) ([]stremio.MetaPreview, int, error)
 	Playlist(ctx context.Context, stream *auth.Stream, contentType, id string) (*stremio.PlaylistView, error)
 	PlaylistCached(stream *auth.Stream, contentType, id string) (*stremio.PlaylistView, bool)
 	ServePlay(w http.ResponseWriter, r *http.Request, stream *auth.Stream, slotPath string, opts stremio.PlayServeOptions)
@@ -196,6 +201,10 @@ type request struct {
 	// namesIdentity is true when any occurrence of a person or studio filter
 	// (identityFilterKeys, any casing) holds more than whitespace.
 	namesIdentity bool
+	// filmography is the TMDB person whose filmography the listing asks for,
+	// 0 when it asks for none or narrows it in a way the filmography cannot
+	// honour (see filmographyKeys).
+	filmography int
 	// genres memoizes the genre lists by content type for this request.
 	genres map[string][]stremio.Genre
 	// prefixed holds the stored rows this request has read by item id prefix
@@ -218,18 +227,57 @@ func parseRequest(r *http.Request) *request {
 	}
 	q := make(map[string]string)
 	named := false
-	for key, values := range r.URL.Query() {
+	// A pair the parser dropped could have been any filter, so a malformed
+	// query is never a filmography (r.URL.Query is this without the error).
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	filmographyOnly := err == nil
+	var personIDs []string
+	for key, values := range params {
 		key = strings.ToLower(key)
 		if len(values) > 0 {
 			q[key] = values[0]
 		}
 		// q keeps one value per key, so a blank first value or a blank
 		// spelling could hide a named filter. Look at every occurrence.
-		if slices.Contains(identityFilterKeys, key) && slices.ContainsFunc(values, func(v string) bool { return strings.TrimSpace(v) != "" }) {
+		if !slices.ContainsFunc(values, func(v string) bool { return strings.TrimSpace(v) != "" }) {
+			continue
+		}
+		if slices.Contains(identityFilterKeys, key) {
 			named = true
 		}
+		if !slices.Contains(filmographyKeys, key) {
+			filmographyOnly = false
+		}
+		if key == "personids" {
+			for _, v := range values {
+				for _, part := range strings.Split(v, ",") {
+					if part = strings.TrimSpace(part); part != "" {
+						personIDs = append(personIDs, part)
+					}
+				}
+			}
+		}
 	}
-	return &request{Request: r, segs: segs, query: q, namesIdentity: named}
+	rq := &request{Request: r, segs: segs, query: q, namesIdentity: named}
+	if named && filmographyOnly && len(personIDs) == 1 {
+		if id, err := decodeItemID(personIDs[0]); err == nil && id.Kind == kindPerson {
+			rq.filmography = int(id.Number)
+		}
+	}
+	return rq
+}
+
+// filmographyKeys are the parameters, lower-cased, a person filmography
+// request may give a value: the one person, the item types, paging, and what
+// shapes the answer without narrowing it. Any other filter (favourites,
+// genres, a search term, a role, a studio) is one the filmography cannot
+// honour, so such a request matches nothing, as every person filter did
+// before.
+var filmographyKeys = []string{
+	"personids", "includeitemtypes", "recursive", "startindex", "limit",
+	"fields", "sortby", "sortorder", "collapseboxsetitems", "imagetypelimit",
+	"enableimagetypes", "enableimages", "enableuserdata", "enabletotalrecordcount",
+	"userid", "api_key", "apikey",
 }
 
 // identityFilterKeys are the person and studio filters of a listing, which

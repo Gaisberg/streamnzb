@@ -266,12 +266,18 @@ func (s *Server) handleItems(w http.ResponseWriter, rq *request) {
 	// below, not just a listing.
 	wantFavorites := rq.boolParam("isFavorite") || slices.Contains(filters, "isfavorite") || slices.Contains(filters, "isfavoriteorlikes")
 
-	// Person and studio filters have no data behind them: person ids are
-	// one-way hashes of a name, and the metadata carries no studio. Like an
-	// unknown genre, a request that names one matches nothing rather than
-	// everything, and costs no catalog, meta or play-state call. PersonTypes
-	// alone only narrows a person filter, so it does not count. parseRequest
-	// looked at every occurrence, so a blank duplicate cannot hide a name.
+	// One TMDB person id, with nothing else narrowing it, is the person's
+	// filmography. Every other person or studio filter has no data behind
+	// it: a legacy person id is a one-way hash of a name, and the metadata
+	// carries no studio. Like an unknown genre, a request that names one
+	// matches nothing rather than everything, and costs no catalog, meta or
+	// play-state call. PersonTypes alone only narrows a person filter, so it
+	// does not count. parseRequest looked at every occurrence, so a blank
+	// duplicate cannot hide a name.
+	if rq.filmography > 0 {
+		writeJSON(w, http.StatusOK, s.filmographyPage(rq, rq.filmography, include, start, limit))
+		return
+	}
 	if rq.namesIdentity {
 		result := emptyResult()
 		result.StartIndex = start
@@ -396,6 +402,42 @@ func (s *Server) handleItems(w http.ResponseWriter, rq *request) {
 	default:
 		writeJSON(w, http.StatusOK, emptyResult())
 	}
+}
+
+// filmographyPage renders positions [start, start+limit) of a TMDB person's
+// movie and series credits the include filter admits, each as its catalog
+// row renders, so it carries the catalog row's id. Positions are the
+// addon's, as in catalogPage: a page may carry fewer rows than asked, and
+// the total counts candidates, not rows that pass. A failure renders none, as
+// a failed catalog page does.
+func (s *Server) filmographyPage(rq *request, personID int, include []string, start, limit int) queryResult {
+	result := emptyResult()
+	result.StartIndex = start
+	movies, series := wantsType(include, "movie"), wantsType(include, "series")
+	if !movies && !series {
+		return result
+	}
+	rows, total, err := s.filmography(rq, personID, movies, series, start, limit)
+	if err != nil {
+		return result
+	}
+	for _, row := range rows {
+		if item, ok := s.previewItem(rq, row, ""); ok {
+			result.Items = append(result.Items, item)
+		}
+	}
+	result.TotalRecordCount = total
+	return result
+}
+
+// filmography is Catalog.Filmography, logging a failure other than no
+// metadata or no such person.
+func (s *Server) filmography(rq *request, personID int, movies, series bool, start, limit int) ([]stremio.MetaPreview, int, error) {
+	rows, total, err := s.opts.Catalog.Filmography(rq.Context(), rq.stream, personID, movies, series, start, limit)
+	if err != nil && !errors.Is(err, stremio.ErrMetadataDisabled) && !errors.Is(err, stremio.ErrPersonNotFound) {
+		logger.Debug("Jellyfin filmography failed", "person", personID, "stream", rq.streamName(), "err", err)
+	}
+	return rows, total, err
 }
 
 // page slices an in-memory listing. open marks a listing whose full size
@@ -1045,7 +1087,22 @@ func (s *Server) itemByID(rq *request, id itemID) (*baseItem, error) {
 		if err != nil {
 			return nil, err
 		}
-		return s.personItem(id, p), nil
+		item := s.personItem(id, p)
+		// Clients (jellyfin-web) ask for a person's movies and series only
+		// when the person reports some, one type per request; each count is
+		// that request's total, read from the credits alone (no title is
+		// identified or rated), so titles the stream filters out still count.
+		// A failed first read is not repeated for the second count.
+		_, movies, err := s.filmography(rq, int(id.Number), true, false, 0, 0)
+		series := 0
+		if err == nil {
+			_, series, err = s.filmography(rq, int(id.Number), false, true, 0, 0)
+		}
+		if err != nil {
+			movies, series = 0, 0
+		}
+		item.MovieCount, item.SeriesCount = intPtr(movies), intPtr(series)
+		return item, nil
 	}
 	meta, err := s.meta(rq.Context(), rq, id)
 	if err != nil {
