@@ -15,6 +15,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { ManagerShell } from "@/components/ManagerShell"
 import { useStreamDraft } from "@/hooks/useStreamDraft"
+import { JellyfinQuickConnect } from "@/components/JellyfinQuickConnect"
 import { MDBListCard, SimklCard } from "@/components/WatchTrackingCards"
 import { SelectionSection } from "@/components/ui/selection-section"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -807,6 +808,7 @@ function StreamEndpoints({
               </Tooltip>
             ) : null}
           </EndpointRow>
+          <JellyfinQuickConnect key={stream.username} stream={stream.username} />
         </EndpointPanel>
 
         {nfsMountCommand ? (

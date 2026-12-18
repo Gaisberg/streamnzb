@@ -64,6 +64,10 @@ func (fakeStreams) AuthenticateToken(token, adminUsername, adminToken string) (*
 	return nil, errors.New("invalid token")
 }
 
+func (fakeStreams) GetAllStreams() []auth.Stream {
+	return []auth.Stream{{Username: "living-room", Token: testToken}, {Username: "kitchen", Token: testOtherToken}}
+}
+
 type fakeCatalog struct {
 	mu            sync.Mutex
 	catalogs      []stremio.CatalogDef

@@ -59,7 +59,13 @@ func (s *Server) servePublic(w http.ResponseWriter, rq *request) bool {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 	case join == "quickconnect/enabled" && rq.is(http.MethodGet):
-		writeJSON(w, http.StatusOK, false)
+		writeJSON(w, http.StatusOK, s.opts.QuickConnect != nil)
+	case join == "quickconnect/initiate" && rq.is(http.MethodPost):
+		s.handleQuickConnectInitiate(w, rq)
+	case join == "quickconnect/connect" && rq.is(http.MethodGet):
+		s.handleQuickConnectConnect(w, rq)
+	case join == "users/authenticatewithquickconnect" && rq.is(http.MethodPost):
+		s.handleAuthenticateWithQuickConnect(w, rq)
 	case join == "users/public" && rq.is(http.MethodGet):
 		writeJSON(w, http.StatusOK, []any{})
 	case join == "users/authenticatebyname" && rq.is(http.MethodPost):
