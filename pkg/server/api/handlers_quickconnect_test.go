@@ -223,8 +223,12 @@ func TestQuickConnectRejectsMalformedRequests(t *testing.T) {
 func TestQuickConnectBacksOffFailedCodes(t *testing.T) {
 	srv, qc := quickConnectServer(t)
 	_, req := initiateRequest(t, qc, "a")
+	missing := "000000" // the only request is req, so any other code matches nothing
+	if req.Code == missing {
+		missing = "000001"
+	}
 	miss := func() *httptest.ResponseRecorder {
-		return call(srv.handleQuickConnectLookup, adminStreamRequest(http.MethodPost, lookupPath, jsonBody(t, map[string]any{"code": "000000"})))
+		return call(srv.handleQuickConnectLookup, adminStreamRequest(http.MethodPost, lookupPath, jsonBody(t, map[string]any{"code": missing})))
 	}
 	for i := range loginFreeAttempts {
 		if rr := miss(); rr.Code != http.StatusNotFound {
@@ -344,6 +348,10 @@ func TestQuickConnectAnswersAreNotCached(t *testing.T) {
 	approve := func(id string) *http.Request {
 		return adminStreamRequest(http.MethodPost, approvePath, jsonBody(t, map[string]any{"code": req.Code, "request_id": id, "stream": "stream1"}))
 	}
+	missing := "000000" // the only request is req, so any other code matches nothing
+	if req.Code == missing {
+		missing = "000001"
+	}
 	// In order: the approval at the end spends the request the lookup finds.
 	for _, tc := range []struct {
 		name    string
@@ -353,7 +361,7 @@ func TestQuickConnectAnswersAreNotCached(t *testing.T) {
 	}{
 		{"lookup found", srv.handleQuickConnectLookup, lookup(req.Code), http.StatusOK},
 		{"lookup malformed", srv.handleQuickConnectLookup, lookup("12"), http.StatusBadRequest},
-		{"lookup not found", srv.handleQuickConnectLookup, lookup("000000"), http.StatusNotFound},
+		{"lookup not found", srv.handleQuickConnectLookup, lookup(missing), http.StatusNotFound},
 		{"lookup, not admin", srv.handleQuickConnectLookup, deviceStreamRequest(http.MethodPost, lookupPath), http.StatusForbidden},
 		{"approve refused", srv.handleQuickConnectApprove, approve("not-the-id"), http.StatusNotFound},
 		{"approve", srv.handleQuickConnectApprove, approve(req.ID), http.StatusOK},

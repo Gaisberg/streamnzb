@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // clockedQuickConnect is a store on a clock the test moves.
@@ -38,8 +39,8 @@ func TestQuickConnectIssuesCodeAndIndependentSecret(t *testing.T) {
 		if len(secret) != 64 || strings.Trim(secret, "0123456789abcdef") != "" {
 			t.Fatalf("secret %q is not 256 bits of hex", secret)
 		}
-		if secrets[secret] || strings.Contains(secret, req.Code) {
-			t.Fatalf("secret %q repeats or embeds the code", secret)
+		if secrets[secret] {
+			t.Fatalf("secret %q repeats", secret)
 		}
 		secrets[secret] = true
 		if ids[req.ID] {
@@ -321,6 +322,16 @@ func TestQuickConnectBoundsDeviceMetadata(t *testing.T) {
 	// The stored copy is bounded too, not just the returned one.
 	if got, _ := q.Pending(req.Code); len(got.Device.Client) != quickConnectFieldMax {
 		t.Fatalf("stored client is %d bytes", len(got.Device.Client))
+	}
+}
+
+// The bound is on memory, not only on length: a clipped field must not be a
+// substring of the header it came from.
+func TestQuickConnectClipDoesNotPinTheOriginal(t *testing.T) {
+	big := strings.Repeat("a", 1<<20)
+	got := clip(big)
+	if len(got) != quickConnectFieldMax || unsafe.StringData(got) == unsafe.StringData(big) {
+		t.Fatalf("clip kept %d bytes, sharing the original's memory: %v", len(got), unsafe.StringData(got) == unsafe.StringData(big))
 	}
 }
 

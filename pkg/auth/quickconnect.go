@@ -110,12 +110,13 @@ func randomCode() (string, error) {
 	return fmt.Sprintf("%06d", n.Int64()), nil
 }
 
-// clip bounds a client-reported field in bytes without leaving half a rune.
+// clip bounds a client-reported field in bytes without leaving half a rune. The
+// result is a copy: a substring would keep the whole header it was cut from alive.
 func clip(s string) string {
 	if len(s) > quickConnectFieldMax {
 		s = s[:quickConnectFieldMax]
 	}
-	return strings.ToValidUTF8(s, "")
+	return strings.Clone(strings.ToValidUTF8(s, ""))
 }
 
 // pruneLocked forgets what has expired, so a stale request is never found.
