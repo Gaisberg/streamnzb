@@ -65,6 +65,12 @@ type Server struct {
 	// loginThrottle backs off repeated failed admin logins per client address.
 	// Usable at its zero value, so it needs no wiring in the constructors.
 	loginThrottle loginThrottle
+	// quickConnect holds the Jellyfin sign-ins waiting for the admin's
+	// approval, shared with the Jellyfin server (under mu). Its throttle is
+	// separate from the login one, so a mistyped code cannot lock the admin
+	// out of logging in.
+	quickConnect         *auth.QuickConnect
+	quickConnectThrottle loginThrottle
 
 	availNZBURL    string
 	availNZBAPIKey string
@@ -627,6 +633,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/api/devices/", authMiddleware(s.serializeConfigWrites(http.HandlerFunc(s.handleManagedStreams))))
 	mux.Handle("/api/streams", authMiddleware(s.serializeConfigWrites(http.HandlerFunc(s.handleManagedStreams))))
 	mux.Handle("/api/streams/", authMiddleware(s.serializeConfigWrites(http.HandlerFunc(s.handleManagedStreams))))
+	mux.Handle("/api/jellyfin/quick-connect/lookup", authMiddleware(http.HandlerFunc(s.handleQuickConnectLookup)))
+	mux.Handle("/api/jellyfin/quick-connect/approve", authMiddleware(http.HandlerFunc(s.handleQuickConnectApprove)))
 	mux.Handle("/api/providers/test", authMiddleware(http.HandlerFunc(s.handleProviderTest)))
 	mux.Handle("/api/providers/speedtest", authMiddleware(http.HandlerFunc(s.handleProviderSpeedTest)))
 	mux.Handle("/api/indexer/caps", authMiddleware(http.HandlerFunc(s.handleGetIndexerCaps)))

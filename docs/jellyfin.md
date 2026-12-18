@@ -46,6 +46,51 @@ identity rather than a stream: it has no search queries, indexers or filter
 profile bound to it, so it could browse catalogs and then fail at playback, the
 one thing a media client is for. It is refused at the door instead.
 
+### Quick Connect
+
+A client that offers **Quick Connect**, such as the official Android TV app,
+signs in without typing a password:
+
+1. In the client, choose Quick Connect. It shows a six-digit code.
+2. In the dashboard, open **Streams**, pick the stream the device should sign
+   in as, and enter the code in its **Jellyfin** panel. Press **Look up**.
+3. Check the app and device it shows, then press **Authorize for** that stream.
+   The client signs in within a few seconds.
+
+What to know:
+
+- **Only the dashboard admin can authorize.** A stream's token or password
+  grants nothing there. The admin account itself cannot be authorized, for the
+  reason it cannot sign in.
+- **The device details are what the client reported**, not something checked.
+  Authorize a code you have just seen on a screen you recognise.
+- **A request lives ten minutes from the moment the client asked**, whether or
+  not it was looked up or approved, and approving does not extend that. The
+  client must collect its sign-in within the window, once. After that, or after
+  a restart, it asks again for a new code.
+- **The client ends up with the stream's token**, the same as signing in with a
+  password, so there is no per-device sign-in to revoke. The token is checked
+  again when the client collects it: renaming the stream in between is fine,
+  but regenerating its token, or deleting it (even to recreate one with the
+  same name), makes that sign-in fail. Regenerating a stream's token later
+  signs out every client, however it signed in.
+- **Limits.** At most 256 requests wait at once, and a client address may ask
+  10 times a minute (60 for the server as a whole). The address is the one the
+  connection came from; a forwarded header is not trusted, so behind a reverse
+  proxy every client shares the proxy's allowance. Entering several codes in the
+  dashboard that match no request makes further tries wait a moment; this is
+  separate from the admin login's own delay.
+- **The poll puts a secret in the URL.** Clients poll
+  `/jellyfin/QuickConnect/Connect?secret=…`, as the Jellyfin protocol has it.
+  StreamNZB masks it in its log, but a reverse proxy that records full request
+  URLs will keep it. The secret is a bearer credential: once the request is
+  approved, whoever presents it can collect the sign-in, the device that asked
+  or not, and only once, within the request's ten minutes. Keep the poll out of
+  the proxy's access log; [Remote access](remote-access.md#reverse-proxy-with-https)
+  has the nginx setting. The code you type into the dashboard is never in a URL.
+- **Not supported:** approving from inside a signed-in Jellyfin client
+  (`/QuickConnect/Authorize`), and the older `GET /QuickConnect/Initiate`.
+
 Each stream is its own Jellyfin user: its own libraries (whatever catalogs its
 metadata profile enables), its own filters, and its own watch progress. One
 stream never sees another's.

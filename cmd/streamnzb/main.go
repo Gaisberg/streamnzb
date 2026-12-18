@@ -292,6 +292,9 @@ func main() {
 	apiServer := api.NewServerWithApp(comp.Config, comp.ProviderPools, sessionManager, stremioServer, comp.Indexer, streamManager, application, availNZBUrl, availNZBAPIKey, effectiveTMDBKey, effectiveTVDBKey)
 	apiServer.SetIndexerCaps(comp.IndexerCaps)
 	apiServer.SetAttemptLister(stateMgr)
+	// Jellyfin Quick Connect requests wait here for the dashboard's approval.
+	quickConnect := &auth.QuickConnect{}
+	apiServer.SetQuickConnect(quickConnect)
 	stremioServer.SetWebHandler(web.Handler())
 	stremioServer.SetAPIHandler(apiServer.Handler())
 	stremioServer.SetOnAttemptRecorded(apiServer.BroadcastNZBAttemptsUpdate)
@@ -373,6 +376,8 @@ func main() {
 		Playstate:  stateMgr.JellyfinPlaystateStore(),
 		UserConfig: stateMgr.JellyfinPlaystateStore(),
 		Version:    Version,
+		// The same store the dashboard API approves requests in.
+		QuickConnect: quickConnect,
 	})
 	mux.Handle(jellyfin.Mount, jellyfinServer.Handler())
 	logger.Info("Jellyfin endpoint enabled", "path", jellyfin.Mount)

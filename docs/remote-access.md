@@ -45,6 +45,19 @@ server {
 
 StreamNZB reads `X-Forwarded-Proto` to tell whether the browser reached it over HTTPS, and marks the admin session cookie `Secure` when it did — so the browser will not send that cookie back over plain HTTP. Caddy sets the header on its own; nginx needs the line above. Without it, everything still works, the cookie simply misses a protection it could have had.
 
+A Jellyfin client's [Quick Connect](jellyfin.md#quick-connect) poll puts a sign-in secret in its query string, and nginx's access log records the query. To skip just that request and keep logging the rest, add a `map` in the `http` block and an `if=` to the `access_log` you already use:
+
+```nginx
+# http { } block: $uri is the path without its query, matched without regard to case
+map $uri $log_request {
+    ~*^/jellyfin/(emby/)?quickconnect/connect/?$  0;
+    default                                        1;
+}
+
+# server { } block, on your existing access_log line
+access_log /var/log/nginx/access.log combined if=$log_request;
+```
+
 The session cookie holds a login session of its own, not your admin token. **Log out** ends that session on the server, so a copy of the cookie stops working too, and changing the admin password ends every other browser's session while keeping the one you changed it from. Sessions last seven days and survive a restart. The admin token itself never changes — API scripts, Home Assistant and Newznab download links built on it keep working.
 
 The cookie is `SameSite=Strict`, but a page served from another port of the same host counts as the same *site* to the browser and would get the cookie attached. So a cookie-authenticated request that changes something, and the WebSocket handshake, are also refused unless the browser marks them `Sec-Fetch-Site: same-origin` (or a direct navigation). The admin password change asks for the current password on the server too, except on the forced reset right after a first login.
