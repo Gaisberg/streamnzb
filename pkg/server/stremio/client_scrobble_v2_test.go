@@ -161,20 +161,27 @@ func TestFallbackSharesTheJellyfinLaneOnV1(t *testing.T) {
 	}
 }
 
-// Stremio's transport keeps the legacy API and a lane per title.
+// Stremio's transport keeps the legacy API and a lane per title: one title's
+// send gets through while another's is still held.
 func TestStremioTitlesStayIndependent(t *testing.T) {
 	h := newScrobbleHarness(t, harnessOpts{})
 	other := h.server.sessionManager.PeekSession("stream:Test:anime:" + h.addEpisode(t, 2) + ":0")
-	h.setDelay(500 * time.Millisecond)
-	began := time.Now()
+	arrived, release := h.holdNext(t)
 	h.server.scrobbleStart(h.stream, h.sess, nil)
+	select {
+	case <-arrived:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the first title's start never reached the fake")
+	}
 	h.server.scrobbleStart(h.stream, other, nil)
-	sent := h.settle(t, 2)
+	sent := h.settle(t, 1) // the held request is not recorded until released
+	if show, _ := sent[0].body["show"].(map[string]any); show["episode"] != float64(2) {
+		t.Fatalf("want the second title's start past the held one: %+v", sent)
+	}
+	release()
+	sent = h.settle(t, 2)
 	if sent[0].v2 || sent[1].v2 {
 		t.Fatalf("transport sends went to v2: %+v", sent)
-	}
-	if waited := time.Since(began); waited > time.Second {
-		t.Fatalf("one title waited %v behind another", waited)
 	}
 }
 
@@ -633,4 +640,216 @@ func TestConcurrentTransportCallsOnOneSession(t *testing.T) {
 	}
 	wg.Wait()
 	wantSends(t, h.settle(t, 2), false, send("start", 50), send("stop", 50))
+}
+
+// setRuntime gives the harness's session a runtime, as inspecting the file does.
+func (h *scrobbleHarness) setRuntime(seconds float64) {
+	h.sess.SetMediaCapabilities(&session.MediaCapabilities{DurationSeconds: seconds})
+}
+
+// A position confirmed before there was a runtime places the pause, and the
+// resume after it, once there is one.
+func TestPauseRecoversAPositionConfirmedBeforeTheRuntime(t *testing.T) {
+	const omitted = -1
+	for _, c := range []struct {
+		name string
+		play func(h *scrobbleHarness)
+		want []sentScrobble
+	}{
+		{"pause, resume and pause again", func(h *scrobbleHarness) {
+			h.pause("a|p", 720)
+			h.setRuntime(1440)
+			h.pause("a|p", omitted)
+			h.pause("a|p", omitted)
+			h.report("a|p", ClientPlaybackProgress, omitted)
+			h.report("a|p", ClientPlaybackProgress, omitted)
+			h.pause("a|p", omitted)
+		}, []sentScrobble{send("start", 0), send("pause", 50), send("start", 50), send("pause", 50)}},
+		{"zero is a position", func(h *scrobbleHarness) {
+			h.pause("a|p", 0)
+			h.setRuntime(1440)
+			h.pause("a|p", omitted)
+		}, []sentScrobble{send("start", 0), send("pause", 0)}},
+		{"no position, no pause", func(h *scrobbleHarness) {
+			h.pause("a|p", omitted)
+			h.setRuntime(1440)
+			h.pause("a|p", omitted)
+		}, []sentScrobble{send("start", 0)}},
+		{"the latest position wins, even backwards", func(h *scrobbleHarness) {
+			h.pause("a|p", 1224)
+			h.pause("a|p", 360)
+			h.pause("a|p", omitted)
+			h.setRuntime(1440)
+			h.pause("a|p", omitted)
+		}, []sentScrobble{send("start", 0), send("pause", 25)}},
+		{"resumed before the runtime", func(h *scrobbleHarness) {
+			h.pause("a|p", 720)
+			h.report("a|p", ClientPlaybackProgress, omitted)
+			h.setRuntime(1440)
+			h.report("a|p", ClientPlaybackProgress, omitted)
+			h.pause("a|p", omitted)
+		}, []sentScrobble{send("start", 0), send("pause", 50)}},
+		{"stopped while pending", func(h *scrobbleHarness) {
+			h.pause("a|p", 720)
+			h.report("a|p", ClientPlaybackStop, omitted)
+			h.setRuntime(1440)
+			h.pause("a|p", omitted) // trails the stop
+		}, []sentScrobble{send("start", 0)}},
+		{"a known percentage is not recalculated", func(h *scrobbleHarness) {
+			h.setRuntime(1440)
+			h.report("a|p", ClientPlaybackStart, 720)
+			h.setRuntime(2880)
+			h.pause("a|p", omitted)
+		}, []sentScrobble{send("start", 50), send("pause", 50)}},
+		{"not carried to a new play session, nor set by the old", func(h *scrobbleHarness) {
+			h.pause("a|p", 720)
+			h.pause("a|q", omitted)
+			h.pause("a|p", 1224) // late, from the replaced session
+			h.setRuntime(1440)
+			h.pause("a|q", omitted)
+		}, []sentScrobble{send("start", 0), send("start", 0)}},
+		{"not carried past a stop", func(h *scrobbleHarness) {
+			h.pause("a|p", 720)
+			h.report("a|p", ClientPlaybackStop, omitted)
+			h.report("a|p", ClientPlaybackStart, omitted)
+			h.setRuntime(1440)
+			h.pause("a|p", omitted)
+		}, []sentScrobble{send("start", 0), send("start", 0)}},
+		{"each device and play session has its own", func(h *scrobbleHarness) {
+			h.pause("a|p", 720)
+			h.pause("b|q", 360)
+			h.setRuntime(1440)
+			h.pause("a|p", omitted)
+			h.pause("b|q", omitted)
+		}, []sentScrobble{send("start", 0), send("start", 0), send("pause", 50), send("pause", 25)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newScrobbleHarness(t, harnessOpts{noRuntime: true})
+			c.play(h)
+			wantSends(t, h.settle(t, len(c.want)), true, c.want...)
+		})
+	}
+}
+
+// Nor is it shared with another title, or another stream.
+func TestRecoveredPositionStaysWithItsTitleAndStream(t *testing.T) {
+	t.Run("title", func(t *testing.T) {
+		h := newScrobbleHarness(t, harnessOpts{noRuntime: true})
+		next := h.addEpisode(t, 2)
+		h.pause("a|p", 720)
+		h.reportTitle(next, "a|p", ClientPlaybackProgress, -1, true)
+		wantSends(t, h.settle(t, 2), true, send("start", 0), send("start", 0))
+	})
+	t.Run("stream", func(t *testing.T) {
+		h := newScrobbleHarness(t, harnessOpts{noRuntime: true})
+		scrobble.NewStore[map[string]any](h.dir, "mdblist_tokens").Set("Second", map[string]any{
+			"access_token": "token2", "refresh_token": "refresh2",
+			"created_at":  time.Now().Format(time.RFC3339),
+			"fingerprint": scrobble.CredentialFingerprint("client-id"),
+		})
+		h.pause("a|p", 720)
+		h.settle(t, 1)
+		h.stream = &auth.Stream{Username: "Second", MDBListScrobble: true}
+		h.openSession(t, "stream:Second:anime:kitsu:114:1:0")
+		h.server.clientPlayback.noteServed(h.stream, h.sess)
+		h.setRuntime(1440)
+		h.pause("a|p", -1)
+		wantSends(t, h.settle(t, 2), true, send("start", 0), send("start", 0))
+	})
+}
+
+// A position confirmed before any session placed the title is kept too.
+func TestPauseRecoversAPositionConfirmedBeforeTheSession(t *testing.T) {
+	h := newScrobbleHarness(t, harnessOpts{})
+	h.reportTitle("tt0426711:1:9", "a|p", ClientPlaybackProgress, 720, true)
+	sess, err := h.server.sessionManager.CreateSession("stream:Test:series:late:0", h.sess.NZB(), nil, &session.AvailReportMeta{ImdbID: "tt0426711", Season: 1, Episode: 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.ContentType, sess.ContentID = "series", "tt0426711:1:9"
+	sess.SetMediaCapabilities(&session.MediaCapabilities{DurationSeconds: 1440})
+	h.server.clientPlayback.noteServed(h.stream, sess)
+	h.reportTitle("tt0426711:1:9", "a|p", ClientPlaybackProgress, -1, true)
+	wantSends(t, h.settle(t, 2), true, send("start", 0), send("pause", 50))
+}
+
+// The recovered position is the pause's and resume's alone: past the watched
+// mark it still gives no stop to a playback that never had a percentage, on
+// any target, however it ends. A later positioned report stops as ever.
+func TestRecoveredPositionNeverReachesAStop(t *testing.T) {
+	type reportFunc = func(playSession string, event ClientPlaybackEvent, position float64, paused bool)
+	stop := func(report reportFunc) { report("p", ClientPlaybackStop, -1, false) }
+	for _, c := range []struct {
+		name   string
+		resume bool
+		end    func(reportFunc) // nil expires the playback
+		both   []sentScrobble   // what the ending sends, to each target
+	}{
+		{"explicit stop", true, stop, nil},
+		{"stop while paused", false, stop, nil},
+		{"replacement", true, func(report reportFunc) { report("q", ClientPlaybackStart, -1, false) }, []sentScrobble{send("start", 0)}},
+		{"paused idle expiry", false, nil, nil},
+		{"playing idle expiry", true, nil, nil},
+		{"positioned stop", true, func(report reportFunc) { report("p", ClientPlaybackStop, 1296, false) }, []sentScrobble{send("stop", 90)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, _ := odinHarness(t)
+			report := func(playSession string, event ClientPlaybackEvent, position float64, paused bool) {
+				h.server.ReportClientPlayback(h.stream, ClientPlayback{ContentID: "tt10986410:4:3", Device: "odin", Address: "127.0.0.1", PlaySession: playSession, Event: event, PositionSeconds: position, Paused: paused})
+			}
+			report("p", ClientPlaybackProgress, 1296, true)
+			h.setRuntime(1440)
+			report("p", ClientPlaybackProgress, -1, true)
+			mdblist := []sentScrobble{send("start", 0), send("pause", 90)}
+			if c.resume {
+				report("p", ClientPlaybackProgress, -1, false)
+				mdblist = append(mdblist, send("start", 90))
+			}
+			if c.end != nil {
+				c.end(report)
+			} else {
+				h.expire(t, "tt10986410:4:3", "odin")
+			}
+			simkl := append([]sentScrobble{send("start", 0)}, c.both...)
+			mdblist = append(mdblist, c.both...)
+			h.server.scrobbleSends.Wait() // every send decided has landed
+			gotMDBList, gotSimkl := byTarget(h.sentSoFar())
+			wantSends(t, gotMDBList, true, mdblist...)
+			wantSends(t, gotSimkl, false, simkl...)
+		})
+	}
+}
+
+// expire runs the expiry handler for a device's playback, as its idle timer
+// would, without waiting out the TTL, and checks the playback is gone.
+func (h *scrobbleHarness) expire(t *testing.T, contentID, device string) {
+	t.Helper()
+	key, c := clientPlaybackKey(h.stream, contentID), &h.server.clientPlayback
+	c.mu.Lock()
+	a := c.attempts[key]["id:"+device]
+	gen := 0
+	if a != nil {
+		gen = a.timerGen
+	}
+	c.mu.Unlock()
+	if a == nil {
+		t.Fatal("no playback to expire")
+	}
+	h.server.expireClientPlayback(key, "id:"+device, a, gen)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.attempts[key]["id:"+device] != nil {
+		t.Fatal("the playback was not expired")
+	}
+}
+
+// Nor does a replayed title inherit it from the playback that expired.
+func TestRecoveredPositionIsNotCarriedPastIdleExpiry(t *testing.T) {
+	h := newScrobbleHarness(t, harnessOpts{noRuntime: true})
+	h.pause("a|p", 720)
+	h.expire(t, "kitsu:114:1", "a")
+	h.setRuntime(1440)
+	h.pause("a|p", -1)
+	h.server.scrobbleSends.Wait()
+	wantSends(t, h.sentSoFar(), true, send("start", 0), send("start", 0))
 }

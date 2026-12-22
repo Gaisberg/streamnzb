@@ -147,6 +147,7 @@ type clientAttempt struct {
 	stopped     bool      // the client's stop has been handled
 	stoppedAt   time.Time // when it was
 	lastPct     float64   // last confirmed position as a percentage, -1 when unknown
+	lastPos     float64   // the same in seconds, kept with no runtime too; for pause and resume only
 	paused      bool      // the client's last report said so
 	pauseSent   bool      // a pause has gone out with no resume since
 	id          string    // opaque; tells playbacks apart in diagnostics
@@ -462,7 +463,7 @@ func (c *clientPlaybacks) apply(stream *auth.Stream, p ClientPlayback, live *cli
 			}
 		}
 		c.seq++
-		a = &clientAttempt{stream: stream, playSession: p.PlaySession, lastPct: -1, replaced: replaced, id: "client-" + strconv.FormatUint(c.seq, 10)}
+		a = &clientAttempt{stream: stream, playSession: p.PlaySession, lastPct: -1, lastPos: -1, replaced: replaced, id: "client-" + strconv.FormatUint(c.seq, 10)}
 		if c.attempts[key] == nil {
 			c.attempts[key] = make(map[string]*clientAttempt)
 		}
@@ -474,6 +475,9 @@ func (c *clientPlaybacks) apply(stream *auth.Stream, p ClientPlayback, live *cli
 	}
 	if pct >= 0 {
 		a.lastPct = pct
+	}
+	if p.PositionSeconds >= 0 {
+		a.lastPos = p.PositionSeconds
 	}
 	wait := c.timing().idleTTL
 	switch p.Event {
@@ -491,13 +495,22 @@ func (c *clientPlaybacks) apply(stream *auth.Stream, p ClientPlayback, live *cli
 		a.paused = p.Paused
 		// Only the change is news. A pause waits until there is a position and
 		// an id to send it with; one resumed first is never sent.
-		if a.started && a.paused != a.pauseSent && a.lastPct >= 0 && title.item.addressable {
-			verb := scrobble.VerbResume
-			if a.paused {
-				verb = scrobble.VerbPause
+		if a.started && a.paused != a.pauseSent && title.item.addressable {
+			// A position confirmed before there was a runtime is placed here
+			// and not kept: stops read lastPct, and must send nothing it
+			// never held.
+			at := a.lastPct
+			if at < 0 && a.lastPos >= 0 && title.item.runtime > 0 {
+				at = scrobble.ClampProgress(a.lastPos / title.item.runtime * 100)
 			}
-			send(clientScrobble{verb: verb, item: title.item, pct: a.lastPct, attempt: a.id})
-			a.pauseSent = a.paused
+			if at >= 0 {
+				verb := scrobble.VerbResume
+				if a.paused {
+					verb = scrobble.VerbPause
+				}
+				send(clientScrobble{verb: verb, item: title.item, pct: at, attempt: a.id})
+				a.pauseSent = a.paused
+			}
 		}
 	}
 	if a.timer != nil {
