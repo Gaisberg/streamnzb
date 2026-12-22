@@ -1,6 +1,7 @@
 package stremio
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,6 +50,10 @@ import (
 // session while it is live and kept with the title, so a player still
 // reporting from its buffer after the session was evicted is still scrobbled.
 // Sends go out in the order they were decided (scrobbleLanes).
+//
+// A target that follows the player (scrobble.ClientTarget) also hears each
+// pause and resume the client says, once as it happens, and nothing when a
+// paused playback goes quiet. Other targets hear only starts and stops.
 
 // ClientPlaybackEvent is what a client report says happened.
 type ClientPlaybackEvent int
@@ -77,6 +82,8 @@ type ClientPlayback struct {
 	// PositionSeconds is where the player is, negative when the report
 	// carried no position.
 	PositionSeconds float64
+	// Paused is the client's explicit pause state. Nothing else implies one.
+	Paused bool
 }
 
 // playbackKey is the device a report tracks a playback under.
@@ -140,6 +147,9 @@ type clientAttempt struct {
 	stopped     bool      // the client's stop has been handled
 	stoppedAt   time.Time // when it was
 	lastPct     float64   // last confirmed position as a percentage, -1 when unknown
+	paused      bool      // the client's last report said so
+	pauseSent   bool      // a pause has gone out with no resume since
+	id          string    // opaque; tells playbacks apart in diagnostics
 	// replaced is the play session this playback replaced: that one has
 	// stopped, and a report it sends late is ignored.
 	replaced string
@@ -187,6 +197,7 @@ type clientPlaybacks struct {
 	timings  clientPlaybackTimings                // zero for defaultClientPlaybackTimings
 	attempts map[string]map[string]*clientAttempt // stream|content → device
 	count    int
+	seq      uint64                  // playbacks tracked so far, for their ids
 	titles   map[string]*clientTitle // stream|content
 	// scheduled are the serves with a fallback timer pending.
 	scheduled map[*reportingServe]struct{}
@@ -363,6 +374,10 @@ type clientScrobble struct {
 	verb string
 	item *clientItem // nil when no live session ever placed the title
 	pct  float64
+	// attempt is the playback's id, and quiet marks the idle stop of one that
+	// went quiet paused.
+	attempt string
+	quiet   bool
 }
 
 // apply folds one report into its playback and hands send what to send, in
@@ -437,7 +452,7 @@ func (c *clientPlaybacks) apply(stream *auth.Stream, p ClientPlayback, live *cli
 		if a != nil {
 			c.removeLocked(key, device, a)
 			if a.started && !a.stopped && a.lastPct >= 0 {
-				send(clientScrobble{verb: scrobble.VerbStop, item: title.item, pct: a.lastPct})
+				send(clientScrobble{verb: scrobble.VerbStop, item: title.item, pct: a.lastPct, attempt: a.id})
 			}
 			replaced = a.replaced
 			// Only a named play session switching to another named one is
@@ -446,7 +461,8 @@ func (c *clientPlaybacks) apply(stream *auth.Stream, p ClientPlayback, live *cli
 				replaced = a.playSession
 			}
 		}
-		a = &clientAttempt{stream: stream, playSession: p.PlaySession, lastPct: -1, replaced: replaced}
+		c.seq++
+		a = &clientAttempt{stream: stream, playSession: p.PlaySession, lastPct: -1, replaced: replaced, id: "client-" + strconv.FormatUint(c.seq, 10)}
 		if c.attempts[key] == nil {
 			c.attempts[key] = make(map[string]*clientAttempt)
 		}
@@ -464,13 +480,24 @@ func (c *clientPlaybacks) apply(stream *auth.Stream, p ClientPlayback, live *cli
 	case ClientPlaybackStop:
 		a.stopped, a.stoppedAt = true, now
 		wait = c.timing().stopGrace
-		send(clientScrobble{verb: scrobble.VerbStop, item: title.item, pct: a.lastPct})
+		send(clientScrobble{verb: scrobble.VerbStop, item: title.item, pct: a.lastPct, attempt: a.id})
 	default:
 		// The start waits for a live session to place the title, so a client
 		// that reports before its stream is open starts on its next report.
 		if !a.started && title.item != nil {
 			a.started = true
-			send(clientScrobble{verb: scrobble.VerbStart, item: title.item, pct: max(a.lastPct, 0)})
+			send(clientScrobble{verb: scrobble.VerbStart, item: title.item, pct: max(a.lastPct, 0), attempt: a.id})
+		}
+		a.paused = p.Paused
+		// Only the change is news. A pause waits until there is a position and
+		// an id to send it with; one resumed first is never sent.
+		if a.started && a.paused != a.pauseSent && a.lastPct >= 0 && title.item.addressable {
+			verb := scrobble.VerbResume
+			if a.paused {
+				verb = scrobble.VerbPause
+			}
+			send(clientScrobble{verb: verb, item: title.item, pct: a.lastPct, attempt: a.id})
+			a.pauseSent = a.paused
 		}
 	}
 	if a.timer != nil {
@@ -510,7 +537,7 @@ func (c *clientPlaybacks) release(key, device string, a *clientAttempt, gen int,
 	if t := c.titles[key]; t != nil {
 		item = t.item
 	}
-	send(clientScrobble{verb: scrobble.VerbStop, item: item, pct: a.lastPct})
+	send(clientScrobble{verb: scrobble.VerbStop, item: item, pct: a.lastPct, attempt: a.id, quiet: a.paused})
 	return true
 }
 
@@ -561,17 +588,17 @@ func (s *Server) clientRuntimeSeconds(stream *auth.Stream, sess *session.Session
 	return 0
 }
 
-// sendClientScrobble queues one client playback send on the title's lane.
+// sendClientScrobble queues one client playback send.
 func (s *Server) sendClientScrobble(targets []scrobble.Target, stream *auth.Stream, lane, contentID string, out clientScrobble) {
 	if out.item == nil {
 		logger.Debug("Client playback not scrobbled: no playback session ever placed the title", "stream", streamLogName(stream), "content", contentID, "verb", out.verb)
 		return
 	}
-	if out.verb == scrobble.VerbStop && out.pct < 0 {
+	if out.verb != scrobble.VerbStart && out.pct < 0 {
 		// No runtime ever placed a position for this playback. The session's
 		// served estimate is no stand-in: it spans every playback the session
 		// has served.
-		logger.Debug("Client playback stop not scrobbled: no runtime to place its position", "content", contentID)
+		logger.Debug("Client playback not scrobbled: no runtime to place its position", "content", contentID, "verb", out.verb)
 		return
 	}
 	if len(targets) == 0 {
@@ -582,7 +609,8 @@ func (s *Server) sendClientScrobble(targets []scrobble.Target, stream *auth.Stre
 		logger.Debug("Client playback not scrobbled: no id a target can place", "content", contentID, "verb", out.verb)
 		return
 	}
-	s.sendScrobble(targets, lane, contentID, out.verb, out.item.item, out.pct)
+	s.sendScrobble(targets, lane, contentID, out.verb, out.item.item, out.pct,
+		scrobbleOrigin{jellyfin: stream.Username, reported: true, quiet: out.quiet, attempt: out.attempt})
 }
 
 // afterReportGrace runs fn once the report grace has passed, as one of the

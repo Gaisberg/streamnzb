@@ -763,6 +763,7 @@ func (s *Server) reportPlayback(rq *request, id itemID, report playbackReport, e
 		PlaySession:     report.PlaySessionID,
 		Event:           event,
 		PositionSeconds: position,
+		Paused:          report.IsPaused,
 	})
 }
 

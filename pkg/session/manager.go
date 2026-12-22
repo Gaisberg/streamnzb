@@ -171,6 +171,10 @@ type Session struct {
 	attemptRowMu  sync.Mutex
 	attemptRow    int64
 	attemptRowGen int64
+
+	// reportMu makes a report's claim and its queueing one step, held across
+	// whatever builds the report, so it is not mu. See LockReports.
+	reportMu sync.Mutex
 }
 
 // MediaCapabilities holds client-relevant properties of the selected playback

@@ -77,9 +77,9 @@ func TestResumeDoesNotOvertakeASlowStop(t *testing.T) {
 	wantScrobble(t, sent[2], "start", 30)
 }
 
-// Ordering is per stream and title: a slow stop for one title holds back
-// nothing of another's.
-func TestSlowSendHoldsBackNoOtherTitle(t *testing.T) {
+// A stream's Jellyfin playbacks share one MDBList lane: a slow stop for one
+// title is not overtaken by another title's start.
+func TestSlowSendIsNotOvertakenByAnotherTitle(t *testing.T) {
 	h := newScrobbleHarness(t, harnessOpts{})
 	other := h.addEpisode(t, 2)
 	h.report("dev|ps", ClientPlaybackStart, 0)
@@ -90,8 +90,8 @@ func TestSlowSendHoldsBackNoOtherTitle(t *testing.T) {
 	h.report("dev|ps", ClientPlaybackStop, 432)
 	h.server.ReportClientPlayback(h.stream, ClientPlayback{ContentID: other, Device: "tv", Address: "127.0.0.1", PlaySession: "p2", Event: ClientPlaybackStart})
 	sent := h.settle(t, 3)
-	wantScrobble(t, sent[1], "start", 0)
-	wantScrobble(t, sent[2], "stop", 30)
+	wantScrobble(t, sent[1], "stop", 30)
+	wantScrobble(t, sent[2], "start", 0)
 }
 
 // A target answering with an error does not stall what follows it.
@@ -415,11 +415,15 @@ func TestShutdownDecidesScheduledFallbacks(t *testing.T) {
 	h.settle(t, 2)
 }
 
-// laneWaiting is how many sends wait on the harness title's lane.
+// laneWaiting is how many sends wait on the lanes.
 func (h *scrobbleHarness) laneWaiting() int {
 	h.server.scrobbleLanes.mu.Lock()
 	defer h.server.scrobbleLanes.mu.Unlock()
-	return len(h.server.scrobbleLanes.lanes["MDBList|"+clientPlaybackKey(h.stream, "kitsu:114:1")])
+	n := 0
+	for _, waiting := range h.server.scrobbleLanes.lanes {
+		n += len(waiting)
+	}
+	return n
 }
 
 // stopResumeCycles reports a start, then n stops each resumed at once, then a

@@ -117,12 +117,21 @@ stream never sees another's.
   being reported after the server has evicted the media session, as it can
   be once a player has buffered the whole file. Without a runtime to
   place the position (rare: the file's own duration is normally known) the
-  stop is not sent rather than guessed. Pausing reports nothing; a
+  stop is not sent rather than guessed. MDBList is reported to through its
+  Scrobble v2 API, under the name **StreamNZB (Jellyfin)**: it also hears a
+  pause when the client says it paused (once, and a pause never marks
+  anything watched) and a start when it resumes. Simkl hears neither. A
   playback that reports nothing at all for 30 minutes — an app closed
   mid-play — is reported stopped at the last position the client gave, never
-  further, and reporting again starts it anew. A client that sends no
+  further, and reporting again starts it anew; one that was paused when it
+  went quiet sends MDBList no stop, so going quiet never marks it watched
+  there (Simkl still gets its stop). MDBList pauses whatever else the same
+  name left playing, so a start on a second device of the stream, or on
+  another stream linked to the same MDBList account, shows the first one as
+  paused there. A client that sends no
   playback reports is scrobbled from the bytes served — start and stop, as a
-  Stremio player is — once it has gone a minute without reporting: its
+  Stremio player is (to MDBList through its original scrobble API, with no
+  pause or resume) — once it has gone a minute without reporting: its
   start a minute after the transfer proves real, its stop a minute after the
   transfer ends, the start always ahead of the stop. Reports are matched to
   the transfer by the DeviceId its request sends. Failing that, they are
@@ -137,15 +146,23 @@ stream never sees another's.
   an earlier playback's arriving late, so replaying a title in a player that
   does not report is still scrobbled. HEAD requests, ranges the release
   cannot deliver, and players sampling the end of the file are not playback,
-  so they wait for no report. Sends go out in order, one at a time, per
-  service, stream and title, so a slow request is never overtaken by the
-  next one (for example a resume overtaking the stop before it), and a slow
-  or unreachable Simkl holds back nothing sent to MDBList, or the other way
-  round. At most 16 wait behind a slow one. Past that, the oldest waiting
-  send that a later one makes moot is skipped: a start, then a stop below
-  80% followed by a later stop, then a watched stop followed by a later
-  watched one. A stop is never skipped for a later start, so its resume
-  position stands. On a graceful shutdown, sends already decided get up to
+  so they wait for no report. Sends go out in order, one at a time, so a slow
+  request is never overtaken by the next one (for example a resume
+  overtaking the stop before it). A stream's Jellyfin sends to MDBList,
+  whatever the title or device, take one turn each in a single queue, so one
+  episode's pause is not overtaken by the next one's start; a slow request
+  delays the rest of that queue for up to 15 seconds. Sends to Simkl are
+  queued per stream and title, and a slow or unreachable Simkl holds back
+  nothing sent to MDBList, or the other way round. There is no order between
+  two streams, even on one account, or between Jellyfin and Stremio playback,
+  and after a timeout MDBList may still process the request late. Delivery is
+  best effort: at most 16 wait behind a slow one. Past that, the shared
+  MDBList queue drops the oldest start or resume, then the oldest pause or
+  stop below 80%, then the oldest watched stop, and logs a warning. A
+  per-title queue skips the oldest waiting send that a later one makes moot:
+  a start, then a stop below 80% followed by a later stop, then a watched
+  stop followed by a later watched one; a stop is never skipped for a later
+  start, so its resume position stands. On a graceful shutdown, sends already decided get up to
   3 seconds to go out, and a transfer the shutdown cut that is still
   waiting to learn whether its client reports is decided at once. A
   playback still running is not reported stopped: its client keeps playing
