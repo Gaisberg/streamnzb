@@ -132,6 +132,15 @@ func (s *Session) AttemptRow(create func() (id, gen int64)) (id, gen int64) {
 	return s.attemptRow, s.attemptRowGen
 }
 
+// LockReports holds off other outward reports about this session until unlock
+// is called, so a report that must follow another cannot be queued ahead of it
+// while that one is still being built. It holds back no other session. Take it
+// before mu, never under it.
+func (s *Session) LockReports() (unlock func()) {
+	s.reportMu.Lock()
+	return s.reportMu.Unlock
+}
+
 // BeginDeferred starts a deferred task on this session, superseding any earlier
 // one, and returns the token naming it. The token is a per-session counter
 // rather than a timestamp, so two tasks started in the same instant still get

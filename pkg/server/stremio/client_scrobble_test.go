@@ -34,6 +34,7 @@ type sentScrobble struct {
 	progress float64
 	body     map[string]any
 	simkl    bool // sent to Simkl, not MDBList
+	v2       bool // sent to MDBList's /v2 endpoints
 }
 
 type scrobbleHarness struct {
@@ -48,6 +49,9 @@ type scrobbleHarness struct {
 	// stopLag and startLag hold each stop or start back before it lands, as a
 	// slower request would.
 	stopLag, startLag time.Duration
+	// gate parks the next request until it is closed, and arrived says it is
+	// parked (holdNext).
+	gate, arrived chan struct{}
 	// dir holds the linked accounts' state.
 	dir string
 	// holeFrom, when set, is where the served file's data stops being
@@ -73,13 +77,22 @@ func newScrobbleHarness(t *testing.T, opts harnessOpts) *scrobbleHarness {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		h.mu.Lock()
-		lag := map[string]time.Duration{"/scrobble/stop": h.stopLag, "/scrobble/start": h.startLag}[r.URL.Path]
+		path, v2 := strings.CutPrefix(r.URL.Path, "/v2")
+		lag := map[string]time.Duration{"/scrobble/stop": h.stopLag, "/scrobble/start": h.startLag}[path]
 		h.mu.Unlock()
 		time.Sleep(lag)
 		h.mu.Lock()
+		gate, arrived := h.gate, h.arrived
+		h.gate = nil
+		h.mu.Unlock()
+		if gate != nil {
+			close(arrived)
+			<-gate
+		}
+		h.mu.Lock()
 		status, delay := h.status, h.delay
 		progress, _ := body["progress"].(float64)
-		h.sent = append(h.sent, sentScrobble{verb: r.URL.Path, progress: progress, body: body, simkl: r.Header.Get("simkl-api-key") != ""})
+		h.sent = append(h.sent, sentScrobble{verb: path, v2: v2, progress: progress, body: body, simkl: r.Header.Get("simkl-api-key") != ""})
 		h.mu.Unlock()
 		time.Sleep(delay)
 		w.WriteHeader(status)
@@ -215,18 +228,22 @@ func TestClientPlaybackWatchedThrough(t *testing.T) {
 	wantScrobble(t, h.settle(t, 2)[1], "stop", 90.28)
 }
 
-// Pausing reports the same position over and over; nothing goes out until
-// the stop, which is where the client says it is.
+// A client repeats its paused position over and over; MDBList hears the pause
+// once, the resume as a start where the client is, and then the stop.
 func TestClientPlaybackPauseAndResume(t *testing.T) {
 	h := newScrobbleHarness(t, harnessOpts{})
 	h.report("a", ClientPlaybackStart, 0)
 	h.settle(t, 1)
 	for range 3 {
-		h.report("a", ClientPlaybackProgress, 720) // paused
+		h.pause("a", 720)
 	}
 	h.report("a", ClientPlaybackProgress, 730) // resumed
+	h.report("a", ClientPlaybackProgress, 740) // ordinary progress
 	h.report("a", ClientPlaybackStop, 900)
-	wantScrobble(t, h.settle(t, 2)[1], "stop", 62.5)
+	sent := h.settle(t, 4)
+	wantScrobble(t, sent[1], "pause", 50)
+	wantScrobble(t, sent[2], "start", 50.69)
+	wantScrobble(t, sent[3], "stop", 62.5)
 }
 
 // A client that never said it started still reports: its first progress

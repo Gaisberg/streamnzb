@@ -2,6 +2,7 @@ package stremio
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -107,14 +108,14 @@ func (s *Server) scrobbleStart(stream *auth.Stream, sess *session.Session, rs *r
 		s.clientPlayback.mu.Lock()
 		rs.start = func() {
 			if !rs.reported.Load() {
-				s.transportStart(stream, sess, item)
+				s.transportStart(stream, sess, item, true)
 			}
 		}
 		s.clientPlayback.mu.Unlock()
 		s.afterReportGrace(rs, func() { s.runFallbackStart(rs) })
 		return
 	}
-	s.transportStart(stream, sess, s.liveItem(sess))
+	s.transportStart(stream, sess, s.liveItem(sess), false)
 }
 
 // takenItem is what a title is scrobbled as, taken while its session was
@@ -127,10 +128,24 @@ func (s *Server) liveItem(sess *session.Session) func() (scrobble.Item, bool) {
 	return func() (scrobble.Item, bool) { return s.scrobbleItemForSession(sess) }
 }
 
+// transportOrigin is the transport's own send for a session, jellyfin when it
+// takes the stream's Jellyfin lane.
+func transportOrigin(stream *auth.Stream, sess *session.Session, jellyfin bool) scrobbleOrigin {
+	from := scrobbleOrigin{attempt: fmt.Sprintf("serve-%p", sess)}
+	if jellyfin {
+		from.jellyfin = stream.Username
+	}
+	return from
+}
+
 // transportStart sends the transport's start for the session, once, as item.
-func (s *Server) transportStart(stream *auth.Stream, sess *session.Session, itemFor func() (scrobble.Item, bool)) {
+func (s *Server) transportStart(stream *auth.Stream, sess *session.Session, itemFor func() (scrobble.Item, bool), jellyfin bool) {
+	defer sess.LockReports()()
 	if !sess.Once(onceTransportStarted) {
 		return
+	}
+	if jellyfin {
+		sess.Once(onceTransportStartJellyfin)
 	}
 	targets := scrobbleTargets(s.runtime(), stream)
 	if len(targets) == 0 {
@@ -142,7 +157,7 @@ func (s *Server) transportStart(stream *auth.Stream, sess *session.Session, item
 		logger.Debug("Playback not scrobbled: no id a target can place", "content", sess.ContentID)
 		return
 	}
-	s.sendScrobble(targets, clientPlaybackKey(stream, sess.ContentID), sess.ContentID, scrobble.VerbStart, item, sess.ServedProgressPercent())
+	s.sendScrobble(targets, clientPlaybackKey(stream, sess.ContentID), sess.ContentID, scrobble.VerbStart, item, sess.ServedProgressPercent(), transportOrigin(stream, sess, jellyfin))
 }
 
 // scrobbleStopIfIdle runs as a serve unwinds, after playback bookkeeping: when
@@ -175,6 +190,7 @@ func (s *Server) scrobbleStopIfIdle(stream *auth.Stream, sess *session.Session, 
 		s.afterReportGrace(rs, func() {
 			s.runFallbackStart(rs)
 			if !rs.reported.Load() {
+				sess.Once(onceTransportStopJellyfin)
 				sess.Once(onceTransportStopDue)
 				s.transportStopIfIdle(stream, sess, item)
 			}
@@ -191,8 +207,15 @@ func (s *Server) scrobbleStopIfIdle(stream *auth.Stream, sess *session.Session, 
 // atomic step, so a serve ending and a fallback timer firing together send it
 // once.
 func (s *Server) transportStopIfIdle(stream *auth.Stream, sess *session.Session, itemFor func() (scrobble.Item, bool)) {
+	defer sess.LockReports()()
 	if sess.CurrentActivePlays() != 0 || !sess.TakeOnce(onceTransportStopDue) {
 		return
+	}
+	// The stop takes its start's lane, whoever ends the session, so it cannot
+	// overtake it.
+	jellyfin := sess.TakeOnce(onceTransportStopJellyfin)
+	if sess.OnceDone(onceTransportStarted) {
+		jellyfin = sess.OnceDone(onceTransportStartJellyfin)
 	}
 	targets := scrobbleTargets(s.runtime(), stream)
 	if len(targets) == 0 {
@@ -212,7 +235,7 @@ func (s *Server) transportStopIfIdle(stream *auth.Stream, sess *session.Session,
 		return
 	}
 	sess.SetLastReportedProgress(progress)
-	s.sendScrobble(targets, clientPlaybackKey(stream, sess.ContentID), sess.ContentID, scrobble.VerbStop, item, progress)
+	s.sendScrobble(targets, clientPlaybackKey(stream, sess.ContentID), sess.ContentID, scrobble.VerbStop, item, progress, transportOrigin(stream, sess, jellyfin))
 }
 
 // maxQueuedScrobbles bounds the sends one lane holds behind the one in
@@ -225,16 +248,29 @@ const maxQueuedScrobbles = 16
 // add it to history; below it a stop only leaves a resume position.
 const scrobbleWatchedPercent = 80
 
-// scrobbleLanes sends one target's scrobbles of one stream's title one at a
-// time, in the order they were made, so a slow request is never overtaken by
-// a later one: a resume's start by the stop before it, a fallback's stop by
-// its start. Each lane is a target, a stream and a title, so a target that
-// hangs holds back no other target, title or stream, and a lane's goroutine
-// lives only while it has sends.
+// scrobbleOrigin is where a send came from.
+type scrobbleOrigin struct {
+	jellyfin string // the stream's name for a Jellyfin client's playback, "" for Stremio
+	reported bool   // decided from the client's own report, not the transport
+	quiet    bool   // the idle stop of a playback that went quiet paused
+	attempt  string // opaque playback identity, for diagnostics
+}
+
+// scrobbleLanes sends each lane's scrobbles one at a time, in the order they
+// were made, so a slow request is never overtaken by a later one: a resume's
+// start by the stop before it, a fallback's stop by its start. A target that
+// hangs holds back no other target or stream, and a lane's goroutine lives
+// only while it has sends.
 //
-// A lane is one account's one item at one target, and a full lane makes room
-// by dropping the oldest waiting send a later one makes moot, never the new
-// one: a start, which any later send restates or ends; else a stop below the
+// A ClientTarget's sends for a stream's Jellyfin playbacks, reported or
+// fallback, share one lane: its account shows one thing at a time per app, so
+// the next title's start must not overtake this one's pause. Nothing there
+// makes another send moot; a full lane drops by rank (evict).
+//
+// Every other lane is a target, a stream and a title, one account's one item,
+// so a target that hangs holds back no other title either. A full one makes
+// room by dropping the oldest waiting send a later one makes moot, never the
+// new one: a start, which any later send restates or ends; else a stop below the
 // watched mark, whose resume position a later stop replaces; else a watched
 // stop, when a later one is watched too. A stop is never dropped for a later
 // start, which leaves its resume position standing. Of 17 sends at most three
@@ -253,6 +289,7 @@ type scrobbleLanes struct {
 type laneSend struct {
 	verb     string
 	progress float64
+	shared   bool // on a stream's shared Jellyfin lane
 	// send makes the request under ctx, or only accounts for it when ctx is
 	// nil (dropped to make room) or done (shut down).
 	send func(ctx context.Context)
@@ -283,6 +320,34 @@ func overflow(waiting []laneSend, next laneSend) int {
 	return 0 // unreachable past three waiting sends
 }
 
+// retention ranks a send on a full shared lane: a watched stop writes
+// history; a pause or a partial stop holds a resume position; a start or
+// resume only says what is playing now.
+func retention(s laneSend) int {
+	switch {
+	// Ranked by the percentage the request will carry.
+	case s.verb == scrobble.VerbStop && scrobble.ClampProgress(s.progress) >= scrobbleWatchedPercent:
+		return 2
+	case s.verb == scrobble.VerbStop || s.verb == scrobble.VerbPause:
+		return 1
+	}
+	return 0
+}
+
+// evict picks what a full shared lane drops from all, the newest send last:
+// the oldest of the lowest rank, which may be the newest itself.
+// shortcut: the queue is bounded, so enough higher-ranked sends lose lower
+// ones, including the latest state; persist the queue if that ever matters.
+func evict(all []laneSend) int {
+	at := 0
+	for i, s := range all {
+		if retention(s) < retention(all[at]) {
+			at = i
+		}
+	}
+	return at
+}
+
 // run queues next on lane, after the lane's earlier sends, reporting false
 // once the lanes are closed.
 func (l *scrobbleLanes) run(lane string, next laneSend) bool {
@@ -296,9 +361,16 @@ func (l *scrobbleLanes) run(lane string, next laneSend) bool {
 	}
 	if waiting, busy := l.lanes[lane]; busy {
 		if len(waiting) >= maxQueuedScrobbles {
-			i := overflow(waiting, next)
-			waiting[i].send(nil)
-			waiting = slices.Delete(waiting, i, i+1)
+			all := append(waiting[:len(waiting):len(waiting)], next)
+			var i int
+			if next.shared {
+				i = evict(all)
+			} else {
+				i = overflow(waiting, next)
+			}
+			all[i].send(nil)
+			l.lanes[lane] = slices.Delete(all, i, i+1)
+			return true
 		}
 		l.lanes[lane] = append(waiting, next)
 		return true
@@ -337,11 +409,22 @@ func (l *scrobbleLanes) close() {
 }
 
 // sendScrobble sends one scrobble to each target in the background, on that
-// target's lane for the stream and title (lane, clientPlaybackKey): after the
-// lane's earlier sends, and before its later ones. Nothing goes out once the
-// shutdown drain is over.
-func (s *Server) sendScrobble(targets []scrobble.Target, lane, contentID, verb string, item scrobble.Item, progress float64) {
+// target's lane: for the stream and title (lane, clientPlaybackKey), or the
+// stream's shared Jellyfin lane; after the lane's earlier sends, and before
+// its later ones. Only a ClientTarget hears pauses and resumes, and it alone
+// is spared the idle stop of a paused playback, which past its watched mark
+// would record a play nobody finished. Nothing goes out once the shutdown
+// drain is over.
+func (s *Server) sendScrobble(targets []scrobble.Target, lane, contentID, verb string, item scrobble.Item, progress float64, from scrobbleOrigin) {
 	for _, target := range targets {
+		client, follows := target.(scrobble.ClientTarget)
+		if !follows && (verb == scrobble.VerbPause || verb == scrobble.VerbResume) {
+			continue
+		}
+		if follows && from.quiet {
+			logger.Debug("Scrobble stop skipped: the playback went quiet paused", "target", target.Name(), "content", contentID)
+			continue
+		}
 		// A target that cannot address this item is skipped: anime only
 		// anime-lists' aired mapping names has no Simkl address, and anime only
 		// MAL names has no MDBList one. Neither is a failure.
@@ -349,10 +432,21 @@ func (s *Server) sendScrobble(targets []scrobble.Target, lane, contentID, verb s
 			logger.Debug("Scrobble skipped: the target cannot place this item", "target", target.Name(), "content", contentID)
 			continue
 		}
+		key, shared, report := target.Name()+"|"+lane, false, target.Scrobble
+		if follows && from.jellyfin != "" {
+			// NUL, so no title lane's key can spell it.
+			key, shared = "jellyfin\x00"+target.Name()+"\x00"+from.jellyfin, true
+			if from.reported {
+				report = client.ScrobbleClient
+			}
+		}
 		s.scrobbleSends.Add(1)
-		queued := s.scrobbleLanes.run(target.Name()+"|"+lane, laneSend{verb: verb, progress: progress, send: func(ctx context.Context) {
+		queued := s.scrobbleLanes.run(key, laneSend{verb: verb, progress: progress, shared: shared, send: func(ctx context.Context) {
 			defer s.scrobbleSends.Done()
 			switch {
+			case ctx == nil && shared:
+				logger.Warn("Scrobble dropped: the queue is full", "target", target.Name(), "verb", verb, "content", contentID, "progress", int(progress), "attempt", from.attempt)
+				return
 			case ctx == nil:
 				logger.Debug("Scrobble superseded: a later send for the title makes it moot", "target", target.Name(), "verb", verb, "content", contentID, "progress", int(progress))
 				return
@@ -362,7 +456,7 @@ func (s *Server) sendScrobble(targets []scrobble.Target, lane, contentID, verb s
 			}
 			ctx, cancel := context.WithTimeout(ctx, scrobbleRequestTimeout)
 			defer cancel()
-			if err := target.Scrobble(ctx, verb, item, progress); err != nil {
+			if err := report(ctx, verb, item, progress); err != nil {
 				logger.Debug("Scrobble failed", "target", target.Name(), "verb", verb, "content", contentID, "err", err)
 				return
 			}

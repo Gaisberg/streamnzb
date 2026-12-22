@@ -37,7 +37,7 @@ func TestPlayingReportsArePassedOnForScrobbling(t *testing.T) {
 	want := []stremio.ClientPlayback{
 		{Event: stremio.ClientPlaybackStart, PositionSeconds: 119},
 		{Event: stremio.ClientPlaybackProgress, PositionSeconds: 127},
-		{Event: stremio.ClientPlaybackProgress, PositionSeconds: 127},
+		{Event: stremio.ClientPlaybackProgress, PositionSeconds: 127, Paused: true},
 		{Event: stremio.ClientPlaybackStop, PositionSeconds: 187},
 		{Event: stremio.ClientPlaybackStop, PositionSeconds: -1},
 	}
