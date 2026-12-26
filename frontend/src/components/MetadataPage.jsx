@@ -15,7 +15,7 @@ import { ProfileManager } from "@/components/ProfileManager"
 import { SortableList, SortableRow } from "@/components/SortableList"
 import { SelectionSection } from "@/components/ui/selection-section"
 import { moveItem, uniquePreserveOrder } from "@/lib/lists"
-import { Check, ChevronRight, Info, KeyRound, Link2, Loader2, Pencil, Plus, Search, ShieldCheck, TriangleAlert, X } from "lucide-react"
+import { Check, ChevronRight, Info, KeyRound, Link2, Loader2, Pencil, Plus, RotateCcw, Search, ShieldCheck, TriangleAlert, X } from "lucide-react"
 import { apiFetch } from "@/api"
 import { nameKey, usageByName } from "@/lib/usage"
 import { cn } from "@/lib/utils"
@@ -148,6 +148,33 @@ function seedRows(registry, savedCatalogs) {
   return rows
 }
 
+// effectiveToggles maps each id to the saved entry that speaks for it: the first
+// enabled one, as the server picks, or else the last disabled one.
+function effectiveToggles(savedCatalogs) {
+  const byID = new Map()
+  for (const toggle of savedCatalogs || []) {
+    if (!byID.has(toggle.id) || byID.get(toggle.id).enabled === false) byID.set(toggle.id, toggle)
+  }
+  return byID
+}
+
+// catalogToggles rebuilds the saved list in the given order without losing
+// names. A renamed built-in that leaves the list is kept disabled, so it comes
+// back with its name. Only registry ids are kept: a save refuses unknown ones.
+function catalogToggles(ids, savedCatalogs, registry) {
+  const saved = savedCatalogs || []
+  const byID = effectiveToggles(saved)
+  const builtIn = new Set(registry.map((def) => def.id))
+  return [
+    ...ids.map((id) => ({ ...byID.get(id), id, enabled: true })),
+    ...saved
+      .filter((toggle) => toggle.name && builtIn.has(toggle.id) && !ids.includes(toggle.id))
+      // A duplicate of an enabled entry must not outlive it and supply the name.
+      .filter((toggle) => byID.get(toggle.id) === toggle || byID.get(toggle.id).enabled === false)
+      .map((toggle) => ({ ...toggle, enabled: false })),
+  ]
+}
+
 // defaultMetadataProfile is a fresh profile: null catalogs means the registry
 // defaults apply until the user edits the list.
 function defaultMetadataProfile(name) {
@@ -203,17 +230,28 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
   const [knownSourceURLs, setKnownSourceURLs] = useState(() => new Set())
   const [sourceLoading, setSourceLoading] = useState(false)
   const [sourceError, setSourceError] = useState("")
-  const [editingExternalID, setEditingExternalID] = useState(null)
-  const [editingExternalName, setEditingExternalName] = useState("")
+  const [editingID, setEditingID] = useState(null)
+  const [editingName, setEditingName] = useState("")
 
   const externalRows = useMemo(() => draft.external_catalogs || [], [draft.external_catalogs])
   const externalDefs = useMemo(() => externalRows.map((source) => ({ id: source.id, name: source.name, type: source.remote_type === "tv" ? "series" : String(source.remote_type || "").toLowerCase(), provider: "external", source_label: externalSourceLabel(source), supports_skip: source.supports_skip !== false })), [externalRows])
-  const allDefs = useMemo(() => [...registry, ...externalDefs], [registry, externalDefs])
+  // Imported rows are named by their source entry, so only built-ins take the
+  // toggle's name.
+  const allDefs = useMemo(() => {
+    const saved = effectiveToggles(draft.catalogs)
+    return [
+      ...registry.map((def) => {
+        const name = saved.get(def.id)?.name?.trim()
+        return name ? { ...def, name, defaultName: def.name } : def
+      }),
+      ...externalDefs,
+    ]
+  }, [registry, externalDefs, draft.catalogs])
   const defsByID = useMemo(() => new Map(allDefs.map((def) => [def.id, def])), [allDefs])
   const rows = useMemo(() => seedRows(allDefs, draft.catalogs ?? null), [allDefs, draft.catalogs])
 
   const setRows = (next) => {
-    onChange({ ...draft, catalogs: next.map((id) => ({ id, enabled: true })) })
+    onChange({ ...draft, catalogs: catalogToggles(next, draft.catalogs, registry) })
   }
 
   // setSourceList stores a media type's priority order. A list that matches the
@@ -288,24 +326,35 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
       remote_id: catalog.remote_id,
       supports_skip: catalog.supports_skip !== false,
     }]
-    onChange({ ...draft, external_catalogs: next, catalogs: [...rows, next[next.length - 1].id].map((id) => ({ id, enabled: true })) })
+    onChange({ ...draft, external_catalogs: next, catalogs: catalogToggles([...rows, next[next.length - 1].id], draft.catalogs, registry) })
   }
 
   const renameExternalCatalog = (id, name) => onChange({ ...draft, external_catalogs: externalRows.map((source) => source.id === id ? { ...source, name } : source) })
-  const removeCatalog = (id) => onChange({ ...draft, catalogs: rows.filter((rowID) => rowID !== id).map((rowID) => ({ id: rowID, enabled: true })), external_catalogs: externalRows.filter((source) => source.id !== id) })
-  const startRenameExternalCatalog = (source) => {
-    setEditingExternalID(source.id)
-    setEditingExternalName(source.name)
+  const removeCatalog = (id) => onChange({ ...draft, catalogs: catalogToggles(rows.filter((rowID) => rowID !== id), draft.catalogs, registry), external_catalogs: externalRows.filter((source) => source.id !== id) })
+  // An empty name drops the override. An unchanged one is not saved, so a
+  // never-configured profile keeps following the default list.
+  const setCatalogName = (def, name) => {
+    const override = name === (def.defaultName ?? def.name) ? "" : name
+    if (override === (def.defaultName ? def.name : "")) return
+    // Edit the saved list in place: rows not shown here (Simkl while unlinked)
+    // must survive. Only a never-configured list is built from the visible rows.
+    const saved = draft.catalogs ?? rows.map((id) => ({ id, enabled: true }))
+    const target = effectiveToggles(saved).get(def.id)
+    onChange({ ...draft, catalogs: saved.map((toggle) => toggle === target ? { ...toggle, name: override || undefined } : toggle) })
   }
-  const finishRenameExternalCatalog = (id) => {
-    const name = editingExternalName.trim()
-    if (name) renameExternalCatalog(id, name)
-    setEditingExternalID(null)
-    setEditingExternalName("")
+  const startRename = (def) => {
+    setEditingID(def.id)
+    setEditingName(def.name)
   }
-  const cancelRenameExternalCatalog = () => {
-    setEditingExternalID(null)
-    setEditingExternalName("")
+  const cancelRename = () => {
+    setEditingID(null)
+    setEditingName("")
+  }
+  const finishRename = (def) => {
+    const name = editingName.trim()
+    if (def.provider !== "external") setCatalogName(def, name)
+    else if (name) renameExternalCatalog(def.id, name)
+    cancelRename()
   }
 
   return (
@@ -347,36 +396,39 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
                   return (
                     <SortableRow key={id} id={id}>
                       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                        {def.provider === "external" ? (
-                          editingExternalID === def.id ? (
-                            <div className="flex min-w-0 items-center gap-1">
-                              <Input
-                                autoFocus
-                                className="h-8 max-w-sm text-sm"
-                                value={editingExternalName}
-                                onChange={(e) => setEditingExternalName(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") finishRenameExternalCatalog(def.id)
-                                  if (e.key === "Escape") cancelRenameExternalCatalog()
-                                }}
-                                aria-label={`Rename ${def.name}`}
-                              />
-                              <Button type="button" variant="ghost" size="icon-sm" className="shrink-0" onClick={() => finishRenameExternalCatalog(def.id)} aria-label={`Save ${def.name}`}>
-                                <Check className="h-3.5 w-3.5" />
+                        {editingID === def.id ? (
+                          <div className="flex min-w-0 items-center gap-1">
+                            <Input
+                              autoFocus
+                              className="h-8 max-w-sm text-sm"
+                              value={editingName}
+                              onChange={(e) => setEditingName(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") finishRename(def)
+                                if (e.key === "Escape") cancelRename()
+                              }}
+                              aria-label={`Rename ${def.name}`}
+                            />
+                            <Button type="button" variant="ghost" size="icon-sm" className="shrink-0" onClick={() => finishRename(def)} aria-label={`Save ${def.name}`}>
+                              <Check className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" onClick={cancelRename} aria-label="Cancel rename">
+                              <X className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        ) : (
+                          <div className="flex min-w-0 items-center gap-1">
+                            <span className="truncate text-sm font-medium">{def.name}</span>
+                            <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground hover:text-foreground" onClick={() => startRename(def)} aria-label={`Rename ${def.name}`}>
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                            {def.defaultName && (
+                              <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground hover:text-foreground" onClick={() => setCatalogName(def, "")} aria-label={`Reset ${def.name} to default name`} title={`Reset to ${def.defaultName}`}>
+                                <RotateCcw className="h-3.5 w-3.5" />
                               </Button>
-                              <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" onClick={cancelRenameExternalCatalog} aria-label="Cancel rename">
-                                <X className="h-3.5 w-3.5" />
-                              </Button>
-                            </div>
-                          ) : (
-                            <div className="flex min-w-0 items-center gap-1">
-                              <span className="truncate text-sm font-medium">{def.name}</span>
-                              <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground hover:text-foreground" onClick={() => startRenameExternalCatalog(externalRows.find((source) => source.id === def.id))} aria-label={`Rename ${def.name}`}>
-                                <Pencil className="h-3.5 w-3.5" />
-                              </Button>
-                            </div>
-                          )
-                        ) : <span className="truncate text-sm font-medium">{def.name}</span>}
+                            )}
+                          </div>
+                        )}
                         <CatalogBadges def={def} />
                       </div>
                       <Button
@@ -821,8 +873,11 @@ export function MetadataPage({ config, onPersist, isSaving, saveStatus }) {
         emptyText="No metadata profiles yet. Without one, every stream serves streams only."
         isSaving={isSaving}
         saveStatus={saveStatus}
-        renderEditor={(draft, setDraft) => (
+        renderEditor={(draft, setDraft, { index }) => (
+          // Keyed so an open rename never carries over to another profile. The
+          // count changes when a delete moves another one into this index.
           <MetadataProfileEditor
+            key={`${profiles.length}:${index}`}
             draft={draft}
             onChange={setDraft}
             registry={registry}

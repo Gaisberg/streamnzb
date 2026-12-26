@@ -269,6 +269,10 @@ func enabledCatalogDefs(profile *config.MetadataProfileConfig) []CatalogDef {
 		for _, def := range allDefs {
 			if def.ID == t.ID {
 				seen[t.ID] = true
+				// def is a copy, so the registry is never written to.
+				if name := strings.TrimSpace(t.Name); name != "" && def.Provider != "external" {
+					def.Name = name
+				}
 				defs = append(defs, def)
 				found = true
 				break
