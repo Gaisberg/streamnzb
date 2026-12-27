@@ -672,7 +672,7 @@ func (s *Server) buildSeriesMetaFromTVDBWithVideos(ctx context.Context, profile 
 			Episode:   ep.Number,
 			Overview:  ep.Overview,
 			Thumbnail: ep.Image,
-			Runtime:   ep.Runtime,
+			Runtime:   episodeRuntime(ep.Runtime),
 		}
 		if ep.Aired != "" {
 			video.Released = ep.Aired + "T00:00:00.000Z"
@@ -682,6 +682,15 @@ func (s *Server) buildSeriesMetaFromTVDBWithVideos(ctx context.Context, profile 
 	}
 	specialsLast(meta.Videos)
 	return meta, nil
+}
+
+// episodeRuntime renders an episode's length in minutes the way Stremio expects
+// it, or empty when the provider has none.
+func episodeRuntime(minutes int) string {
+	if minutes <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d min", minutes)
 }
 
 // specialsLast keeps the provider's episode order but moves season 0 to the
@@ -784,7 +793,7 @@ func (s *Server) buildSeriesMetaFromTMDB(ctx context.Context, profile *config.Me
 				Season:   n,
 				Episode:  ep.EpisodeNumber,
 				Overview: ep.Overview,
-				Runtime:  ep.Runtime,
+				Runtime:  episodeRuntime(ep.Runtime),
 			}
 			if ep.AirDate != "" {
 				video.Released = ep.AirDate + "T00:00:00.000Z"

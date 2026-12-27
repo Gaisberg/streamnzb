@@ -185,8 +185,8 @@ func runtimeTicks(runtime string) *int64 {
 // average: a finale or a special is rarely the average, and the client's
 // scrubber and "time left" read this number.
 func episodeRuntimeTicks(video stremio.MetaVideo, meta *stremio.MetaObject) *int64 {
-	if video.Runtime > 0 {
-		return int64Ptr(int64(video.Runtime) * 60 * ticksPerSecond)
+	if ticks := runtimeTicks(video.Runtime); ticks != nil {
+		return ticks
 	}
 	return runtimeTicks(meta.Runtime)
 }
