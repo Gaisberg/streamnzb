@@ -13,6 +13,7 @@ import (
 	"streamnzb/pkg/auth"
 	"streamnzb/pkg/core/app"
 	"streamnzb/pkg/core/config"
+	"streamnzb/pkg/core/env"
 	"streamnzb/pkg/core/health"
 	"streamnzb/pkg/core/logger"
 	"streamnzb/pkg/core/persistence"
@@ -71,6 +72,8 @@ type Server struct {
 	// out of logging in.
 	quickConnect         *auth.QuickConnect
 	quickConnectThrottle loginThrottle
+	// oidc is the OpenID Connect login, nil when off. Set once before serving.
+	oidc *auth.OIDC
 
 	availNZBURL    string
 	availNZBAPIKey string
@@ -618,6 +621,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/api/auth/check", s.proxyAuthMiddleware(http.HandlerFunc(s.handleAuthCheck)))
 	mux.HandleFunc("/api/auth/logout", s.handleLogout)
 	mux.HandleFunc("/api/info", s.handleInfo)
+	mux.HandleFunc("/api/auth/oidc/start", s.handleOIDCStart)
+	mux.HandleFunc(env.OIDCCallbackPath, s.handleOIDCCallback)
 
 	credentialMiddleware := auth.StreamAuthMiddleware(s.streamManager, func() string { return s.adminUsername() }, func() string { return s.adminToken() })
 	// Trusted-proxy identity first, then the cookie/bearer checks for

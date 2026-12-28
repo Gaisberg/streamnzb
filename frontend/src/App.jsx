@@ -116,6 +116,7 @@ function App() {
     wsStatus,
     ws,
     version,
+    ssoUrl,
     logs,
     componentHealth,
     refreshComponentHealth,
@@ -172,8 +173,11 @@ function App() {
     // it backwards — an admin reaching the UI through a reverse-proxy sub-path
     // was read as a stream client whenever that copy was missing. Asking the
     // server first answers it for both.
+    // A failed single sign-on lands here under a prefix too, and only the login
+    // screen reports it. Read now: that screen drops the flag from the URL.
+    const ssoFailed = new URLSearchParams(window.location.search).has('sso_error')
     const applyUnauthenticated = () => {
-      if (isLegacyPath) {
+      if (isLegacyPath && !ssoFailed) {
         hasLoggedOutRef.current = false
         setAuthenticated(true)
         setCurrentUser('legacy')
@@ -299,7 +303,7 @@ function App() {
   }
 
   if (!authenticated) {
-    return <Login onLogin={handleLogin} version={version} />
+    return <Login onLogin={handleLogin} version={version} ssoUrl={ssoUrl} />
   }
 
   if (mustChangePassword && currentUser) {

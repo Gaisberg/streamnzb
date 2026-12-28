@@ -2,6 +2,7 @@ package env
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -114,6 +115,76 @@ const AdminForcePasswordResetEnv = "ADMIN_FORCE_PASSWORD_RESET"
 const TrustedProxyAuthHeaderEnv = "TRUSTED_PROXY_AUTH_HEADER"
 const TrustedProxiesEnv = "TRUSTED_PROXIES"
 const CatalogSourceNetworksEnv = "CATALOG_SOURCE_NETWORKS"
+
+const (
+	OIDCEnabledEnv      = "OIDC_ENABLED"
+	OIDCIssuerEnv       = "OIDC_ISSUER"
+	OIDCClientIDEnv     = "OIDC_CLIENT_ID"
+	OIDCClientSecretEnv = "OIDC_CLIENT_SECRET"
+	OIDCRedirectURIEnv  = "OIDC_REDIRECT_URI"
+	OIDCAdminGroupEnv   = "OIDC_ADMIN_GROUP"
+)
+
+// OIDCCallbackPath is where the provider sends the browser back to. The
+// redirect URI must end with it; a reverse proxy may add a prefix.
+const OIDCCallbackPath = "/api/auth/oidc/callback"
+
+// OIDCSettings configures the dashboard's OpenID Connect login. Env-only on
+// purpose: the client secret must never reach config.json or the config API.
+type OIDCSettings struct {
+	Issuer       string
+	ClientID     string
+	ClientSecret string
+	RedirectURI  string
+	AdminGroup   string
+}
+
+// OIDC returns nil, nil when the login is switched off, and an error naming
+// the offending variables (never their values) when it is on but unusable.
+func OIDC() (*OIDCSettings, error) {
+	if !envBool(OIDCEnabledEnv, "", false) {
+		return nil, nil
+	}
+	s := &OIDCSettings{
+		Issuer:       os.Getenv(OIDCIssuerEnv),
+		ClientID:     os.Getenv(OIDCClientIDEnv),
+		ClientSecret: os.Getenv(OIDCClientSecretEnv),
+		RedirectURI:  os.Getenv(OIDCRedirectURIEnv),
+		AdminGroup:   os.Getenv(OIDCAdminGroupEnv),
+	}
+	var bad []string
+	if _, ok := httpsURL(s.Issuer); !ok {
+		bad = append(bad, OIDCIssuerEnv)
+	}
+	if !exactValue(s.ClientID) {
+		bad = append(bad, OIDCClientIDEnv)
+	}
+	if strings.TrimSpace(s.ClientSecret) == "" {
+		bad = append(bad, OIDCClientSecretEnv)
+	}
+	if u, ok := httpsURL(s.RedirectURI); !ok || u.RawPath != "" ||
+		!strings.HasSuffix(u.Path, OIDCCallbackPath) || strings.HasPrefix(u.Path, "//") {
+		bad = append(bad, OIDCRedirectURIEnv)
+	}
+	if !exactValue(s.AdminGroup) {
+		bad = append(bad, OIDCAdminGroupEnv)
+	}
+	if len(bad) > 0 {
+		return nil, fmt.Errorf("missing or invalid: %s", strings.Join(bad, ", "))
+	}
+	return s, nil
+}
+
+// exactValue rejects blank values and stray surrounding whitespace, which
+// would make an exact comparison silently fail forever.
+func exactValue(v string) bool { return v != "" && v == strings.TrimSpace(v) }
+
+func httpsURL(raw string) (*url.URL, bool) {
+	u, err := url.Parse(raw)
+	ok := err == nil && exactValue(raw) && !strings.ContainsAny(raw, "?#") &&
+		u.Scheme == "https" && u.Hostname() != "" && u.User == nil
+	return u, ok
+}
 
 var DefaultIndexerUserAgent = "StreamNZB/dev"
 var runtimeHeadersMu sync.RWMutex
@@ -362,6 +433,7 @@ var booleanEnvNames = []string{
 	StreamNZBEasynewsAdvancedSearchEnv,
 	EasynewsSpamFilterEnv,
 	StreamNZBEasynewsSpamFilterEnv,
+	OIDCEnabledEnv,
 }
 
 // MalformedBooleans returns every boolean variable that is set to something

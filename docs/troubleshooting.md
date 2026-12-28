@@ -129,6 +129,20 @@ One caveat behind a reverse proxy or tunnel: every request arrives from the prox
 
 Passwords themselves are stored as salted argon2id hashes. Instances created before that change carry the older format and are upgraded silently on the next successful login — there is nothing to do, and no need to re-enter the password.
 
+## Single sign-on fails or the button is missing
+
+The login screen only says that sign-on failed; the reason is in the log.
+
+| Log message | What to check |
+|---|---|
+| `OIDC login is off` (startup) | The named variables. Both URLs must be `https`, without a query string |
+| `OIDC login could not start` | StreamNZB cannot reach the issuer, does not trust its certificate, or `OIDC_ISSUER` differs from the published issuer |
+| `OIDC login refused by the provider` | The provider's own log; often the redirect URI, scopes or access policy |
+| `OIDC login failed` with `provider refused` | Client ID, secret or token endpoint auth method |
+| `OIDC login failed` naming the groups claim or group | The user's groups, and that the provider sends `groups` as a list |
+
+`no matching login in progress` (logged at Debug) means the login took over ten minutes, the callback was opened twice, StreamNZB restarted in between, or the browser did not keep the cookie because the sign-in started on a different host from the redirect URI.
+
 ## Force password reset on next startup
 
 If you need to force the admin account to land on the password-change screen after restart, set:

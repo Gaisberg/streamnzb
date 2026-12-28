@@ -105,6 +105,98 @@ Cross-site requests: the dashboard's own session cookie is `SameSite=Strict`, wh
 
 What stays the same: the Stremio addon and stream URLs are unaffected (they carry their own tokens), the admin password still exists and still works, `/api/login` still answers, and a bearer token still works for scripts. The admin token is never returned to a proxy-vouched request, so revoking the person at the proxy revokes their access. The **Log out** button clears StreamNZB's cookie only; the next request is vouched for again by the proxy, so to actually sign out, sign out of the proxy.
 
+## Single sign-on with OpenID Connect
+
+The dashboard can offer **Sign in with SSO** next to the password login. An OpenID Connect provider you run (Authelia, Authentik, Keycloak and the like) signs you in, and members of one group you name become the StreamNZB admin. It covers the dashboard only: Stremio, Jellyfin, Newznab and NNTP clients keep their own credentials. This is separate from the trusted-proxy login above, and you need only one of the two.
+
+It is set by environment variables only, read once at startup, so restart after changing them:
+
+| Variable | Meaning |
+|---|---|
+| `OIDC_ENABLED` | `true` turns the feature on. Default `false` |
+| `OIDC_ISSUER` | The provider's issuer URL, `https`, exactly as it publishes it (a trailing slash counts) |
+| `OIDC_CLIENT_ID` | Client ID registered at the provider |
+| `OIDC_CLIENT_SECRET` | That client's secret. The client must be confidential |
+| `OIDC_REDIRECT_URI` | The public `https` address of the callback, ending in `/api/auth/oidc/callback` |
+| `OIDC_ADMIN_GROUP` | Members of this group are the admin. Matched exactly, including case |
+
+If one is missing or invalid, StreamNZB logs which and runs with SSO off; the password login is not affected.
+
+```sh
+OIDC_ENABLED=true
+OIDC_ISSUER=https://auth.example.com
+OIDC_CLIENT_ID=streamnzb
+OIDC_CLIENT_SECRET=the-plaintext-secret
+OIDC_REDIRECT_URI=https://streamnzb.example.com/api/auth/oidc/callback
+OIDC_ADMIN_GROUP=streamnzb-admins
+```
+
+Put your user in that group at the provider, and register the redirect URI there character for character.
+
+### Authelia
+
+An example client, to adapt to your Authelia version. It was tested against Authelia 4.39.28 with `authorization_policy: one_factor`; `two_factor` was not tested.
+
+```yaml
+identity_providers:
+  oidc:
+    clients:
+      - client_id: streamnzb
+        client_name: StreamNZB
+        # authelia crypto hash generate pbkdf2 --variant sha512 --random
+        # prints both: the digest goes here, the password in OIDC_CLIENT_SECRET.
+        client_secret: '$pbkdf2-sha512$...'
+        public: false
+        authorization_policy: two_factor
+        require_pkce: true
+        pkce_challenge_method: S256
+        redirect_uris:
+          - https://streamnzb.example.com/api/auth/oidc/callback
+        scopes: [openid, groups]
+        response_types: [code]
+        grant_types: [authorization_code]
+        token_endpoint_auth_method: client_secret_basic
+        userinfo_signed_response_alg: none
+```
+
+### What the provider has to support
+
+- The authorization code flow with PKCE (`S256`), and `client_secret_basic` or `client_secret_post` at the token endpoint. StreamNZB tries the first, then the second.
+- A `groups` claim that is a list of strings, in the ID token or the UserInfo response. UserInfo is asked only when the ID token has no such claim. UserInfo must be plain JSON, not a signed JWT. The claim name is not configurable.
+- StreamNZB requests `openid groups` when the provider lists a `groups` scope, otherwise `openid profile` when it lists `profile` or publishes no list, and otherwise just `openid`. If your provider lists `groups` but the client is not allowed it, sign-in fails with `invalid_scope`. If it sends groups through a claim mapper without a `groups` scope (common with Keycloak and Authentik), the mapper has to apply under a scope that is requested.
+
+### HTTPS and reverse proxies
+
+The issuer, every endpoint it advertises and the redirect URI must be `https`, with a certificate StreamNZB's host trusts; a private CA has to be in the system trust store. Plain HTTP is refused. A provider on a private address is fine. TLS may end at your proxy: StreamNZB takes the public address from `OIDC_REDIRECT_URI`, never from request headers, and the session cookie from an SSO login is always `Secure`. **Sign in with SSO** always goes to the host in the redirect URI, even if you opened the dashboard on another address.
+
+Under a path prefix (`https://example.com/nzb/`), include the prefix in the redirect URI. A fresh visit there shows the login screen, as does a failed sign-in. You can also start a sign-in directly at `https://example.com/nzb/api/auth/oidc/start`.
+
+The proxy must forward WebSocket upgrades for `/api/ws`, which the dashboard needs after signing in. nginx does not do this by default, and the nginx example above does not configure it: its location also has to pass the `Upgrade` and `Connection` headers on.
+
+The callback's query string carries a one-time authorization code. To keep it out of nginx's **access log**, add a second `map` after the one shown earlier and log on its result instead:
+
+```nginx
+# http { } block. $request_uri is the request as the browser sent it; $uri can
+# change while nginx handles it, for example on the way to a custom error page.
+map $request_uri $log_request_oidc {
+    ~*^[^?]*/api/auth/oidc/callback/?(\?|$)  0;
+    default                                  $log_request;
+}
+
+# server { } block, replacing the earlier if=$log_request
+access_log /var/log/nginx/access.log combined if=$log_request_oidc;
+```
+
+This does not affect nginx's **error log**. When a request fails at the proxy (for example, because StreamNZB cannot be reached), the error log can record the whole request line, query string included, and `if=` does not apply to it. Treat error logs as sensitive: limit who can read them, keep them no longer than needed, and remove query strings before sharing them. The same applies to the provider's own requests, which carry `state` and `nonce`, if it runs behind the same nginx.
+
+### Sessions, logout and recovery
+
+- An SSO login gets the same session as a password login: seven days, ended by **Log out** or by changing the admin password.
+- **Log out** ends the StreamNZB session only. You stay signed in at the provider, so **Sign in with SSO** may let you straight back in.
+- Removing someone from the group, or disabling them at the provider, stops their next SSO login but not a session they already have. Changing the admin password from your own session ends all the others.
+- Every group member is the same single admin, and can change the admin password. While a forced password change is pending, an SSO login is shown the same screen.
+- The password login always stays, so a provider outage does not lock you out. Keep that password safe; if it is lost, see [Force password reset](troubleshooting.md#force-password-reset-on-next-startup).
+
 ## What to avoid
 
 - **Cloudflare Tunnel / proxied Cloudflare DNS** — throttles sustained video throughput and may violate Cloudflare's terms. See [Troubleshooting](troubleshooting.md#buffering-behind-cloudflare-tunnel).

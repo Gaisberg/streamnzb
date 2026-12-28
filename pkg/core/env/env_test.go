@@ -568,6 +568,7 @@ func TestBooleanEnvNamesCoversEveryFixedName(t *testing.T) {
 		"StreamNZBEasynewsAdvancedSearchEnv": StreamNZBEasynewsAdvancedSearchEnv,
 		"EasynewsSpamFilterEnv":              EasynewsSpamFilterEnv,
 		"StreamNZBEasynewsSpamFilterEnv":     StreamNZBEasynewsSpamFilterEnv,
+		"OIDCEnabledEnv":                     OIDCEnabledEnv,
 	}
 
 	for _, file := range files {
@@ -624,5 +625,54 @@ func TestTrustedProxyOverrides(t *testing.T) {
 	}
 	if len(o.TrustedProxies) != 2 || o.TrustedProxies[0] != "172.18.0.0/16" || o.TrustedProxies[1] != "10.0.0.5" || !contains(keys, KeyTrustedProxies) {
 		t.Fatalf("proxies not read: %+v %v", o, keys)
+	}
+}
+
+func TestOIDCSettings(t *testing.T) {
+	valid := map[string]string{
+		OIDCEnabledEnv:      "true",
+		OIDCIssuerEnv:       "https://auth.example.com",
+		OIDCClientIDEnv:     "streamnzb",
+		OIDCClientSecretEnv: "s3cret-value",
+		OIDCRedirectURIEnv:  "https://nzb.example.com/api/auth/oidc/callback",
+		OIDCAdminGroupEnv:   "streamnzb admins",
+	}
+	read := func(name, value string) (*OIDCSettings, error) {
+		for k, v := range valid {
+			t.Setenv(k, v)
+		}
+		t.Setenv(name, value)
+		return OIDC()
+	}
+
+	if s, err := read(OIDCEnabledEnv, "true"); err != nil || s == nil || s.AdminGroup != "streamnzb admins" {
+		t.Fatalf("valid settings refused: %v %v", s, err)
+	}
+	for _, off := range []string{"", "false", "maybe"} {
+		if s, err := read(OIDCEnabledEnv, off); s != nil || err != nil {
+			t.Fatalf("OIDC_ENABLED=%q must be silently off: %v %v", off, s, err)
+		}
+	}
+	if s, err := read(OIDCRedirectURIEnv, "https://nzb.example.com/prefix/api/auth/oidc/callback"); err != nil || s == nil {
+		t.Fatalf("a proxy path prefix must be accepted: %v", err)
+	}
+
+	for name, values := range map[string][]string{
+		OIDCIssuerEnv:       {"", "http://auth.example.com", "https://", "https://auth.example.com?x=1", "https://u:p@auth.example.com", " https://auth.example.com"},
+		OIDCClientIDEnv:     {"", "  ", "id "},
+		OIDCClientSecretEnv: {"", "  "},
+		OIDCRedirectURIEnv: {"", "http://nzb.example.com/api/auth/oidc/callback", "https://nzb.example.com/", "https://nzb.example.com/api/auth/oidc/callback#x",
+			"https://nzb.example.com//evil.com/api/auth/oidc/callback", "https://nzb.example.com/%2F/api/auth/oidc/callback"},
+		OIDCAdminGroupEnv: {"", " ", "admins "},
+	} {
+		for _, value := range values {
+			s, err := read(name, value)
+			if s != nil || err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("%s=%q: want refusal naming the variable, got %v %v", name, value, s, err)
+			}
+			if strings.Contains(err.Error(), "s3cret") {
+				t.Fatalf("error leaks the secret: %v", err)
+			}
+		}
 	}
 }

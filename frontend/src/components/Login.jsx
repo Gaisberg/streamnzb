@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -6,11 +6,24 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { AlertCircle, Loader2 } from "lucide-react"
 import { apiFetch } from "@/api"
 
-export default function Login({ onLogin, version }) {
+// The server redirects back with ?sso_error after a failed single sign-on. Why
+// it failed is only in the server log.
+const SSO_ERROR = 'Single sign-on failed. Try again or use your password.'
+
+export default function Login({ onLogin, version, ssoUrl }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState(() =>
+    new URLSearchParams(window.location.search).has('sso_error') ? SSO_ERROR : '')
   const [loading, setLoading] = useState(false)
+
+  // Dropped from the address bar so a reload or bookmark does not repeat it.
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has('sso_error')) return
+    url.searchParams.delete('sso_error')
+    window.history.replaceState(null, '', url)
+  }, [])
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -102,6 +115,11 @@ export default function Login({ onLogin, version }) {
               )}
             </Button>
           </form>
+          {ssoUrl && (
+            <Button asChild variant="outline" className="mt-4 w-full">
+              <a href={ssoUrl}>Sign in with SSO</a>
+            </Button>
+          )}
         </CardContent>
       </Card>
     </div>
