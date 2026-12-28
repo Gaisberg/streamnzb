@@ -19,9 +19,10 @@ import (
 )
 
 // A Jellyfin library is a catalog: each enabled browse catalog of the
-// stream's metadata profile is one library folder, its rows are the
-// folder's items, and paging walks the catalog's pages. Search runs the
-// hidden search carriers the addon uses for Stremio's search screen.
+// stream's metadata profile is one library folder (or part of a box set, see
+// collections.go), its rows are the folder's items, and paging walks the
+// catalog's pages. Search runs the hidden search carriers the addon uses for
+// Stremio's search screen.
 
 const (
 	// defaultLimit is the page a client gets when it does not say; maxLimit
@@ -200,17 +201,35 @@ func (s *Server) enabledCatalogByID(rq *request, catalogID string) (stremio.Cata
 	return stremio.CatalogDef{}, false
 }
 
-func (s *Server) handleViews(w http.ResponseWriter, rq *request) {
+// libraries lists what a client shows as the server's libraries: the
+// Collections library first when there is anything in it, then every catalog
+// no collection has taken in. A grouped catalog stays openable by its id.
+func (s *Server) libraries(rq *request) ([]*baseItem, error) {
 	defs, err := s.views(rq)
+	if err != nil {
+		return nil, err
+	}
+	var items []*baseItem
+	if len(s.collections(rq)) > 0 {
+		items = append(items, s.collectionsView())
+	}
+	for _, def := range defs {
+		if !def.Grouped {
+			items = append(items, s.viewItem(def))
+		}
+	}
+	return items, nil
+}
+
+func (s *Server) handleViews(w http.ResponseWriter, rq *request) {
+	items, err := s.libraries(rq)
 	if err != nil {
 		logger.Warn("Jellyfin views failed", "stream", rq.streamName(), "err", err)
 		writeJSON(w, http.StatusOK, emptyResult())
 		return
 	}
 	result := emptyResult()
-	for _, def := range defs {
-		result.Items = append(result.Items, s.viewItem(def))
-	}
+	result.Items = append(result.Items, items...)
 	result.TotalRecordCount = len(result.Items)
 	writeJSON(w, http.StatusOK, result)
 }
@@ -231,13 +250,12 @@ type virtualFolder struct {
 // Clients that sync a server (UHF) enumerate libraries here rather than
 // through UserViews, so an empty answer leaves them with no library at all.
 func (s *Server) handleVirtualFolders(w http.ResponseWriter, rq *request) {
-	defs, err := s.views(rq)
+	views, err := s.libraries(rq)
 	if err != nil {
 		logger.Warn("Jellyfin virtual folders failed", "stream", rq.streamName(), "err", err)
 	}
 	folders := []virtualFolder{}
-	for _, def := range defs {
-		view := s.viewItem(def)
+	for _, view := range views {
 		folders = append(folders, virtualFolder{
 			Name:               view.Name,
 			Locations:          []string{view.Path},
@@ -370,7 +388,13 @@ func (s *Server) handleItems(w http.ResponseWriter, rq *request) {
 	}
 	if parent == "" {
 		items := s.allItems(rq, include)
-		writeJSON(w, http.StatusOK, page(items, start, limit, true))
+		// Box sets are named by clients that want them (a Collections tab). No
+		// filter means titles, as before collections existed.
+		open := len(items) > 0
+		if slices.Contains(include, boxSetType) {
+			items = append(s.boxSets(rq), items...)
+		}
+		writeJSON(w, http.StatusOK, page(items, start, limit, open))
 		return
 	}
 	id, err := decodeItemID(parent)
@@ -379,7 +403,18 @@ func (s *Server) handleItems(w http.ResponseWriter, rq *request) {
 		return
 	}
 	switch id.Kind {
+	case kindCollection:
+		c, _ := s.collectionByID(rq, id)
+		writeJSON(w, http.StatusOK, s.collectionPage(rq, c, nil, include, start, limit))
 	case kindView:
+		if id.CatalogID == collectionsCatalogID {
+			var sets []*baseItem
+			if len(include) == 0 || slices.Contains(include, boxSetType) {
+				sets = s.boxSets(rq)
+			}
+			writeJSON(w, http.StatusOK, page(sets, start, limit, false))
+			return
+		}
 		def, ok := s.enabledCatalogByID(rq, id.CatalogID)
 		if !ok || !wantsType(include, def.Type) {
 			writeJSON(w, http.StatusOK, emptyResult())
@@ -1023,7 +1058,19 @@ func (s *Server) meta(ctx context.Context, rq *request, id itemID) (*stremio.Met
 // decodes but names nothing (an episode the series does not have).
 func (s *Server) itemByID(rq *request, id itemID) (*baseItem, error) {
 	switch id.Kind {
+	case kindCollection:
+		c, ok := s.collectionByID(rq, id)
+		if !ok {
+			return nil, nil
+		}
+		return s.boxSetItem(c), nil
 	case kindView:
+		if id.CatalogID == collectionsCatalogID {
+			if len(s.collections(rq)) == 0 {
+				return nil, nil
+			}
+			return s.collectionsView(), nil
+		}
 		def, ok := s.enabledCatalogByID(rq, id.CatalogID)
 		if !ok {
 			return nil, nil

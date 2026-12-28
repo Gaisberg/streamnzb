@@ -49,7 +49,7 @@ func (s *Server) SetupRoutes(mux *http.ServeMux) {
 		// lockstep — a prefix listed in only one of them either serves the SPA
 		// to bad tokens (missing here) or falls through to the SPA entirely
 		// (missing below).
-		isStremioRoute := effectivePath == "/manifest.json" || effectivePath == FailoverOrderPath || strings.HasPrefix(effectivePath, "/stream/") || strings.HasPrefix(effectivePath, "/meta/") || strings.HasPrefix(effectivePath, "/catalog/") || strings.HasPrefix(effectivePath, "/play/") || strings.HasPrefix(effectivePath, "/next/")
+		isStremioRoute := effectivePath == "/manifest.json" || effectivePath == FailoverOrderPath || effectivePath == NuvioCollectionsPath || strings.HasPrefix(effectivePath, "/stream/") || strings.HasPrefix(effectivePath, "/meta/") || strings.HasPrefix(effectivePath, "/catalog/") || strings.HasPrefix(effectivePath, "/play/") || strings.HasPrefix(effectivePath, "/next/")
 
 		if len(parts) >= 1 && parts[0] != "" {
 			token := parts[0]
@@ -98,6 +98,8 @@ func (s *Server) SetupRoutes(mux *http.ServeMux) {
 			s.handleNextRelease(w, r, authenticatedStream)
 		} else if path == FailoverOrderPath {
 			s.handleFailoverOrder(w, r, authenticatedStream)
+		} else if path == NuvioCollectionsPath {
+			s.handleNuvioCollections(w, r)
 		} else if path == "/health" {
 			s.handleHealth(w, r)
 		} else if strings.HasPrefix(path, "/api/") {

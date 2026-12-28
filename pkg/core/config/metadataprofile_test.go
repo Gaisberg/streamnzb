@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -326,5 +327,13 @@ func TestMetadataProfileByName(t *testing.T) {
 	}
 	if p := cfg.MetadataProfileByName("nope"); p != nil {
 		t.Error("unknown name must resolve to nil")
+	}
+}
+
+// A profile without collections, which every older config is, writes none.
+func TestCollectionsAreOmittedWhenUnset(t *testing.T) {
+	data, err := json.Marshal(MetadataProfileConfig{Name: "Default"})
+	if err != nil || strings.Contains(string(data), "collections") {
+		t.Fatalf("profile = %s (err %v), want no collections key", data, err)
 	}
 }

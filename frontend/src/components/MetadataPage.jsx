@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label"
 import { PasswordInput } from "@/components/ui/password-input"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Slider } from "@/components/ui/slider"
+import { CatalogCollections } from "@/components/CatalogCollections"
 import { EnvOverrideIndicator } from "@/components/EnvOverrideIndicator"
 import { ProfileManager } from "@/components/ProfileManager"
 import { SortableList, SortableRow } from "@/components/SortableList"
@@ -449,6 +450,12 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
           </div>
         </CardContent>
       </Card>
+
+      <CatalogCollections
+        collections={draft.collections}
+        catalogs={rows.map((id) => defsByID.get(id)).filter(Boolean)}
+        onChange={(next) => onChange({ ...draft, collections: next.length ? next : undefined })}
+      />
 
       <Card className="border border-border bg-card">
         <CardHeader className="pb-3">

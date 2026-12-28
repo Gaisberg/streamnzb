@@ -312,6 +312,9 @@ func parseCatalogPath(path string) (catalogRequest, bool) {
 	if extra != nil {
 		req.Search = strings.TrimSpace(extra.Get("search"))
 		req.Genre = strings.TrimSpace(extra.Get("genre"))
+		if strings.EqualFold(req.Genre, noGenre) {
+			req.Genre = ""
+		}
 		if skip, err := strconv.Atoi(extra.Get("skip")); err == nil && skip > 0 {
 			req.Skip = skip
 		}
@@ -530,8 +533,12 @@ func previewReleaseTime(released string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// catalogUsesCrossDedup reports whether a catalog is a home-screen row that
+// takes part in "a title appears only in the highest row that carries it". A
+// grouped catalog is not: a home row must not lose a title to a list that is
+// folded away, and a collection's lists stay complete.
 func catalogUsesCrossDedup(def CatalogDef) bool {
-	return def.Provider != "external"
+	return def.Provider != "external" && !def.Grouped
 }
 
 // pagesLocally reports whether a catalog can answer a skip out of a response
@@ -2009,8 +2016,9 @@ func (s *Server) higherRankedCatalogIDs(ctx context.Context, profile *config.Met
 		}
 		// User-pasted catalogs are intentionally excluded from cross-board
 		// deduplication. Never fetch an uncached third-party catalog merely to
-		// build the duplicate set for a built-in board row.
-		if def.Provider == "external" {
+		// build the duplicate set for a built-in board row. Grouped ones are not
+		// board rows at all.
+		if !catalogUsesCrossDedup(def) {
 			continue
 		}
 		// Best-effort de-duplication only: once the request's own deadline is

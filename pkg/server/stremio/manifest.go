@@ -32,6 +32,9 @@ type Catalog struct {
 	ID    string         `json:"id"`
 	Name  string         `json:"name"`
 	Extra []CatalogExtra `json:"extra,omitempty"`
+	// ShowInHome is false on a grouped catalog and absent otherwise. It is a
+	// Nuvio extension; see hideFromHome for the clients that ignore it.
+	ShowInHome *bool `json:"showInHome,omitempty"`
 }
 
 // CatalogExtra declares one extra a catalog supports (search, genre, skip).

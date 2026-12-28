@@ -88,6 +88,37 @@ The manifest URL itself must still be `https://`, so a self-hosted addon needs T
 
 > **Note:** an outbound HTTP proxy (`HTTPS_PROXY`) is not used for these fetches. Every connection has to be checked against the address it actually reaches, which is impossible when it is handed to a proxy instead.
 
+## Collections
+
+A collection puts several catalogs behind one tile with its own artwork: "Streaming services" instead of six rows, or "Kids" with a poster you made. Collections belong to a metadata profile and are edited on its **Collections** card, under the catalog list: give one a name, pick its catalogs, and optionally set a tile image, a background, a logo and a tile shape (poster, landscape or square). Drag to reorder them.
+
+What a client can show differs, so the same collection looks different in each:
+
+| Client | What it shows |
+|---|---|
+| **Jellyfin apps** | A **Collections** library, listed first, with one box set per collection carrying your artwork. Opening one lists the titles of all its catalogs together. Nothing to set up. See [Jellyfin](jellyfin.md#what-a-client-gets). |
+| **Nuvio** | A **Collections** home row with one folder per collection, carrying your artwork, each catalog a tab inside it. Needs an import, described below. |
+| **Stremio** | No collections: the addon protocol has nothing that groups catalogs or gives them artwork. The grouped rows leave the Board and stay available under Discover. |
+
+- **Grouped catalogs leave the home screen** — That is the point of grouping them, but **Keep these catalogs on the home screen** on a collection shows them in both places. A catalog may be in several collections; one of them asking to keep it is enough. Search is unaffected.
+- **Discover** — A grouped catalog lists **None** as its first genre, which means no genre filter. Stremio leaves a catalog off the Board only when it has to be asked for something, and that is the something.
+- **Duplicates** — A title normally appears only in the highest catalog that carries it. Grouped catalogs are left out of that in both directions: a home row never loses a title to a catalog that is folded away, and a collection's catalogs stay complete.
+- **Artwork** — Images are `http://` or `https://` URLs. Nuvio loads them itself, so they have to be reachable from the device; for Jellyfin apps StreamNZB relays them.
+- **Removing a catalog** — A catalog taken off the profile disappears from its collections and returns to them when it is added back. A collection with none of its catalogs left is not shown.
+
+As with any catalog change, Stremio and Nuvio have to reload the addon before their home screens change.
+
+### Importing into Nuvio
+
+Nuvio keeps collections in the app and an addon cannot push them, so they are imported once per account and again after you change a collection. Install the stream's addon in Nuvio first. The import URL is on the **Streams** page, in the stream's Stremio panel, as soon as its profile has a collection:
+
+`https://your-host:7000/<token>/nuvio-collections.json`
+
+- **On a TV** — Import from the URL in Nuvio's collection settings. Importing again updates the StreamNZB row and leaves your other collections alone.
+- **On a phone** — The app takes pasted text rather than a URL: open the URL in a browser, copy what it shows and paste it. **It replaces every collection already in the app**, so export the ones you want to keep first.
+
+The URL contains the stream's token, like the manifest URL, so treat it as a password. It answers 404 while the profile has no collections. The import refers to StreamNZB's own addon, so it needs the stream installed directly: with StreamNZB behind AIOStreams the catalogs carry other ids and the folders come up empty.
+
 ## API keys
 
 The TMDB and TVDB keys, and the Simkl and MDBList client ids, are shared by every profile and live in their own section at the bottom of the Metadata page. Built-in fallback keys make this work with zero setup; adding your own raises the ceiling and is recommended for anything beyond personal use.

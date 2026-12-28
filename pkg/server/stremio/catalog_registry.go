@@ -41,6 +41,9 @@ type CatalogDef struct {
 	ExternalRemoteID    string `json:"-"`
 	ExternalKind        string `json:"-"`
 	SourceLabel         string `json:"source_label,omitempty"`
+	// Grouped marks a catalog reached through a collection instead of a row of
+	// its own (see collections.go). Set per profile, never in the registry.
+	Grouped bool `json:"-"`
 }
 
 // catalogRegistry lists every browse catalog the addon can serve, in default
@@ -256,7 +259,7 @@ func enabledCatalogDefs(profile *config.MetadataProfileConfig) []CatalogDef {
 				defs = append(defs, def)
 			}
 		}
-		return append(defs, external...)
+		return markGrouped(profile, append(defs, external...))
 	}
 	allDefs := append(CatalogRegistry(), external...)
 	var defs []CatalogDef
@@ -284,7 +287,7 @@ func enabledCatalogDefs(profile *config.MetadataProfileConfig) []CatalogDef {
 			}
 		}
 	}
-	return defs
+	return markGrouped(profile, defs)
 }
 
 // externalCatalogDefs turns the explicit, selected rows on a profile into
@@ -357,10 +360,14 @@ func enabledCatalogs(profile *config.MetadataProfileConfig, genres GenreOptions,
 			continue
 		}
 		cat := Catalog{Type: def.Type, ID: def.ID, Name: def.Name}
+		var options []string
 		if def.SupportsGenre && genres != nil {
-			if options := genres(def); len(options) > 0 {
-				cat.Extra = append(cat.Extra, CatalogExtra{Name: "genre", Options: options})
-			}
+			options = genres(def)
+		}
+		if def.Grouped {
+			hideFromHome(&cat, options)
+		} else if len(options) > 0 {
+			cat.Extra = append(cat.Extra, CatalogExtra{Name: "genre", Options: options})
 		}
 		if def.SupportsSkip {
 			cat.Extra = append(cat.Extra, CatalogExtra{Name: "skip"})

@@ -67,6 +67,7 @@ func (fakeStreams) AuthenticateToken(token, adminUsername, adminToken string) (*
 type fakeCatalog struct {
 	mu            sync.Mutex
 	catalogs      []stremio.CatalogDef
+	collections   []stremio.Collection
 	rows          map[string][]stremio.MetaPreview
 	metas         map[string]*stremio.MetaObject
 	playlist      *stremio.PlaylistView
@@ -125,6 +126,13 @@ func (f *fakeCatalog) EnabledCatalogs(*auth.Stream) ([]stremio.CatalogDef, error
 		return nil, stremio.ErrMetadataDisabled
 	}
 	return f.catalogs, nil
+}
+
+func (f *fakeCatalog) Collections(*auth.Stream) ([]stremio.Collection, error) {
+	if f.disabled {
+		return nil, stremio.ErrMetadataDisabled
+	}
+	return f.collections, nil
 }
 
 // Genres is TMDB's list for the type; the movie and series lists share
