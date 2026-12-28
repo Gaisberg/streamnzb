@@ -34,6 +34,9 @@ export function useProfileDrafts({
   const [selected, setSelected] = useState(0)
   const [draft, setDraft] = useState(null)
   const [nameError, setNameError] = useState("")
+  // revision counts adoptions of a saved profile, so an editor can tell its
+  // draft was replaced rather than edited.
+  const [revision, setRevision] = useState(0)
 
   // pendingRef counts in-flight saves of our own, so the reseed effect can
   // tell our save echoing back through the config broadcast from an external
@@ -152,6 +155,7 @@ export function useProfileDrafts({
     }
     adoptedRef.current = current ? JSON.stringify(current) : null
     setDraft(current ? structuredClone(current) : null)
+    setRevision((n) => n + 1)
     setNameError("")
   }, [profiles, selected])
 
@@ -193,5 +197,5 @@ export function useProfileDrafts({
     commit(next, Math.max(0, Math.min(selected, next.length - 1)))
   }
 
-  return { selected, draft, setDraft, nameError, dirty, selectProfile, addProfile, duplicateProfile, deleteProfile }
+  return { selected, revision, draft, setDraft, nameError, dirty, selectProfile, addProfile, duplicateProfile, deleteProfile }
 }

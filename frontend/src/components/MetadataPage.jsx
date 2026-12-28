@@ -223,7 +223,7 @@ function CatalogBadges({ def }) {
 
 // MetadataProfileEditor is the detail pane: everything one profile carries.
 // Pure controlled component — every edit flows up through onChange.
-function MetadataProfileEditor({ draft, onChange, registry, registryError, certOptions }) {
+function MetadataProfileEditor({ draft, revision, onChange, registry, registryError, certOptions }) {
   const [addOpen, setAddOpen] = useState(false)
   const [query, setQuery] = useState("")
   const [sourcePreview, setSourcePreview] = useState(null)
@@ -338,12 +338,15 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
     if (override === (def.defaultName ? def.name : "")) return
     // Edit the saved list in place: rows not shown here (Simkl while unlinked)
     // must survive. Only a never-configured list is built from the visible rows.
-    const saved = draft.catalogs ?? rows.map((id) => ({ id, enabled: true }))
+    // The server serves imports after the defaults, so a first list keeps them.
+    const saved = draft.catalogs ?? [...rows, ...externalDefs.map((source) => source.id)].map((id) => ({ id, enabled: true }))
     const target = effectiveToggles(saved).get(def.id)
     onChange({ ...draft, catalogs: saved.map((toggle) => toggle === target ? { ...toggle, name: override || undefined } : toggle) })
   }
+  // An open rename belongs to the draft it started on, not its replacement.
+  const renameKey = (def) => `${revision}:${def.id}`
   const startRename = (def) => {
-    setEditingID(def.id)
+    setEditingID(renameKey(def))
     setEditingName(def.name)
   }
   const cancelRename = () => {
@@ -396,7 +399,7 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
                   return (
                     <SortableRow key={id} id={id}>
                       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                        {editingID === def.id ? (
+                        {editingID === renameKey(def) ? (
                           <div className="flex min-w-0 items-center gap-1">
                             <Input
                               autoFocus
@@ -874,12 +877,13 @@ export function MetadataPage({ config, onPersist, isSaving, saveStatus }) {
         emptyText="No metadata profiles yet. Without one, every stream serves streams only."
         isSaving={isSaving}
         saveStatus={saveStatus}
-        renderEditor={(draft, setDraft, { index }) => (
+        renderEditor={(draft, setDraft, { index, revision }) => (
           // Keyed so an open rename never carries over to another profile. The
           // count changes when a delete moves another one into this index.
           <MetadataProfileEditor
             key={`${profiles.length}:${index}`}
             draft={draft}
+            revision={revision}
             onChange={setDraft}
             registry={registry}
             registryError={registryError}

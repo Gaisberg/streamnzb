@@ -239,6 +239,49 @@ describe('MetadataPage catalog names', () => {
     expect(dialog.queryByText('Top Rated')).toBeNull()
   })
 
+  it('keeps imported catalogs when a rename materializes the default list', async () => {
+    const source = { remote_type: 'movie', remote_id: 'r', manifest_url: 'https://example.com/manifest.json' }
+    const external_catalogs = [{ ...source, id: 'external.a', name: 'First import' }, { ...source, id: 'external.b', name: 'Second import' }]
+    const { saved } = await renderPage({ catalogs: null, external_catalogs })
+    rename('Trending', 'Mine')
+    expect(saved().catalogs).toEqual([
+      { id: 'trend', enabled: true, name: 'Mine' },
+      { id: 'popular', enabled: true },
+      { id: 'external.a', enabled: true },
+      { id: 'external.b', enabled: true },
+    ])
+  })
+
+  it.each([
+    ['its own custom name', [{ id: 'trend', enabled: true, name: 'Grown ups' }], [{ id: 'trend', enabled: true, name: 'Cartoons' }], 'Grown ups'],
+    ['typed text on a default list', null, null, 'Trending'],
+  ])('drops an open rename holding %s when the profile is replaced', async (_, before, after, shown) => {
+    const onPersist = vi.fn()
+    const page = (name, catalogs) => <MetadataPage config={{ metadata_profiles: [{ name, catalogs }] }} onPersist={onPersist} />
+    const view = render(page('Adults', before))
+    await act(async () => {})
+    click(`Rename ${shown}`)
+    fireEvent.change(screen.getByRole('textbox', { name: `Rename ${shown}` }), { target: { value: 'Typed' } })
+    view.rerender(page('Kids', after))
+    await act(async () => {})
+    expect(screen.queryByRole('textbox', { name: /^Rename / })).toBeNull()
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(onPersist).not.toHaveBeenCalled()
+  })
+
+  it('keeps an open rename while the profile itself is renamed and saved', async () => {
+    function Harness() {
+      const [config, setConfig] = useState({ metadata_profiles: [{ name: 'Default' }] })
+      return <MetadataPage config={config} onPersist={setConfig} />
+    }
+    render(<Harness />)
+    await act(async () => {})
+    click('Rename Trending')
+    fireEvent.change(screen.getByRole('textbox', { name: 'metadata profile name' }), { target: { value: 'Family' } })
+    await act(async () => { vi.advanceTimersByTime(2000) })
+    expect(screen.getByRole('textbox', { name: 'Rename Trending' })).toBeTruthy()
+  })
+
   it('renames an imported row on its source entry, not the toggle', async () => {
     const external = { id: 'external.x', name: 'Imported', remote_type: 'movie', manifest_url: 'https://example.com/manifest.json' }
     const { saved } = await renderPage({ catalogs: [{ id: 'external.x', enabled: true }], external_catalogs: [external] })
