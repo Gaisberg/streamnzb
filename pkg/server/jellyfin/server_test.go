@@ -64,6 +64,10 @@ func (fakeStreams) AuthenticateToken(token, adminUsername, adminToken string) (*
 	return nil, errors.New("invalid token")
 }
 
+func (fakeStreams) GetAllStreams() []auth.Stream {
+	return []auth.Stream{{Username: "living-room", Token: testToken}, {Username: "kitchen", Token: testOtherToken}}
+}
+
 type fakeCatalog struct {
 	mu            sync.Mutex
 	catalogs      []stremio.CatalogDef
@@ -708,6 +712,23 @@ func TestTokenFormsAndCaseInsensitivity(t *testing.T) {
 		decodeInto(t, f.do(http.MethodGet, "/jellyfin/USERVIEWS", "", form...), &result)
 		if len(result.Items) != 3 {
 			t.Fatalf("%s: %d views", form[0], len(result.Items))
+		}
+	}
+	// Only the MediaBrowser header is URL-decoded: the token headers and the
+	// query (already decoded once) are taken as they are.
+	encoded := func(token string) string { return fmt.Sprintf("%%%02X", token[0]) + token[1:] }
+	for _, tc := range []struct {
+		name, path, header, value string
+		want                      int
+	}{
+		{"encoded MediaBrowser token", "/jellyfin/UserViews", "Authorization", `MediaBrowser Token="` + encoded(testToken) + `"`, http.StatusOK},
+		{"encoded admin token", "/jellyfin/UserViews", "Authorization", `MediaBrowser Token="` + encoded(testAdminToken) + `"`, http.StatusUnauthorized},
+		{"encoded X-Emby-Token", "/jellyfin/UserViews", "X-Emby-Token", encoded(testToken), http.StatusUnauthorized},
+		{"encoded X-MediaBrowser-Token", "/jellyfin/UserViews", "X-MediaBrowser-Token", encoded(testToken), http.StatusUnauthorized},
+		{"doubly encoded api_key", "/jellyfin/UserViews?api_key=" + url.QueryEscape(encoded(testToken)), "X-None", "", http.StatusUnauthorized},
+	} {
+		if rec := f.do(http.MethodGet, tc.path, "", tc.header, tc.value); rec.Code != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, rec.Code, tc.want)
 		}
 	}
 	var result queryResult
@@ -2262,6 +2283,22 @@ func TestMediaBrowserHeaderParsing(t *testing.T) {
 	}
 	if id, ok := parseMediaBrowserHeader(`Emby UserId="", Client="Infuse", Device="Apple TV", DeviceId="d", Version="7", Token=abc`); !ok || id.Token != "abc" || id.Client != "Infuse" {
 		t.Fatalf("emby form: %+v %v", id, ok)
+	}
+	// Values are URL-encoded by the Kotlin SDK, and decoded once. One that
+	// does not decode, or decodes to a control character, stays as sent.
+	for raw, want := range map[string]string{
+		"Jellyfin+Android+TV":                "Jellyfin Android TV",
+		"Living+Room+%E6%B0%B4%E6%AF%8D":     "Living Room 水母",
+		"Sam%27s%20TV%2C%20S24%2B%3D%22a%22": `Sam's TV, S24+="a"`,
+		"100%252B":                           "100%2B",
+		"100% TV+1":                          "100% TV+1",
+		"TV%0Alevel%3DERROR":                 "TV%0Alevel%3DERROR",
+	} {
+		for _, header := range []string{`MediaBrowser Device="` + raw + `"`, `Emby Device=` + raw} {
+			if id, _ := parseMediaBrowserHeader(header); id.Device != want {
+				t.Errorf("%s: device %q, want %q", header, id.Device, want)
+			}
+		}
 	}
 }
 

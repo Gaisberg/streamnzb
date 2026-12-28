@@ -54,6 +54,17 @@ const (
 type Streams interface {
 	AuthenticateStream(username, password string) (*auth.Stream, error)
 	AuthenticateToken(token, adminUsername, adminToken string) (*auth.Stream, error)
+	// GetAllStreams copies every stream under the manager's lock. Quick
+	// Connect reads the stream it signs in from such a copy.
+	GetAllStreams() []auth.Stream
+}
+
+// QuickConnect holds the pending Quick Connect requests a dashboard admin
+// approves. *auth.QuickConnect satisfies it; nil turns Quick Connect off.
+type QuickConnect interface {
+	Initiate(device auth.QuickConnectDevice, source string) (secret string, req auth.QuickConnectRequest, err error)
+	Status(secret string) (auth.QuickConnectRequest, bool)
+	Redeem(secret string) (token string, ok bool)
 }
 
 // Catalog is the slice of the Stremio addon the layer is built on.
@@ -126,6 +137,8 @@ type Options struct {
 	Playstate Playstate
 	// UserConfig keeps each stream's language and subtitle preferences.
 	UserConfig UserConfig
+	// QuickConnect is shared with the dashboard API, where the admin approves.
+	QuickConnect QuickConnect
 	// Version is the StreamNZB version, reported alongside the Jellyfin one.
 	Version string
 }
@@ -405,8 +418,9 @@ func serveCORS(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // redactedQuery renders a query for the log with its credentials masked:
-// api_key and apikey, the stream token a media source carries as tag, and
-// any parameter a client names after a token.
+// api_key and apikey, the stream token a media source carries as tag, the
+// secret of a Quick Connect poll, and any parameter a client names after a
+// token.
 func redactedQuery(q url.Values) string {
 	if len(q) == 0 {
 		return ""
@@ -414,7 +428,7 @@ func redactedQuery(q url.Values) string {
 	out := make(url.Values, len(q))
 	for key, values := range q {
 		lower := strings.ToLower(key)
-		if lower == "api_key" || lower == "apikey" || lower == "tag" || strings.Contains(lower, "token") {
+		if lower == "api_key" || lower == "apikey" || lower == "tag" || lower == "secret" || strings.Contains(lower, "token") {
 			values = []string{"REDACTED"}
 		}
 		out[key] = values
