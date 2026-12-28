@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -28,6 +30,7 @@ type oidcTest struct {
 	s        *Server
 	provider *httptest.Server
 	groups   []string
+	subject  string
 	nonce    string
 }
 
@@ -46,7 +49,7 @@ func newOIDCTest(t *testing.T) *oidcTest {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &oidcTest{t: t, s: s, groups: []string{"nzb-admins"}}
+	o := &oidcTest{t: t, s: s, groups: []string{"nzb-admins"}, subject: "subject-1"}
 	keys := &oidctest.Server{PublicKeys: []oidctest.PublicKey{{PublicKey: key.Public(), KeyID: "k", Algorithm: oidc.RS256}}}
 	o.provider = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		base := o.provider.URL
@@ -61,7 +64,7 @@ func newOIDCTest(t *testing.T) *oidcTest {
 			keys.ServeHTTP(w, r)
 		case "/token":
 			claims, _ := json.Marshal(map[string]any{
-				"iss": base, "aud": "streamnzb", "sub": "subject-1", "nonce": o.nonce,
+				"iss": base, "aud": "streamnzb", "sub": o.subject, "nonce": o.nonce,
 				"exp": time.Now().Add(time.Hour).Unix(), "groups": o.groups,
 			})
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -73,11 +76,25 @@ func newOIDCTest(t *testing.T) *oidcTest {
 		}
 	}))
 	t.Cleanup(o.provider.Close)
-	s.SetOIDC(auth.NewOIDC(env.OIDCSettings{
-		Issuer: o.provider.URL, ClientID: "streamnzb", ClientSecret: "provider-client-secret",
-		RedirectURI: oidcTestCallback, AdminGroup: "nzb-admins",
-	}, o.provider.Client().Transport))
+	o.serveAt(oidcTestCallback)
 	return o
+}
+
+func (o *oidcTest) serveAt(redirectURI string) {
+	o.s.SetOIDC(auth.NewOIDC(env.OIDCSettings{
+		Issuer: o.provider.URL, ClientID: "streamnzb", ClientSecret: "provider-client-secret",
+		RedirectURI: redirectURI, AdminGroup: "nzb-admins",
+	}, o.provider.Client().Transport))
+}
+
+// captureLog records what the handlers log, before the logger's own
+// sanitising and apart from its bounded history.
+func captureLog(t *testing.T) *bytes.Buffer {
+	var buf bytes.Buffer
+	previous := logger.Log
+	logger.Log = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	t.Cleanup(func() { logger.Log = previous })
+	return &buf
 }
 
 func (o *oidcTest) do(method, target, body string, shape ...func(*http.Request)) *httptest.ResponseRecorder {
@@ -149,9 +166,7 @@ func (o *oidcTest) check(cookie *http.Cookie) (int, map[string]any) {
 
 func TestOIDCLoginIssuesAnAdminSession(t *testing.T) {
 	o := newOIDCTest(t)
-	logger.Init("DEBUG")
-	t.Cleanup(func() { logger.SetLevel("INFO") })
-	before := len(logger.GetHistory())
+	logged := captureLog(t)
 
 	callback, flow := o.begin()
 	rec := o.do(http.MethodGet, callback, "", withCookies(flow))
@@ -208,7 +223,7 @@ func TestOIDCLoginIssuesAnAdminSession(t *testing.T) {
 		t.Error("session token reused")
 	}
 
-	logs := strings.Join(logger.GetHistory()[before:], "\n")
+	logs := logged.String()
 	if !strings.Contains(logs, "Signed in via OIDC") {
 		t.Fatal("the log was not captured")
 	}
@@ -282,17 +297,151 @@ func TestOIDCLoginsInTwoTabs(t *testing.T) {
 // for no current password.
 func TestOIDCForcedPasswordChange(t *testing.T) {
 	o := newOIDCTest(t)
-	o.s.config.AdminMustChangePassword = true
 	cookie := o.session()
+	const change = `{"password":"new-secret"}`
+	if got := o.do(http.MethodPost, "/api/auth/change-password", change, withCookies(cookie)).Code; got != http.StatusForbidden {
+		t.Fatalf("changed without the current password: %d", got)
+	}
+
+	o.s.config.AdminMustChangePassword = true
 	if _, body := o.check(cookie); body["must_change_password"] != true {
 		t.Fatalf("auth check: %v", body)
 	}
-	rec := o.do(http.MethodPost, "/api/auth/change-password", `{"password":"new-secret"}`, withCookies(cookie))
+	rec := o.do(http.MethodPost, "/api/auth/change-password", change, withCookies(cookie))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("forced reset: %d %s", rec.Code, rec.Body)
 	}
 	if _, body := o.check(cookie); body["must_change_password"] != false {
 		t.Fatalf("auth check after reset: %v", body)
+	}
+}
+
+// The documented way back in without the password, a session or SSO: the
+// pending change lets nobody in by itself, but takes the admin token.
+func TestForcedPasswordChangeWithTheAdminToken(t *testing.T) {
+	o := newOIDCTest(t)
+	const change = `{"password":"new-secret"}`
+	bearer := func(r *http.Request) { r.Header.Set("Authorization", "Bearer admin-token") }
+	if got := o.do(http.MethodPost, "/api/auth/change-password", change, bearer).Code; got != http.StatusForbidden {
+		t.Errorf("token without a pending change: %d", got)
+	}
+
+	o.s.config.AdminMustChangePassword = true
+	if got := o.do(http.MethodPost, "/api/auth/change-password", change).Code; got != http.StatusUnauthorized {
+		t.Errorf("anonymous: %d", got)
+	}
+	if got := o.do(http.MethodPost, "/api/login", `{"username":"admin","password":"forgotten"}`).Code; got != http.StatusUnauthorized {
+		t.Errorf("wrong password: %d", got)
+	}
+	if rec := o.do(http.MethodPost, "/api/auth/change-password", change, bearer); rec.Code != http.StatusOK {
+		t.Fatalf("admin token: %d %s", rec.Code, rec.Body)
+	}
+	if got := o.do(http.MethodPost, "/api/login", `{"username":"admin","password":"new-secret"}`).Code; got != http.StatusOK {
+		t.Errorf("login with the new password: %d", got)
+	}
+}
+
+// With no room for another login, the ones in progress still finish.
+func TestOIDCRefusesStartsWhenFull(t *testing.T) {
+	o := newOIDCTest(t)
+	logged := captureLog(t)
+	callback, flow := o.begin()
+	nonce := o.nonce
+	var refused *httptest.ResponseRecorder
+	for i := 0; refused == nil && i < 5000; i++ {
+		rec := o.do(http.MethodGet, "/api/auth/oidc/start", "", func(r *http.Request) {
+			r.RemoteAddr = "198.51.100.7:1"
+		})
+		if strings.HasPrefix(rec.Header().Get("Location"), "/") {
+			refused = rec
+		}
+	}
+	if refused == nil {
+		t.Fatal("starts are not limited")
+	}
+	if refused.Code != http.StatusFound || refused.Header().Get("Location") != "/?sso_error=1" || len(refused.Result().Cookies()) != 0 {
+		t.Errorf("refused start: %d %v", refused.Code, refused.Header())
+	}
+	if logs := logged.String(); !strings.Contains(logs, "too many logins in progress") || strings.Contains(logs, "level=WARN") {
+		t.Errorf("a refused start must be logged, at Debug:\n%s", logs)
+	}
+	if got := o.do(http.MethodPost, "/api/login", `{"username":"admin","password":"old-secret"}`).Code; got != http.StatusOK {
+		t.Errorf("password login: %d", got)
+	}
+	o.nonce = nonce
+	if rec := o.do(http.MethodGet, callback, "", withCookies(flow)); cookieNamed(rec, auth.SessionCookieName) == nil {
+		t.Errorf("the first login was lost: %q", rec.Header().Get("Location"))
+	}
+}
+
+// Redirects and cookies use the prefix as configured, escapes included.
+func TestOIDCUnderAPathPrefix(t *testing.T) {
+	o := newOIDCTest(t)
+	for _, prefix := range []string{"", "/nzb", "/nzb%3Fteam", "/my%20nzb"} {
+		o.serveAt("https://nzb.example.com" + prefix + env.OIDCCallbackPath)
+		callback, flow := o.begin()
+		rec := o.do(http.MethodGet, callback, "", withCookies(flow))
+		if got := rec.Header().Get("Location"); got != prefix+"/" || cookieNamed(rec, auth.SessionCookieName) == nil {
+			t.Errorf("%s: success went to %q", prefix, got)
+		}
+		cleared := cookieNamed(rec, flow.Name)
+		if flow.Path != prefix+env.OIDCCallbackPath || cleared == nil || cleared.Path != flow.Path || cleared.MaxAge >= 0 {
+			t.Errorf("%s: flow cookie at %q, cleared by %+v", prefix, flow.Path, cleared)
+		}
+		callback, flow = o.begin()
+		rec = o.do(http.MethodGet, callback+"&error=access_denied", "", withCookies(flow))
+		if got := rec.Header().Get("Location"); got != prefix+"/?sso_error=1" {
+			t.Errorf("%s: failure went to %q", prefix, got)
+		}
+	}
+}
+
+// The subject is whatever the provider says, so it is not logged.
+func TestOIDCSubjectIsNotLogged(t *testing.T) {
+	o := newOIDCTest(t)
+	for _, o.subject = range []string{
+		"5549239a-df5d-4ae4-a253-b1eac21cdb55",
+		"marker-secret",
+		"marker\ntime=2026-01-01 level=ERROR msg=forged",
+	} {
+		for want, groups := range map[string][]string{
+			"level=DEBUG msg=\"Signed in via OIDC\"\n":                                       {"nzb-admins"},
+			"level=WARN msg=\"OIDC login failed\" err=\"not a member of the admin group\"\n": {"users"},
+		} {
+			o.groups = groups
+			logged := captureLog(t)
+			rec, cookie := o.signIn()
+			if member := groups[0] == "nzb-admins"; (cookie != nil) != member || (rec.Header().Get("Location") == "/") != member {
+				t.Errorf("%q in %v: session %v, sent to %q", o.subject, groups, cookie != nil, rec.Header().Get("Location"))
+			}
+			// The line ends where the fixed text does: nothing is appended.
+			logs := logged.String()
+			if !strings.Contains(logs, want) {
+				t.Errorf("no %q in:\n%s", want, logs)
+			}
+			for _, part := range []string{"5549239a", "marker", "forged", "subject"} {
+				if strings.Contains(logs, part) {
+					t.Errorf("%q reached the log:\n%s", part, logs)
+				}
+			}
+		}
+	}
+}
+
+// Anyone can call the callback of a login they started, with any error.
+func TestOIDCCallbackErrorIsNotQuoted(t *testing.T) {
+	o := newOIDCTest(t)
+	for sent, want := range map[string]string{
+		"access_denied":                      "error=access_denied",
+		"access_denied marker":               "error=unrecognized",
+		"marker\nlevel=ERROR msg=\"forged\"": "error=unrecognized",
+	} {
+		logged := captureLog(t)
+		callback, flow := o.begin()
+		o.do(http.MethodGet, callback+"&error="+url.QueryEscape(sent), "", withCookies(flow))
+		if logs := logged.String(); !strings.Contains(logs, want) || strings.Contains(logs, "marker") || strings.Contains(logs, "forged") {
+			t.Errorf("%q logged as:\n%s", sent, logs)
+		}
 	}
 }
 

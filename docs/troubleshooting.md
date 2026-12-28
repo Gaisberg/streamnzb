@@ -143,6 +143,8 @@ The login screen only says that sign-on failed; the reason is in the log.
 
 `no matching login in progress` (logged at Debug) means the login took over ten minutes, the callback was opened twice, StreamNZB restarted in between, or the browser did not keep the cookie because the sign-in started on a different host from the redirect URI.
 
+`too many logins in progress` (also at Debug) means 1024 sign-ins were started and not finished. New ones are refused until some finish or pass their ten minutes; those already under way and the password login are not affected.
+
 ## Force password reset on next startup
 
 If you need to force the admin account to land on the password-change screen after restart, set:
@@ -153,3 +155,28 @@ ADMIN_FORCE_PASSWORD_RESET=true
 
 After the password has been changed, remove or disable this env var.
 When it remains enabled, StreamNZB will keep forcing the password-reset prompt on startup.
+
+This does not sign you in or reset a password you do not know: it only lets a signed-in admin set a new one without the current one.
+
+## Lost admin password
+
+Set `ADMIN_FORCE_PASSWORD_RESET=true` as above and restart. Then, whichever you have:
+
+- **A browser that is still signed in, or a working [SSO login](remote-access.md#single-sign-on-with-openid-connect):** open the dashboard and set a new password on the change screen.
+- **Neither:** use the admin token, the value of `admin_token` in `config.json` in the [data directory](configuration.md#data-directory). The token is what authenticates this request; the env var only waives the current password. Never put it in a URL. This is for an interactive Bash on Linux or WSL, with the Linux `curl` and `jq`. It does not work with the native Windows `curl` in Git Bash, which cannot reliably read the `<(...)` stream. Change the address to yours and paste the whole block, parentheses included. It prompts for the token and for a new password of at least 6 characters, and shows neither:
+
+  ```bash
+  (
+    set +ax; unset token password   # no tracing, nothing exported
+    IFS= read -rsp 'Admin token: ' token; echo
+    IFS= read -rsp 'New password: ' password; echo
+    printf %s "$password" | jq -Rs '{password: .}' |
+      curl --disable -H @<(printf 'Authorization: Bearer %s\n' "$token") \
+        -H 'Content-Type: application/json' --data-binary @- \
+        https://streamnzb.example.com/api/auth/change-password
+  )
+  ```
+
+  `--disable` keeps your default `curl` configuration out of it, which could turn on tracing or turn off certificate checks. The variables are gone when the block ends. A refusal is printed as an `error`; otherwise log in with the new password.
+
+Either way, remove the env var again afterwards.

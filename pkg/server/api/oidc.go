@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"streamnzb/pkg/auth"
@@ -34,6 +35,12 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	authURL, cookie, err := s.oidc.Start()
+	if errors.Is(err, auth.ErrOIDCBusy) {
+		// Debug: anyone can cause this, as often as they like.
+		logger.Debug("OIDC login refused", "err", err)
+		s.oidcFailed(w, r)
+		return
+	}
 	if err != nil {
 		logger.Warn("OIDC login could not start", "err", err)
 		s.oidcFailed(w, r)
@@ -64,12 +71,11 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 	code := query.Get("code")
 	if code == "" || query.Get("error") != "" {
-		logger.Warn("OIDC login refused by the provider", "error", truncateForLog(query.Get("error")))
+		logger.Warn("OIDC login refused by the provider", "error", auth.OIDCErrorCode(query.Get("error")))
 		s.oidcFailed(w, r)
 		return
 	}
-	subject, err := s.oidc.Complete(r.Context(), flow, code)
-	if err != nil {
+	if _, err := s.oidc.Complete(r.Context(), flow, code); err != nil {
 		logger.Warn("OIDC login failed", "err", err)
 		s.oidcFailed(w, r)
 		return
@@ -99,11 +105,6 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	// The redirect URI is https, so say so even if the proxy does not.
 	cookie.Secure = true
 	http.SetCookie(w, cookie)
-	logger.Debug("Signed in via OIDC", "subject", subject)
+	logger.Debug("Signed in via OIDC")
 	http.Redirect(w, r, s.oidc.HomePath(), http.StatusFound)
-}
-
-// truncateForLog bounds a value the caller of a public route chose.
-func truncateForLog(s string) string {
-	return s[:min(len(s), 64)]
 }

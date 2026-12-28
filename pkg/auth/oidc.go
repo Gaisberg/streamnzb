@@ -3,14 +3,17 @@ package auth
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -30,6 +33,11 @@ const (
 	oidcHTTPTimeout = 10 * time.Second
 	oidcMaxResponse = 1 << 20
 )
+
+// ErrOIDCBusy refuses a login because too many others are in progress.
+var ErrOIDCBusy = errors.New("too many logins in progress")
+
+var errOIDCNotHTTPS = errors.New("refusing a provider endpoint that is not https")
 
 // OIDC logs the dashboard admin in through an OpenID Connect provider with the
 // Authorization Code flow and PKCE. It only establishes that the person is in
@@ -89,7 +97,7 @@ func (t oidcTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if r.Body != nil {
 			r.Body.Close()
 		}
-		return nil, errors.New("refusing a provider endpoint that is not https")
+		return nil, errOIDCNotHTTPS
 	}
 	res, err := t.next.RoundTrip(r)
 	if err == nil {
@@ -116,7 +124,7 @@ func (o *OIDC) discover() (*oidcProvider, error) {
 		// Not the request's context: the key set keeps it for later fetches.
 		provider, err := oidc.NewProvider(oidc.ClientContext(context.Background(), o.client), o.settings.Issuer)
 		if err != nil {
-			return nil, fmt.Errorf("provider discovery: %s", truncate(err.Error()))
+			return nil, fmt.Errorf("provider discovery: %s", oidcErrorSummary(err))
 		}
 		if u, err := url.Parse(provider.Endpoint().AuthURL); err != nil || u.Scheme != "https" {
 			return nil, errors.New("provider discovery: the authorization endpoint is not https")
@@ -174,29 +182,29 @@ func (o *OIDC) Start() (authURL string, cookie *http.Cookie, err error) {
 		verifier: oauth2.GenerateVerifier(),
 		expires:  o.now().Add(OIDCFlowTTL),
 	}
-	o.store(state, flow)
+	if !o.store(state, flow) {
+		return "", nil, ErrOIDCBusy
+	}
 	return p.oauth.AuthCodeURL(state, oidc.Nonce(flow.nonce), oauth2.S256ChallengeOption(flow.verifier)),
 		o.FlowCookie(state, flow.binder, int(OIDCFlowTTL.Seconds())), nil
 }
 
-// store drops expired flows and, when full, the oldest one: an anonymous flood
-// of starts then has to outrun a login in progress rather than blocking all.
-func (o *OIDC) store(state string, flow OIDCFlow) {
+// store drops expired flows and reports whether there was room for this one. A
+// login in progress is never dropped for a new one: anyone can start those.
+func (o *OIDC) store(state string, flow OIDCFlow) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	now := o.now()
-	oldest := ""
 	for key, f := range o.flows {
 		if !f.expires.After(now) {
 			delete(o.flows, key)
-		} else if oldest == "" || f.expires.Before(o.flows[oldest].expires) {
-			oldest = key
 		}
 	}
 	if len(o.flows) >= oidcMaxFlows {
-		delete(o.flows, oldest)
+		return false
 	}
 	o.flows[state] = flow
+	return true
 }
 
 // Take consumes the flow for state, once, and only for the browser holding its
@@ -213,7 +221,8 @@ func (o *OIDC) Take(state, binder string) (OIDCFlow, bool) {
 }
 
 // Complete exchanges the code and returns the subject of an admin-group
-// member. Errors are safe to log: they carry no code, token or secret.
+// member. Errors are safe to log: they carry no code, token or secret, and
+// quote nothing the provider sent.
 func (o *OIDC) Complete(ctx context.Context, flow OIDCFlow, code string) (string, error) {
 	p, err := o.discover()
 	if err != nil {
@@ -231,7 +240,7 @@ func (o *OIDC) Complete(ctx context.Context, flow OIDCFlow, code string) (string
 	// Signature, issuer, audience and expiry.
 	id, err := p.verifier.Verify(ctx, raw)
 	if err != nil {
-		return "", fmt.Errorf("ID token: %s", truncate(err.Error()))
+		return "", fmt.Errorf("ID token: %s", oidcErrorSummary(err))
 	}
 
 	// The rest is left to the caller by the library.
@@ -272,7 +281,7 @@ func (o *OIDC) Complete(ctx context.Context, flow OIDCFlow, code string) (string
 		groups = extra["groups"]
 	}
 	if err := requireGroup(groups, o.settings.AdminGroup); err != nil {
-		return "", fmt.Errorf("subject %q refused: %w", truncate(id.Subject), err)
+		return "", err
 	}
 	return id.Subject, nil
 }
@@ -300,25 +309,73 @@ func requireGroup(raw json.RawMessage, want string) error {
 	return nil
 }
 
-// oidcErrorSummary keeps provider response bodies, which the library quotes
-// in its errors and which can echo credentials, out of the log.
+// oidcErrorSummary says what went wrong in fixed words. The libraries quote
+// what the provider sent, which can echo credentials or break a log line.
 func oidcErrorSummary(err error) string {
-	var refused *oauth2.RetrieveError
-	if errors.As(err, &refused) {
-		return fmt.Sprintf("provider refused: status %d, error %q", refused.Response.StatusCode, truncate(refused.ErrorCode))
+	var (
+		refused     *oauth2.RetrieveError
+		issuer      *oidc.IssuerMismatchError
+		expired     *oidc.TokenExpiredError
+		certificate *tls.CertificateVerificationError
+		lookup      *net.DNSError
+		system      syscall.Errno
+		network     *url.Error
+	)
+	// The untyped ones are told apart by how the library's own text begins.
+	text := err.Error()
+	switch {
+	case errors.As(err, &refused):
+		return fmt.Sprintf("provider refused: status %d, error %q", refused.Response.StatusCode, OIDCErrorCode(refused.ErrorCode))
+	case errors.As(err, &issuer):
+		return "the provider publishes a different issuer than OIDC_ISSUER"
+	case errors.As(err, &expired):
+		return "expired"
+	case errors.Is(err, errOIDCNotHTTPS):
+		return errOIDCNotHTTPS.Error()
+	case errors.As(err, &certificate):
+		return "certificate not trusted, or for another host"
+	case errors.As(err, &lookup):
+		return "host name lookup failed"
+	case errors.As(err, &network) && network.Timeout():
+		return "timed out"
+	case errors.As(err, &system):
+		return "connection failed: " + system.Error()
+	case network != nil:
+		return "request failed"
+	case strings.HasPrefix(text, "oidc: id token issued by a different provider"):
+		return "issued by a different provider"
+	case strings.HasPrefix(text, "oidc: expected audience"):
+		return "issued for another client"
+	case strings.HasPrefix(text, "failed to verify signature: fetching keys"):
+		return "could not fetch the signing keys"
+	case strings.HasPrefix(text, "failed to verify signature"):
+		return "signature not verified"
 	}
-	var network *url.Error
-	if errors.As(err, &network) {
-		return truncate(network.Error())
+	var status int
+	if n, _ := fmt.Sscanf(text, "%3d ", &status); n == 1 {
+		return fmt.Sprintf("provider answered with status %d", status)
 	}
 	return "unusable response"
 }
 
-func truncate(s string) string {
-	if len(s) > 300 {
-		return s[:300] + "..."
+// oidcErrorCodes are those of RFC 6749 (4.1.2.1, 5.2) and OpenID Connect Core
+// (3.1.2.6).
+var oidcErrorCodes = []string{
+	"access_denied", "invalid_client", "invalid_grant", "invalid_request", "invalid_scope",
+	"server_error", "temporarily_unavailable", "unauthorized_client",
+	"unsupported_grant_type", "unsupported_response_type",
+	"account_selection_required", "consent_required", "interaction_required",
+	"invalid_request_object", "invalid_request_uri", "login_required",
+	"registration_not_supported", "request_not_supported", "request_uri_not_supported",
+}
+
+// OIDCErrorCode makes an error code safe to log: a standard one, or none, is
+// kept as it is, and anything else is replaced.
+func OIDCErrorCode(code string) string {
+	if code == "" || slices.Contains(oidcErrorCodes, code) {
+		return code
 	}
-	return s
+	return "unrecognized"
 }
 
 // OIDCFlowCookieName gives each login its own cookie, so that one started in a
@@ -333,7 +390,7 @@ func (o *OIDC) FlowCookie(state, binder string, maxAge int) *http.Cookie {
 	return &http.Cookie{
 		Name:     OIDCFlowCookieName(state),
 		Value:    binder,
-		Path:     o.redirect().Path,
+		Path:     o.redirect().EscapedPath(),
 		HttpOnly: true,
 		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
@@ -351,7 +408,7 @@ func (o *OIDC) LoginURL() string {
 
 // HomePath is the dashboard root, the only place a login ever lands.
 func (o *OIDC) HomePath() string {
-	return strings.TrimSuffix(o.redirect().Path, strings.TrimPrefix(env.OIDCCallbackPath, "/"))
+	return strings.TrimSuffix(o.redirect().EscapedPath(), strings.TrimPrefix(env.OIDCCallbackPath, "/"))
 }
 
 // redirect parses the redirect URI, which env.OIDC has validated.

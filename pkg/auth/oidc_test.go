@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -378,23 +379,82 @@ func TestOIDCFlowsAreSingleUseAndBound(t *testing.T) {
 		t.Fatal("expired flow accepted")
 	}
 
-	// Capacity: the oldest goes, the newest works, expired ones are swept.
-	for i := range oidcMaxFlows + 10 {
-		o.store(strconv.Itoa(i), OIDCFlow{binder: "b", expires: now.Add(time.Minute + time.Duration(i))})
+}
+
+// Anyone can start a login, so starting many must not end one in progress.
+func TestOIDCFullStoreKeepsLoginsInProgress(t *testing.T) {
+	p := newMockProvider(t)
+	o := p.client()
+	now := time.Now()
+	o.now = func() time.Time { return now }
+
+	authURL, cookie, err := o.Start()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(o.flows) != oidcMaxFlows {
-		t.Fatalf("%d flows stored, cap %d", len(o.flows), oidcMaxFlows)
+	code, state := p.authorize(authURL)
+
+	// Many starts race for the places left; each accepted one stays usable.
+	now = now.Add(time.Second)
+	type login struct{ state, binder string }
+	var wg sync.WaitGroup
+	accepted := make(chan login, oidcMaxFlows+64)
+	for range 16 {
+		wg.Go(func() {
+			for range (oidcMaxFlows + 64) / 16 {
+				authURL, cookie, err := o.Start()
+				if err != nil {
+					if !errors.Is(err, ErrOIDCBusy) || authURL != "" || cookie != nil {
+						t.Errorf("refused start: %q %v %v", authURL, cookie, err)
+					}
+					continue
+				}
+				u, _ := url.Parse(authURL)
+				accepted <- login{u.Query().Get("state"), cookie.Value}
+			}
+		})
 	}
-	if _, ok := o.Take("0", "b"); ok {
-		t.Fatal("the oldest flow survived")
+	wg.Wait()
+	close(accepted)
+	if len(accepted) != oidcMaxFlows-1 || len(o.flows) != oidcMaxFlows {
+		t.Fatalf("%d more accepted, %d stored, cap %d", len(accepted), len(o.flows), oidcMaxFlows)
 	}
-	if _, ok := o.Take(strconv.Itoa(oidcMaxFlows+9), "b"); !ok {
-		t.Fatal("the newest flow was evicted")
+
+	flow, ok := o.Take(state, cookie.Value)
+	if !ok {
+		t.Fatal("the first login was dropped")
 	}
-	now = now.Add(time.Hour)
-	o.store("fresh", OIDCFlow{binder: "b", expires: now.Add(time.Minute)})
-	if len(o.flows) != 1 {
-		t.Fatalf("expired flows not swept: %d", len(o.flows))
+	if _, err := o.Complete(t.Context(), flow, code); err != nil {
+		t.Fatalf("the first login failed: %v", err)
+	}
+	// Its place is free again, for one.
+	if _, _, err := o.Start(); err != nil {
+		t.Fatalf("start with a free place: %v", err)
+	}
+	if _, _, err := o.Start(); !errors.Is(err, ErrOIDCBusy) {
+		t.Fatalf("start when full: %v", err)
+	}
+	for l := range accepted {
+		if _, ok := o.Take(l.state, l.binder); !ok {
+			t.Fatal("an accepted login was dropped")
+		}
+		if _, ok := o.Take(l.state, l.binder); ok {
+			t.Fatal("a login was usable twice")
+		}
+	}
+
+	// Expiry makes room too.
+	for range oidcMaxFlows - 1 {
+		if _, _, err := o.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := o.Start(); !errors.Is(err, ErrOIDCBusy) {
+		t.Fatalf("start when full again: %v", err)
+	}
+	now = now.Add(OIDCFlowTTL)
+	if _, _, err := o.Start(); err != nil || len(o.flows) != 1 {
+		t.Fatalf("after expiry: %v, %d stored", err, len(o.flows))
 	}
 }
 
@@ -440,24 +500,63 @@ func TestOIDCProviderFailures(t *testing.T) {
 	})
 
 	t.Run("errors carry no credentials", func(t *testing.T) {
-		for name, break_ := range map[string]func(*mockProvider){
-			"refused grant": func(p *mockProvider) { p.authWant = "neither" },
-			"token body without error code": func(p *mockProvider) {
+		answer := func(path string, status int, body string) func(*mockProvider) {
+			return func(p *mockProvider) {
+				p.handlers[path] = func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte(body))
+				}
+			}
+		}
+		// Each provider echoes the client secret or the access token.
+		for name, c := range map[string]struct {
+			break_ func(*mockProvider)
+			want   string
+		}{
+			"refused grant": {func(p *mockProvider) { p.authWant = "neither" }, `token exchange: provider refused: status 400, error "invalid_client"`},
+			"token body without error code": {func(p *mockProvider) {
 				p.handlers["/token"] = func(w http.ResponseWriter, r *http.Request) {
 					w.WriteHeader(http.StatusInternalServerError)
 					_ = r.ParseForm()
 					_, _ = w.Write([]byte("boom " + r.PostForm.Encode() + mockSecret))
 				}
-			},
-			"userinfo echoes the token": func(p *mockProvider) {
+			}, `token exchange: provider refused: status 500, error ""`},
+			"known code with a tail": {answer("/token", 400, `{"error":"invalid_grant `+mockSecret+`"}`), `token exchange: provider refused: status 400, error "unrecognized"`},
+			"code with a line break": {answer("/token", 400, `{"error":"invalid_grant\nlevel=ERROR"}`), `token exchange: provider refused: status 400, error "unrecognized"`},
+			"unusable redirect": {func(p *mockProvider) {
+				p.handlers["/token"] = func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Location", "https://example.com/%zz"+mockSecret)
+					w.WriteHeader(http.StatusTemporaryRedirect)
+				}
+			}, "token exchange: request failed"},
+			"not HTTP": {func(p *mockProvider) {
+				p.handlers["/token"] = func(w http.ResponseWriter, _ *http.Request) {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					_, _ = conn.Write([]byte(mockSecret + "\r\n\r\n"))
+					conn.Close()
+				}
+			}, "token exchange: request failed"},
+			"malformed token": {answer("/token", 200, `{"access_token":"a","token_type":"Bearer","id_token":"`+mockSecret+`"}`), "ID token: unusable response"},
+			"issuer":          {func(p *mockProvider) { p.claims["iss"] = mockSecret }, "ID token: issued by a different provider"},
+			"audience":        {func(p *mockProvider) { p.claims["aud"] = mockSecret }, "ID token: issued for another client"},
+			"expired":         {func(p *mockProvider) { p.claims["exp"] = 1 }, "ID token: expired"},
+			"signature":       {func(p *mockProvider) { p.signWith = newKey(p.t) }, "ID token: signature not verified"},
+			"signing keys":    {answer("/keys", 503, mockSecret), "ID token: could not fetch the signing keys"},
+			"not a member":    {func(p *mockProvider) { p.claims["sub"], p.claims["groups"] = mockSecret+"\n", []string{"users"} }, "not a member of the admin group"},
+			"userinfo echoes the token": {func(p *mockProvider) {
 				p.claims["groups"] = nil
 				p.handlers["/userinfo"] = func(w http.ResponseWriter, r *http.Request) {
 					http.Error(w, r.Header.Get("Authorization"), http.StatusInternalServerError)
 				}
-			},
+			}, "userinfo: provider answered with status 500"},
 		} {
 			p := newMockProvider(t)
-			break_(p)
+			c.break_(p)
 			o := p.client()
 			authURL, cookie, err := o.Start()
 			if err != nil {
@@ -469,10 +568,49 @@ func TestOIDCProviderFailures(t *testing.T) {
 			if err == nil {
 				t.Fatalf("%s: succeeded", name)
 			}
+			if err.Error() != c.want {
+				t.Errorf("%s: %q, want %q", name, err, c.want)
+			}
 			for _, secret := range []string{mockSecret, code, flow.verifier, "mock-access-token"} {
 				if strings.Contains(err.Error(), secret) {
 					t.Errorf("%s: error leaks %q: %v", name, secret, err)
 				}
+			}
+		}
+	})
+
+	t.Run("discovery errors are fixed text", func(t *testing.T) {
+		const path = "/.well-known/openid-configuration"
+		for name, c := range map[string]struct {
+			break_ func(*mockProvider, *OIDC) *OIDC
+			want   string
+		}{
+			"status": {func(p *mockProvider, o *OIDC) *OIDC {
+				p.handlers[path] = func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "x\nlevel=ERROR", 404) }
+				return o
+			}, "provider answered with status 404"},
+			"issuer": {func(p *mockProvider, o *OIDC) *OIDC {
+				p.handlers[path] = func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"issuer":"marker"}`)) }
+				return o
+			}, "the provider publishes a different issuer than OIDC_ISSUER"},
+			"certificate": {func(_ *mockProvider, o *OIDC) *OIDC { return NewOIDC(o.settings, nil) }, "certificate not trusted, or for another host"},
+			"unreachable": {func(p *mockProvider, o *OIDC) *OIDC { p.srv.Close(); return o }, "connection failed: "},
+		} {
+			p := newMockProvider(t)
+			_, _, err := c.break_(p, p.client()).Start()
+			if err == nil || !strings.HasPrefix(err.Error(), "provider discovery: "+c.want) || strings.ContainsAny(err.Error(), "\r\n") {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+	})
+
+	t.Run("error codes", func(t *testing.T) {
+		for code, want := range map[string]string{
+			"": "", "access_denied": "access_denied", "login_required": "login_required",
+			"Access_Denied": "unrecognized", "access_denied ": "unrecognized", "access_denied\nlevel=ERROR": "unrecognized",
+		} {
+			if got := OIDCErrorCode(code); got != want {
+				t.Errorf("%q logged as %q, want %q", code, got, want)
 			}
 		}
 	})
@@ -523,17 +661,27 @@ func TestOIDCProviderFailures(t *testing.T) {
 }
 
 func TestOIDCBrowserFacingValues(t *testing.T) {
-	for redirect, want := range map[string][2]string{
-		mockRedirect: {"https://nzb.example.com/api/auth/oidc/start", "/"},
-		"https://example.com/nzb/api/auth/oidc/callback": {"https://example.com/nzb/api/auth/oidc/start", "/nzb/"},
+	for name, value := range map[string]string{
+		env.OIDCEnabledEnv: "true", env.OIDCIssuerEnv: "https://auth.example.com", env.OIDCClientIDEnv: mockClientID,
+		env.OIDCClientSecretEnv: mockSecret, env.OIDCAdminGroupEnv: mockGroup,
 	} {
-		o := NewOIDC(env.OIDCSettings{RedirectURI: redirect}, nil)
-		if o.LoginURL() != want[0] || o.HomePath() != want[1] {
-			t.Errorf("%s: login %q home %q", redirect, o.LoginURL(), o.HomePath())
+		t.Setenv(name, value)
+	}
+	// The browser gets each prefix exactly as configured, escapes included.
+	for _, prefix := range []string{"", "/nzb", "/nzb%3Fteam", "/my%20nzb", "/a%23b", "/%5Cevil.example.com", "/caf%C3%A9"} {
+		t.Setenv(env.OIDCRedirectURIEnv, "https://example.com"+prefix+env.OIDCCallbackPath)
+		settings, err := env.OIDC()
+		if err != nil {
+			t.Fatalf("%s: %v", prefix, err)
 		}
-		c := o.FlowCookie("state", "b", 600)
-		if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || !strings.HasSuffix(c.Path, "/api/auth/oidc/callback") {
-			t.Errorf("flow cookie: %+v", c)
+		o := NewOIDC(*settings, nil)
+		if o.LoginURL() != "https://example.com"+prefix+"/api/auth/oidc/start" || o.HomePath() != prefix+"/" {
+			t.Errorf("%s: login %q home %q", prefix, o.LoginURL(), o.HomePath())
+		}
+		// As sent, not as Go's cookie jar reads it: browsers do not unescape.
+		header := o.FlowCookie("state", "b", 600).String()
+		if want := "oidc_flow_state=b; Path=" + prefix + env.OIDCCallbackPath + "; Max-Age=600; HttpOnly; Secure; SameSite=Lax"; header != want {
+			t.Errorf("flow cookie %q, want %q", header, want)
 		}
 	}
 }

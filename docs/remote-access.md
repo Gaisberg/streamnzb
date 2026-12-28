@@ -194,8 +194,8 @@ This does not affect nginx's **error log**. When a request fails at the proxy (f
 - An SSO login gets the same session as a password login: seven days, ended by **Log out** or by changing the admin password.
 - **Log out** ends the StreamNZB session only. You stay signed in at the provider, so **Sign in with SSO** may let you straight back in.
 - Removing someone from the group, or disabling them at the provider, stops their next SSO login but not a session they already have. Changing the admin password from your own session ends all the others.
-- Every group member is the same single admin, and can change the admin password. While a forced password change is pending, an SSO login is shown the same screen.
-- The password login always stays, so a provider outage does not lock you out. Keep that password safe; if it is lost, see [Force password reset](troubleshooting.md#force-password-reset-on-next-startup).
+- Every group member is the same single admin. Changing the admin password takes the current one, unless a forced password change is pending: an SSO login is then shown the same change screen.
+- The password login always stays, so a provider outage does not lock you out. Keep that password safe; if it is lost, see [Lost admin password](troubleshooting.md#lost-admin-password).
 
 ## What to avoid
 
