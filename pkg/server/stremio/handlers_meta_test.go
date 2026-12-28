@@ -474,8 +474,21 @@ func TestBuildSeriesMetaTVDBPrimary(t *testing.T) {
 	if ep.Thumbnail != "https://artworks.thetvdb.com/e1.jpg" {
 		t.Fatalf("thumbnail = %q, want TVDB's episode image", ep.Thumbnail)
 	}
-	if ep.Runtime != 62 {
-		t.Fatalf("runtime = %d, want the episode's own 62 min from TVDB", ep.Runtime)
+	// Stremio's video runtime is a string; a bare number makes strictly typed
+	// clients reject the whole meta.
+	raw, err := json.Marshal(meta.Videos)
+	if err != nil {
+		t.Fatalf("marshal videos: %v", err)
+	}
+	var wire []map[string]any
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("unmarshal videos: %v", err)
+	}
+	if got := wire[0]["runtime"]; got != "62 min" {
+		t.Fatalf("runtime = %#v, want the episode's own \"62 min\" from TVDB", got)
+	}
+	if got, ok := wire[1]["runtime"]; ok {
+		t.Fatalf("runtime = %#v for an episode without one, want it omitted", got)
 	}
 	// Details-panel enrichment: actors only, ended-run year range, trailer id.
 	if len(meta.Cast) != 2 || meta.Cast[0] != "Emilia Clarke" || meta.Cast[1] != "Kit Harington" {
