@@ -54,8 +54,9 @@ import (
 // A target that follows the player (scrobble.ClientTarget) also hears each
 // pause and resume the client says, once as it happens. A paused playback that
 // goes quiet sends it no stop but one more pause, at its last position, unless
-// a newer playback of the title has been tracked, or a Jellyfin fallback has
-// sent for it, since. Other targets hear only starts and stops.
+// another playback of the title has begun, paused, resumed or stopped, or a
+// Jellyfin fallback has sent for it, since. Other targets hear only starts and
+// stops.
 
 // ClientPlaybackEvent is what a client report says happened.
 type ClientPlaybackEvent int
@@ -179,9 +180,10 @@ type clientTitle struct {
 	item      *clientItem
 	reporters map[string]reportMark // reporterKey → its last report, within clientReportLead
 	serves    map[*reportingServe]struct{}
-	// latest is the id of the newest playback tracked, empty once a Jellyfin
-	// fallback has sent for the title: an older playback's expiry pause would
-	// undo what was sent since.
+	// latest is the id of the playback that last began, or last had a pause,
+	// resume or stop decided, whether or not the send arrived; empty once a
+	// Jellyfin fallback has sent for the title. Any other playback's expiry
+	// pause would undo what was decided since.
 	latest string
 }
 
@@ -475,7 +477,9 @@ func (c *clientPlaybacks) apply(stream *auth.Stream, p ClientPlayback, live *cli
 		}
 		c.attempts[key][device] = a
 		c.count++
-		title.latest = a.id
+		if p.Event != ClientPlaybackStop { // a stop is checked below
+			title.latest = a.id
+		}
 	}
 	if a.playSession == "" {
 		a.playSession = p.PlaySession
@@ -491,6 +495,10 @@ func (c *clientPlaybacks) apply(stream *auth.Stream, p ClientPlayback, live *cli
 	case ClientPlaybackStop:
 		a.stopped, a.stoppedAt = true, now
 		wait = c.timing().stopGrace
+		// A stop with nothing to send takes the title from nobody.
+		if title.item != nil && title.item.addressable && a.lastPct >= 0 {
+			title.latest = a.id
+		}
 		send(clientScrobble{verb: scrobble.VerbStop, item: title.item, pct: a.lastPct, attempt: a.id})
 	default:
 		// The start waits for a live session to place the title, so a client
@@ -510,6 +518,7 @@ func (c *clientPlaybacks) apply(stream *auth.Stream, p ClientPlayback, live *cli
 				}
 				send(clientScrobble{verb: verb, item: title.item, pct: at, attempt: a.id})
 				a.pauseSent = a.paused
+				title.latest = a.id
 			}
 		}
 	}

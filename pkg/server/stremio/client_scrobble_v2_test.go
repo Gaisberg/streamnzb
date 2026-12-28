@@ -1157,6 +1157,51 @@ func TestExpiryPauseOwnershipIsPerStreamAndTitle(t *testing.T) {
 	})
 }
 
+// Nor does handing one title back touch another title, or another stream's.
+func TestHandBackIsPerStreamAndTitle(t *testing.T) {
+	want := []sentScrobble{send("start", 0), send("start", 30), send("pause", 30), send("pause", 50), send("stop", 70), send("pause", 30)}
+	t.Run("title", func(t *testing.T) {
+		h := newScrobbleHarness(t, harnessOpts{})
+		next := h.addEpisode(t, 2)
+		h.reportTitle(next, "old|p", ClientPlaybackStart, 0, false)
+		h.pause("new|q", 432)
+		h.reportTitle(next, "old|p", ClientPlaybackProgress, 720, true)
+		h.reportTitle(next, "old|p", ClientPlaybackStop, 1008, false)
+		h.expire(t, "kitsu:114:1", "new")
+		wantSends(t, h.landed(), true, want...)
+	})
+	t.Run("stream", func(t *testing.T) {
+		h := newScrobbleHarness(t, harnessOpts{})
+		scrobble.NewStore[map[string]any](h.dir, "mdblist_tokens").Set("Second", map[string]any{
+			"access_token": "token2", "refresh_token": "refresh2",
+			"created_at":  time.Now().Format(time.RFC3339),
+			"fingerprint": scrobble.CredentialFingerprint("client-id"),
+		})
+		first := h.stream
+		second := &auth.Stream{Username: "Second", MDBListScrobble: true}
+		// The two streams' lanes have no order between them.
+		on := func(stream *auth.Stream, do func()) {
+			h.landed()
+			h.stream = stream
+			do()
+			h.landed()
+		}
+		on(second, func() {
+			h.openSession(t, "stream:Second:anime:kitsu:114:1:0")
+			h.setRuntime(1440)
+			h.server.clientPlayback.noteServed(h.stream, h.sess)
+			h.report("old|p", ClientPlaybackStart, 0)
+		})
+		on(first, func() { h.pause("new|q", 432) })
+		on(second, func() {
+			h.pause("old|p", 720)
+			h.report("old|p", ClientPlaybackStop, 1008)
+		})
+		on(first, func() { h.expire(t, "kitsu:114:1", "new") })
+		wantSends(t, h.landed(), true, want...)
+	})
+}
+
 // An expiry that lost the race to a report, or fires twice, adds no pause.
 func TestExpiryPauseKeepsTheTimerGuards(t *testing.T) {
 	const title = "kitsu:114:1"
@@ -1210,14 +1255,200 @@ func TestExpiryPauseKeepsTheTimerGuards(t *testing.T) {
 	}
 }
 
+// failPause reports a pause whose request fails.
+func (h *scrobbleHarness) failPause(playback string, position float64) {
+	h.landed()
+	h.answer(http.StatusServiceUnavailable)
+	h.pause(playback, position)
+	h.landed()
+	h.answer(http.StatusCreated)
+}
+
+// fallbackStop is the transport's stop for a Jellyfin client that reports
+// nothing.
+func (h *scrobbleHarness) fallbackStop() {
+	h.sess.Once(onceTransportStopJellyfin)
+	h.sess.Once(onceTransportStopDue)
+	h.server.transportStopIfIdle(h.stream, h.sess, h.server.liveItem(h.sess))
+}
+
+// Going back to an older playback hands the title back to it with its next
+// pause, resume or stop that can be sent, and with nothing else. The expiry
+// pause then is its own to send, and no longer the newer playback's.
+func TestExpiryPauseOwnershipHandBack(t *testing.T) {
+	const (
+		title   = "kitsu:114:1"
+		unknown = -1
+	)
+	expire := func(devices ...string) func(*testing.T, *scrobbleHarness) {
+		return func(t *testing.T, h *scrobbleHarness) {
+			for _, device := range devices {
+				h.expire(t, title, device)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name      string
+		noRuntime bool // until after the older playback's first report
+		first     func(h *scrobbleHarness)
+		then      func(h *scrobbleHarness)
+		expire    func(*testing.T, *scrobbleHarness)
+		want      []sentScrobble
+	}{
+		{"stop", false, func(h *scrobbleHarness) { h.pause("old|p", 288) }, func(h *scrobbleHarness) {
+			h.pause("new|q", 432)
+			h.report("old|p", ClientPlaybackStop, 1008)
+		}, expire("new"), []sentScrobble{send("start", 20), send("pause", 20), send("start", 30), send("pause", 30), send("stop", 70)}},
+		{"resume", false, func(h *scrobbleHarness) { h.pause("old|p", 288) }, func(h *scrobbleHarness) {
+			h.pause("new|q", 432)
+			h.report("old|p", ClientPlaybackProgress, 432)
+		}, expire("new"), []sentScrobble{send("start", 20), send("pause", 20), send("start", 30), send("pause", 30), send("start", 30)}},
+		{"pause", false, func(h *scrobbleHarness) { h.report("old|p", ClientPlaybackStart, 0) }, func(h *scrobbleHarness) {
+			h.report("new|q", ClientPlaybackStart, 0)
+			h.report("new|q", ClientPlaybackStop, 72)
+			h.pause("old|p", 720)
+		}, expire("old"), []sentScrobble{send("start", 0), send("start", 0), send("stop", 5), send("pause", 50), send("pause", 50)}},
+		{"failed pause", false, func(h *scrobbleHarness) { h.report("old|p", ClientPlaybackStart, 0) }, func(h *scrobbleHarness) {
+			h.report("new|q", ClientPlaybackStart, 0)
+			h.report("new|q", ClientPlaybackStop, 72)
+			h.failPause("old|p", 720)
+		}, expire("old"), []sentScrobble{send("start", 0), send("start", 0), send("stop", 5), send("pause", 50), send("pause", 50)}},
+		{"not by progress", false, func(h *scrobbleHarness) { h.report("old|p", ClientPlaybackStart, 0) }, func(h *scrobbleHarness) {
+			h.failPause("new|q", 432)
+			h.report("old|p", ClientPlaybackProgress, 720)
+		}, expire("new"), []sentScrobble{send("start", 0), send("start", 30), send("pause", 30), send("pause", 30)}},
+		{"not by a repeated start", false, func(h *scrobbleHarness) { h.report("old|p", ClientPlaybackStart, 0) }, func(h *scrobbleHarness) {
+			h.failPause("new|q", 432)
+			h.report("old|p", ClientPlaybackStart, 720)
+		}, expire("new"), []sentScrobble{send("start", 0), send("start", 30), send("pause", 30), send("pause", 30)}},
+		{"not by a repeated pause", false, func(h *scrobbleHarness) { h.pause("old|p", 288) }, func(h *scrobbleHarness) {
+			h.failPause("new|q", 432)
+			h.pause("old|p", 300)
+		}, expire("old", "new"), []sentScrobble{send("start", 20), send("pause", 20), send("start", 30), send("pause", 30), send("pause", 30)}},
+		{"not by a repeated stop", false, func(h *scrobbleHarness) { h.report("old|p", ClientPlaybackStop, 1008) }, func(h *scrobbleHarness) {
+			h.failPause("new|q", 432)
+			h.report("old|p", ClientPlaybackStop, 1008)
+		}, expire("new"), []sentScrobble{send("stop", 70), send("start", 30), send("pause", 30), send("pause", 30)}},
+		{"not by going quiet", false, func(h *scrobbleHarness) { h.report("old|p", ClientPlaybackStart, 144) }, func(h *scrobbleHarness) {
+			h.failPause("new|q", 432)
+		}, expire("old", "new"), []sentScrobble{send("start", 10), send("start", 30), send("pause", 30), send("stop", 10), send("pause", 30)}},
+		{"not by a pause still pending", true, func(h *scrobbleHarness) { h.report("old|p", ClientPlaybackStart, unknown) }, func(h *scrobbleHarness) {
+			h.failPause("new|q", 432)
+			h.pause("old|p", unknown)
+		}, expire("new"), []sentScrobble{send("start", 0), send("start", 30), send("pause", 30), send("pause", 30)}},
+		{"a pending pause once sent", true, func(h *scrobbleHarness) { h.pause("old|p", unknown) }, func(h *scrobbleHarness) {
+			h.pause("new|q", 432)
+			h.failPause("old|p", 288)
+		}, expire("new", "old"), []sentScrobble{send("start", 0), send("start", 30), send("pause", 30), send("pause", 20), send("pause", 20)}},
+		{"not by a pending pause resumed first", true, func(h *scrobbleHarness) { h.pause("old|p", unknown) }, func(h *scrobbleHarness) {
+			h.failPause("new|q", 432)
+			h.report("old|p", ClientPlaybackProgress, 720)
+		}, expire("new"), []sentScrobble{send("start", 0), send("start", 30), send("pause", 30), send("pause", 30)}},
+		{"not by a stop with no position", true, func(h *scrobbleHarness) { h.report("old|p", ClientPlaybackStart, unknown) }, func(h *scrobbleHarness) {
+			h.failPause("new|q", 432)
+			h.report("old|p", ClientPlaybackStop, unknown)
+		}, expire("new"), []sentScrobble{send("start", 0), send("start", 30), send("pause", 30), send("pause", 30)}},
+		{"not by a first report that is a stop with no position", false, func(h *scrobbleHarness) { h.failPause("old|p", 432) }, func(h *scrobbleHarness) {
+			h.report("new|q", ClientPlaybackStop, unknown)
+		}, expire("old"), []sentScrobble{send("start", 30), send("pause", 30), send("pause", 30)}},
+		{"not by a new session opening with one", false, func(h *scrobbleHarness) { h.report("old|p", ClientPlaybackStart, 144) }, func(h *scrobbleHarness) {
+			h.failPause("new|q", 432)
+			h.report("old|r", ClientPlaybackStop, unknown)
+		}, expire("new"), []sentScrobble{send("start", 10), send("start", 30), send("pause", 30), send("stop", 10), send("pause", 30)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newScrobbleHarness(t, harnessOpts{noRuntime: c.noRuntime})
+			c.first(h)
+			h.setRuntime(1440)
+			c.then(h)
+			c.expire(t, h)
+			wantSends(t, h.landed(), true, c.want...)
+		})
+	}
+}
+
+// Nor by a stop no id could place. Another device's report places the title
+// after it, and the newest playback's pause can go out after all.
+func TestUnplacedStopTakesNoOwnership(t *testing.T) {
+	const title = "tt0426711:1:9"
+	h := newScrobbleHarness(t, harnessOpts{})
+	open := func(id string, meta *session.AvailReportMeta) {
+		sess, err := h.server.sessionManager.CreateSession(id, h.sess.NZB(), nil, meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess.ContentType, sess.ContentID = "series", title
+		sess.SetMediaCapabilities(&session.MediaCapabilities{DurationSeconds: 1440})
+		h.server.clientPlayback.noteServed(h.stream, sess)
+	}
+	open("stream:Test:series:unplaced:0", &session.AvailReportMeta{})
+	h.reportTitle(title, "other|r", ClientPlaybackStart, 0, false)
+	h.reportTitle(title, "old|p", ClientPlaybackStart, 0, false)
+	h.reportTitle(title, "new|q", ClientPlaybackProgress, 432, true)
+	h.reportTitle(title, "old|p", ClientPlaybackStop, 1008, false)
+	open("stream:Test:series:placed:0", &session.AvailReportMeta{ImdbID: "tt0426711", Season: 1, Episode: 9})
+	h.reportTitle(title, "other|r", ClientPlaybackProgress, 144, false)
+	h.expire(t, title, "new")
+	wantSends(t, h.landed(), true, send("pause", 30))
+}
+
+// A fallback's send leaves the title to nobody until a playback next pauses,
+// resumes or stops, and takes it back from one that has.
+func TestTransportFallbackAndHandBack(t *testing.T) {
+	t.Run("handed back after it", func(t *testing.T) {
+		h := newScrobbleHarness(t, harnessOpts{})
+		h.report("a|p", ClientPlaybackStart, 0)
+		h.landed()
+		h.servedHalf()
+		h.fallbackStop()
+		h.failPause("a|p", 1008)
+		h.expire(t, "kitsu:114:1", "a")
+		sent := h.landed()
+		if len(sent) != 4 {
+			t.Fatalf("sent %+v", sent)
+		}
+		wantSends(t, sent[:1], true, send("start", 0))
+		wantSends(t, sent[1:2], false, send("stop", 50))
+		wantSends(t, sent[2:], true, send("pause", 70), send("pause", 70))
+	})
+	for name, last := range map[string]func(h *scrobbleHarness){
+		"withdrawn after a resume": func(*scrobbleHarness) {},
+		"withdrawn after a pause":  func(h *scrobbleHarness) { h.pause("old|p", 432) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newScrobbleHarness(t, harnessOpts{})
+			h.pause("old|p", 288)
+			h.pause("new|q", 432)
+			h.report("old|p", ClientPlaybackProgress, 288)
+			last(h)
+			before := len(h.landed())
+			owner := func() string {
+				p := &h.server.clientPlayback
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				return p.titles[clientPlaybackKey(h.stream, "kitsu:114:1")].latest
+			}
+			if owner() != "client-1" {
+				t.Fatalf("the title is %q's, want the older playback's", owner())
+			}
+			h.servedHalf()
+			h.fallbackStop()
+			if owner() != "" {
+				t.Fatalf("the title is still %q's after a fallback", owner())
+			}
+			h.expire(t, "kitsu:114:1", "new")
+			if name == "withdrawn after a pause" {
+				h.expire(t, "kitsu:114:1", "old")
+			}
+			wantSends(t, h.landed()[before:], false, send("stop", 50))
+		})
+	}
+}
+
 // A client that reports nothing is heard from through the transport, which is
 // newer than an earlier pause just the same.
 func TestTransportFallbackSupersedesTheExpiryPause(t *testing.T) {
-	stop := func(h *scrobbleHarness) {
-		h.sess.Once(onceTransportStopJellyfin)
-		h.sess.Once(onceTransportStopDue)
-		h.server.transportStopIfIdle(h.stream, h.sess, h.server.liveItem(h.sess))
-	}
+	stop := (*scrobbleHarness).fallbackStop
 	for name, c := range map[string]struct {
 		play func(h *scrobbleHarness)
 		want []string // the transport's sends, all at 50%

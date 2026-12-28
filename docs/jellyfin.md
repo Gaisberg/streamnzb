@@ -129,9 +129,14 @@ stream never sees another's.
   further, and reporting again starts it anew; one that was paused when it
   went quiet sends MDBList no stop, at any position, but one more pause, in
   case the first never arrived (Simkl still gets its stop). That last pause is
-  best effort, may repeat one that did arrive, and is left out once another
-  playback of the same title has been reported on the stream, or scrobbled
-  there from the bytes served to a Jellyfin client. MDBList pauses whatever else the same
+  best effort, may repeat one that did arrive, and is left out if another
+  playback of the same title on the stream has since started, paused, resumed
+  or stopped, or been scrobbled from the bytes served to a Jellyfin client.
+  Going back to an earlier device therefore counts once it pauses, resumes or
+  stops there; progress and repeated paused reports alone do not. This goes by
+  the order reports arrive in, so with two devices playing the same title at
+  once, the one that goes quiet last can still move the resume position back.
+  MDBList pauses whatever else the same
   name left playing, so a start on a second device of the stream, or on
   another stream linked to the same MDBList account, shows the first one as
   paused there. A client that sends no
