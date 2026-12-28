@@ -145,6 +145,12 @@ func (f *File) RestoreSegmentMapJSON(data []byte) bool {
 	if len(probes) == 0 && len(known) == 0 && geo.empty() {
 		return false
 	}
+	// A snapshot with nothing measured came from the estimator shortcut, which
+	// once guessed the size of a differing tail. The total cannot expose that:
+	// the same guess reproduces it.
+	if len(probes) == 0 && geo.empty() && !hasUniformNZBSegmentBytesWithTail(f.segments) {
+		return false
+	}
 
 	// Replay through the same builder chain as detection: exact geometry when
 	// the snapshot recorded one, the measuring/scaling builder otherwise. The

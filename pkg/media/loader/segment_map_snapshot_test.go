@@ -107,3 +107,22 @@ func TestSegmentMapSnapshotRejectsGarbage(t *testing.T) {
 		t.Fatal("expected no snapshot before the map is built")
 	}
 }
+
+// Libraries hold maps saved when a volume's tail was still guessed from the full
+// class. Those reproduce their own total, so only the missing tail measurement
+// gives them away.
+func TestSegmentMapSnapshotRejectsAGuessedTail(t *testing.T) {
+	sizes := []int64{716800, 716800, 708608}
+	guessed := []byte(`{"segments":3,"nzb_bytes":2142208,"total":2150400,"skip_gap":true,"known":[{"n":716800,"d":716800}]}`)
+	f := NewFile(context.Background(), testNZBFileWithSegments(sizes...), nil, &varyingSizeSegmentFetcher{sizes: sizes})
+	if f.RestoreSegmentMapJSON(guessed) {
+		t.Fatal("restored a map whose tail was never measured")
+	}
+
+	uniform := []int64{716800, 716800, 716800}
+	known := []byte(`{"segments":3,"nzb_bytes":2150400,"total":2150400,"skip_gap":true,"known":[{"n":716800,"d":716800}]}`)
+	f = NewFile(context.Background(), testNZBFileWithSegments(uniform...), nil, &varyingSizeSegmentFetcher{sizes: uniform})
+	if !f.RestoreSegmentMapJSON(known) {
+		t.Fatal("rejected a primed map of a fully uniform volume")
+	}
+}
