@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,6 +47,10 @@ const (
 
 	// deviceScope is the only scope MDBList issues; it covers playback state.
 	deviceScope = "write"
+
+	// appName is who /v2/scrobble says is playing. MDBList's start pauses
+	// whatever else the same name left playing, so it is the same everywhere.
+	appName = "StreamNZB (Jellyfin)"
 )
 
 type tokenState struct {
@@ -149,6 +154,9 @@ func (c *Client) Connected() bool { return c.snapshot().AccessToken != "" }
 
 // UserName is the linked account's display name, or "" when disconnected.
 func (c *Client) UserName() string { return c.snapshot().UserName }
+
+// The playback layer finds pause and resume support by this interface.
+var _ scrobble.ClientTarget = (*Client)(nil)
 
 // Name labels the target in scrobble logs.
 func (c *Client) Name() string { return "MDBList" }
@@ -487,6 +495,32 @@ func (c *Client) Scrobble(ctx context.Context, verb string, item scrobble.Item, 
 	return c.do(ctx, http.MethodPost, "/scrobble/"+verb, body, nil)
 }
 
+// ScrobbleClient reports a player's own playback on the v2 API, where "pause"
+// saves the position and never marks the item watched, and a resume is a
+// start. A stop past the watched mark within 24 hours of the item's last watch
+// answers 409 "skip", which is done, not failed.
+func (c *Client) ScrobbleClient(ctx context.Context, verb string, item scrobble.Item, progress float64) error {
+	body, err := scrobblePayload(item, progress)
+	if err != nil {
+		return err
+	}
+	body["app_name"] = appName
+	if verb == scrobble.VerbResume {
+		verb = scrobble.VerbStart
+	}
+	err = c.do(ctx, http.MethodPost, "/v2/scrobble/"+verb, body, nil)
+	var status *statusError
+	if verb == scrobble.VerbStop && errors.As(err, &status) && status.code == http.StatusConflict {
+		var reply struct {
+			Action string `json:"action"`
+		}
+		if json.Unmarshal(status.body, &reply) == nil && reply.Action == "skip" {
+			return nil
+		}
+	}
+	return err
+}
+
 // do runs one account request, renewing the token and retrying once if MDBList
 // rejects it. A token can be refused before its recorded expiry — the user
 // revoking the app looks exactly like that — so the 401 is worth one retry
@@ -526,6 +560,18 @@ func isUnauthorized(err error) bool {
 	return ok
 }
 
+// statusError is any other refusal, with the reply for a caller that knows
+// what one means.
+type statusError struct {
+	path string
+	code int
+	body []byte
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("MDBList %s returned status %d: %s", e.path, e.code, strings.TrimSpace(string(e.body[:min(len(e.body), 256)])))
+}
+
 // request runs one authenticated request with the token it is given, doing no
 // renewal of its own — the refresh path uses it too and must not recurse.
 func (c *Client) request(ctx context.Context, method, path, token string, body any, target any) error {
@@ -551,12 +597,15 @@ func (c *Client) request(ctx context.Context, method, path, token string, body a
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	// On v2 scrobbling a 403 refuses the operation (a supporter-only feature,
+	// say), not the token, so it neither refreshes nor unlinks the account.
+	if resp.StatusCode == http.StatusUnauthorized ||
+		(resp.StatusCode == http.StatusForbidden && !strings.HasPrefix(path, "/v2/scrobble/")) {
 		return &unauthorizedError{status: resp.StatusCode}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return fmt.Errorf("MDBList %s returned status %d: %s", path, resp.StatusCode, strings.TrimSpace(string(detail)))
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return &statusError{path: path, code: resp.StatusCode, body: detail}
 	}
 	if target == nil {
 		return nil

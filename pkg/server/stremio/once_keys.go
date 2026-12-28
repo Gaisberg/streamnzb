@@ -45,6 +45,12 @@ const (
 	// on its own key: a serve to a client reporting its own playback commits
 	// without one, and another client's serve of the session still owes it.
 	onceTransportStarted session.OnceKey = "transport-started"
+	// The transport's start was a Jellyfin client's fallback: it, and the
+	// stops that follow it, take their turn with that stream's Jellyfin sends.
+	onceTransportStartJellyfin session.OnceKey = "transport-start-jellyfin"
+	// The stop owed is a Jellyfin client's fallback. Decides the stop's lane
+	// only when no start came before it. Claimed with the stop.
+	onceTransportStopJellyfin session.OnceKey = "transport-stop-jellyfin"
 )
 
 // countPastEOFRanges tallies GET requests whose Range started at or beyond the

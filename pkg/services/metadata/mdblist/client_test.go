@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -377,5 +378,190 @@ func TestScrobblePayloads(t *testing.T) {
 	status = http.StatusInternalServerError
 	if err := client.Scrobble(context.Background(), scrobble.VerbStop, item, 50); err == nil {
 		t.Fatal("500 must not pass as success")
+	}
+}
+
+// The v2 calls name the app, map a resume onto start, and take only the
+// documented duplicate watched stop as done. The legacy path is left alone.
+func TestScrobbleClientContract(t *testing.T) {
+	logger.Init("ERROR")
+	stub := newOAuthStub(t)
+	var path, auth string
+	var body map[string]any
+	status, reply := http.StatusOK, `{}`
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		path, auth, body = r.URL.RequestURI(), r.Header.Get("Authorization"), nil
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if status == http.StatusUnauthorized && auth == "Bearer access-2" {
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(reply))
+	}
+	stub.mux.HandleFunc("/scrobble/", handler)
+	stub.mux.HandleFunc("/v2/scrobble/", handler)
+	client := stub.client(t)
+	link(t, client)
+
+	movie := scrobble.Item{ContentType: "movie", IMDbID: "tt1375666"}
+	episode := scrobble.Item{ContentType: "series", TVDBID: "305288", Season: 1, Episode: 3}
+	for _, c := range []struct {
+		verb, path, kind string
+		item             scrobble.Item
+		progress         float64
+	}{
+		{scrobble.VerbStart, "/v2/scrobble/start", "movie", movie, 0},
+		{scrobble.VerbPause, "/v2/scrobble/pause", "show", episode, 85},
+		{scrobble.VerbResume, "/v2/scrobble/start", "show", episode, 42.5},
+		{scrobble.VerbStop, "/v2/scrobble/stop", "movie", movie, 79.99},
+		{scrobble.VerbStop, "/v2/scrobble/stop", "show", episode, 80},
+	} {
+		if err := client.ScrobbleClient(context.Background(), c.verb, c.item, c.progress); err != nil {
+			t.Fatalf("%s: %v", c.verb, err)
+		}
+		if path != c.path || body["app_name"] != "StreamNZB (Jellyfin)" || body["progress"] != c.progress || body[c.kind] == nil {
+			t.Fatalf("%s sent %s %+v", c.verb, path, body)
+		}
+	}
+
+	if err := client.Scrobble(context.Background(), scrobble.VerbStop, movie, 95); err != nil || path != "/scrobble/stop" || body["app_name"] != nil {
+		t.Fatalf("legacy stop: %v, %s %+v", err, path, body)
+	}
+
+	status, reply = http.StatusConflict, `{"action":"skip","progress":95,"message":"`+strings.Repeat("x", 400)+`","watched_at":"2026-01-01T00:00:00Z"}`
+	if err := client.ScrobbleClient(context.Background(), scrobble.VerbStop, movie, 95); err != nil {
+		t.Fatalf("duplicate watched stop: %v", err)
+	}
+	for _, verb := range []string{scrobble.VerbStart, scrobble.VerbPause} {
+		if err := client.ScrobbleClient(context.Background(), verb, movie, 95); err == nil {
+			t.Fatalf("409 on %s must not pass as success", verb)
+		}
+	}
+	if err := client.Scrobble(context.Background(), scrobble.VerbStop, movie, 95); err == nil {
+		t.Fatal("409 on the legacy stop must stay an error")
+	}
+	for _, c := range []struct {
+		status int
+		reply  string
+	}{
+		{http.StatusConflict, `{"error":"something else"}`},
+		{http.StatusConflict, `not json`},
+		{http.StatusBadRequest, `{"action":"skip"}`},
+		{http.StatusTooManyRequests, `{}`},
+		{http.StatusInternalServerError, `{}`},
+	} {
+		status, reply = c.status, c.reply
+		if err := client.ScrobbleClient(context.Background(), scrobble.VerbStop, movie, 95); err == nil {
+			t.Fatalf("%d %s passed as success", c.status, c.reply)
+		}
+	}
+
+	// A rejected token is refreshed once and the call retried.
+	stub.granted("access-2", "refresh-2", 2592000)
+	status, reply = http.StatusUnauthorized, `{}`
+	if err := client.ScrobbleClient(context.Background(), scrobble.VerbPause, movie, 10); err != nil || auth != "Bearer access-2" {
+		t.Fatalf("after a 401: %v, %q", err, auth)
+	}
+}
+
+// A 403 from v2 scrobbling is an operation the account may not take: the
+// token is neither refreshed nor dropped. 401, and 403 elsewhere, are as
+// before.
+func TestForbiddenV2ScrobbleKeepsTheAccount(t *testing.T) {
+	logger.Init("ERROR")
+	stub := newOAuthStub(t)
+	var calls int
+	var statuses []int // one per request, the last repeating
+	var auth string
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		auth = r.Header.Get("Authorization")
+		status := statuses[0]
+		if len(statuses) > 1 {
+			statuses = statuses[1:]
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"error":"no"}`))
+	}
+	stub.mux.HandleFunc("/scrobble/", handler)
+	stub.mux.HandleFunc("/v2/scrobble/", handler)
+	item := scrobble.Item{ContentType: "movie", IMDbID: "tt1375666"}
+
+	for _, verb := range []string{scrobble.VerbStart, scrobble.VerbPause, scrobble.VerbStop} {
+		stub.granted("access-1", "refresh-1", 2592000)
+		client := stub.client(t)
+		link(t, client)
+		tokens := stub.tokenCalls.Load()
+		calls, statuses = 0, []int{http.StatusForbidden}
+		if err := client.ScrobbleClient(context.Background(), verb, item, 95); err == nil {
+			t.Fatalf("%s: 403 passed as success", verb)
+		}
+		if calls != 1 || stub.tokenCalls.Load() != tokens || !client.Connected() {
+			t.Fatalf("%s: %d calls, %d refreshes, connected=%v", verb, calls, stub.tokenCalls.Load()-tokens, client.Connected())
+		}
+		statuses = []int{http.StatusCreated}
+		if err := client.ScrobbleClient(context.Background(), verb, item, 95); err != nil || auth != "Bearer access-1" {
+			t.Fatalf("%s after a 403: %v, %q", verb, err, auth)
+		}
+	}
+
+	for _, c := range []struct {
+		name      string
+		legacy    bool
+		statuses  []int
+		calls     int
+		connected bool
+	}{
+		{"401 refreshes and retries", false, []int{401, 201}, 2, true},
+		{"403 after the refresh keeps the new token", false, []int{401, 403}, 2, true},
+		{"401 twice unlinks", false, []int{401}, 2, false},
+		{"legacy 403 still unlinks", true, []int{403}, 2, false},
+	} {
+		stub.granted("access-1", "refresh-1", 2592000)
+		client := stub.client(t)
+		link(t, client)
+		tokens := stub.tokenCalls.Load()
+		stub.granted("access-2", "refresh-2", 2592000)
+		calls, statuses = 0, c.statuses
+		call := client.ScrobbleClient
+		if c.legacy {
+			call = client.Scrobble
+		}
+		err := call(context.Background(), scrobble.VerbStop, item, 95)
+		if (err == nil) != (c.statuses[len(c.statuses)-1] == 201) {
+			t.Fatalf("%s: err = %v", c.name, err)
+		}
+		stored, ok := client.store.Get(client.stream)
+		if calls != c.calls || stub.tokenCalls.Load()-tokens != 1 || client.Connected() != c.connected || ok != c.connected {
+			t.Fatalf("%s: %d calls, %d refreshes, connected=%v, stored=%v", c.name, calls, stub.tokenCalls.Load()-tokens, client.Connected(), ok)
+		}
+		if c.connected && stored.AccessToken != "access-2" {
+			t.Fatalf("%s: stored %q", c.name, stored.AccessToken)
+		}
+	}
+}
+
+// The percentage sent is rounded to two decimals on both APIs.
+func TestScrobbleSendsRoundedProgress(t *testing.T) {
+	logger.Init("ERROR")
+	stub := newOAuthStub(t)
+	var got any
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		got = body["progress"]
+	}
+	stub.mux.HandleFunc("/scrobble/", handler)
+	stub.mux.HandleFunc("/v2/scrobble/", handler)
+	client := stub.client(t)
+	link(t, client)
+	item := scrobble.Item{ContentType: "movie", IMDbID: "tt1375666"}
+	for name, call := range map[string]func(context.Context, string, scrobble.Item, float64) error{"legacy": client.Scrobble, "v2": client.ScrobbleClient} {
+		for in, want := range map[float64]float64{79.994: 79.99, 79.996: 80} {
+			if err := call(context.Background(), scrobble.VerbStop, item, in); err != nil || got != want {
+				t.Fatalf("%s %v: sent %v, %v", name, in, got, err)
+			}
+		}
 	}
 }

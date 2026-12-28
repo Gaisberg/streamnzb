@@ -66,7 +66,7 @@ func TestShutdownDrainIsBounded(t *testing.T) {
 	}
 	item, _ := h.server.scrobbleItemForSession(h.sess)
 	targets := scrobbleTargets(h.server.runtime(), h.stream)
-	h.server.sendScrobble(targets, clientPlaybackKey(h.stream, h.sess.ContentID), h.sess.ContentID, scrobble.VerbStop, item, 95)
+	h.server.sendScrobble(targets, clientPlaybackKey(h.stream, h.sess.ContentID), h.sess.ContentID, scrobble.VerbStop, item, 95, scrobbleOrigin{})
 	h.settle(t, 1)
 }
 
@@ -95,8 +95,8 @@ func TestSlowTargetHoldsBackNoOtherTarget(t *testing.T) {
 	item, _ := h.server.scrobbleItemForSession(h.sess)
 	lane := clientPlaybackKey(h.stream, h.sess.ContentID)
 	began := time.Now()
-	h.server.sendScrobble(targets, lane, h.sess.ContentID, scrobble.VerbStart, item, 0)
-	h.server.sendScrobble(targets, lane, h.sess.ContentID, scrobble.VerbStop, item, 95)
+	h.server.sendScrobble(targets, lane, h.sess.ContentID, scrobble.VerbStart, item, 0, scrobbleOrigin{})
+	h.server.sendScrobble(targets, lane, h.sess.ContentID, scrobble.VerbStop, item, 95, scrobbleOrigin{})
 	sent := h.settle(t, 2)
 	wantScrobble(t, sent[0], "start", 0)
 	wantScrobble(t, sent[1], "stop", 95)

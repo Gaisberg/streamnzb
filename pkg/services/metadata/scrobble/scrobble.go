@@ -18,13 +18,15 @@ import (
 	"strings"
 )
 
-// The verbs Target.Scrobble accepts: start marks the item watching-now, stop
-// ends the session at the progress reached. Both services mark an item watched
-// past 80% and keep a resume position below that, so there is no third verb
-// for "finished".
+// The verbs: start marks the item watching-now, stop ends the session at the
+// progress reached. Both services mark an item watched past 80% and keep a
+// resume position below that, so there is no verb for "finished". Pause and
+// resume are a ClientTarget's alone; Target.Scrobble never sees them.
 const (
-	VerbStart = "start"
-	VerbStop  = "stop"
+	VerbStart  = "start"
+	VerbStop   = "stop"
+	VerbPause  = "pause"
+	VerbResume = "resume"
 )
 
 // Item is one played title, addressed for every target at once.
@@ -89,6 +91,14 @@ type Target interface {
 	// Scrobble reports playback state for the item at the given progress
 	// percentage. Implementations must be safe to call concurrently.
 	Scrobble(ctx context.Context, verb string, item Item, progress float64) error
+}
+
+// ClientTarget is a Target that can follow a player reporting its own
+// playback: its pauses and resumes as well as its start and stop.
+type ClientTarget interface {
+	Target
+	// ScrobbleClient reports one step of such a playback, any verb.
+	ScrobbleClient(ctx context.Context, verb string, item Item, progress float64) error
 }
 
 // ClampProgress folds a served-progress percentage into the 0–100 range both
