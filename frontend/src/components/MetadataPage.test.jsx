@@ -228,6 +228,17 @@ describe('MetadataPage catalog names', () => {
     expect(saved().catalogs.filter((toggle) => toggle.id === 'trend')).toEqual([{ id: 'trend', enabled: true, name }])
   })
 
+  it.each(['trending', 'mine'])('finds a removed renamed catalog by searching "%s"', async (query) => {
+    await renderPage({ catalogs: [{ id: 'trend', enabled: true, name: 'Mine' }, { id: 'popular', enabled: true }] })
+    click('Remove Mine')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add catalog' })[0])
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.change(dialog.getByRole('textbox'), { target: { value: query } })
+    expect(dialog.getByText('Mine')).toBeTruthy()
+    expect(dialog.getByText('Trending')).toBeTruthy()
+    expect(dialog.queryByText('Top Rated')).toBeNull()
+  })
+
   it('renames an imported row on its source entry, not the toggle', async () => {
     const external = { id: 'external.x', name: 'Imported', remote_type: 'movie', manifest_url: 'https://example.com/manifest.json' }
     const { saved } = await renderPage({ catalogs: [{ id: 'external.x', enabled: true }], external_catalogs: [external] })

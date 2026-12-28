@@ -273,7 +273,7 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
     const q = query.trim().toLowerCase()
     if (!q) return available
     return available.filter((def) =>
-      [def.name, def.type, def.provider, def.source_label || "", PROVIDER_LABELS[def.provider] || ""]
+      [def.name, def.defaultName || "", def.type, def.provider, def.source_label || "", PROVIDER_LABELS[def.provider] || ""]
         .some((text) => text.toLowerCase().includes(q))
     )
   }, [available, query])
@@ -735,6 +735,7 @@ function MetadataProfileEditor({ draft, onChange, registry, registryError, certO
                   >
                     <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="truncate text-sm">{def.name}</span>
+                      {def.defaultName && def.defaultName !== def.name && <span className="truncate text-xs text-muted-foreground">{def.defaultName}</span>}
                       <CatalogBadges def={def} />
                     </span>
                     <Plus className="h-4 w-4 shrink-0 text-muted-foreground" />
