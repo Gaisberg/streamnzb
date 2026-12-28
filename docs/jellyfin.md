@@ -79,22 +79,28 @@ stream never sees another's.
     the same item, with the same watched state, favourite and resume
     position: its IMDb id, or `tmdb:<id>` when TMDB knows no IMDb id. An
     anime series the anime lists place by its TVDB id is listed as its Kitsu
-    entry, as the anime catalogs and TVDB anime search list it; an anime film
-    keeps its IMDb id, as the movie catalogs list it.
+    entry, as the anime catalogs, search and TVDB anime search list it; an
+    anime film keeps its IMDb id, as the movie catalogs list it.
+  - The exception is the TMDB series catalogs, which may list such an anime
+    series under a separate IMDb id. The two are different items, so watched
+    state and favourites set on one do not show on the other.
   - A title whose ids cannot be read right now is left out rather than listed
     under a second id.
   - Titles pass the stream's certification cap, unreleased window and
-    incomplete-metadata setting as catalog rows do.
+    incomplete-metadata setting, and get the profile's poster overlay, as
+    catalog rows do.
   - Paging is by position in that list, as catalog pages are: a page is
     identified and filtered on its own, so a title left out shortens its own
     page and never moves a later title onto an earlier page. A page can
     therefore hold fewer titles than asked, or none, while later pages
     still have some.
-  - The counts and the listing total are approximate: they count the
-    credits before any title is identified or filtered, so titles the
-    certification cap or the other settings leave out still count, and a
-    section can list fewer titles than its count. Counting reads the
-    person's credits only. The count reveals no title: the person page's
+  - The counts are approximate: they count the credits before any title is
+    identified or filtered, so titles the certification cap or the other
+    settings leave out still count, and a section can list fewer titles than
+    its count. Counting reads the person's credits only. The listing total
+    is the same candidate count until a page reaches the end of the list;
+    that page reports the titles actually served up to it, as a catalog's
+    last page does. The count reveals no title: the person page's
     TMDB biography is shown unfiltered already.
   - Two credits that resolve to the same item (two TMDB entries for one
     Kitsu anime, say) are listed once within a page, but can appear on two
@@ -453,10 +459,10 @@ stream never sees another's.
   TMDB-backed `PersonIds` with nothing else that narrows the listing, which
   is the person's filmography (above). Anything else alongside it (`ParentId`,
   `Ids`, a search, favourites or other `Filters`, genres, years, a
-  `PersonTypes` role, a second person or a name-derived person id) keeps the
-  empty answer. A query that does not parse is never a filmography.
-  Parameters that only shape the
-  answer (`Fields`, `SortBy`, `Recursive`, image options) are fine. The
+  `PersonTypes` role, a second person, a name-derived person id or a repeated
+  `IncludeItemTypes`) keeps the empty answer. A query that does not parse is
+  never a filmography. Parameters that only shape the answer (`Fields`,
+  `SortBy`, `Recursive`, image options) are fine. The
   metadata carries no studio, so there is nothing to filter on, and an
   unfiltered answer would show unrelated titles. A blank or absent parameter
   changes nothing, and `PersonTypes` alone is not a filter.

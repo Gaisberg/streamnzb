@@ -408,8 +408,10 @@ func (s *Server) handleItems(w http.ResponseWriter, rq *request) {
 // movie and series credits the include filter admits, each as its catalog
 // row renders, so it carries the catalog row's id. Positions are the
 // addon's, as in catalogPage: a page may carry fewer rows than asked, and
-// the total counts candidates, not rows that pass. A failure renders none, as
-// a failed catalog page does.
+// before the last page the total counts candidates, not rows that pass. A
+// window reaching the end reports what it served, as catalogPage does on a
+// true last page, so a client loading up to the total stops. A failure
+// renders none, as a failed catalog page does.
 func (s *Server) filmographyPage(rq *request, personID int, include []string, start, limit int) queryResult {
 	result := emptyResult()
 	result.StartIndex = start
@@ -427,6 +429,9 @@ func (s *Server) filmographyPage(rq *request, personID int, include []string, st
 		}
 	}
 	result.TotalRecordCount = total
+	if limit >= total-start { // not start+limit: a client's start can be huge
+		result.TotalRecordCount = start + len(result.Items)
+	}
 	return result
 }
 

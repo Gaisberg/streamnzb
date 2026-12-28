@@ -232,10 +232,16 @@ func parseRequest(r *http.Request) *request {
 	params, err := url.ParseQuery(r.URL.RawQuery)
 	filmographyOnly := err == nil
 	var personIDs []string
+	includeTypes := 0
 	for key, values := range params {
 		key = strings.ToLower(key)
 		if len(values) > 0 {
 			q[key] = values[0]
+		}
+		// q keeps one IncludeItemTypes, from any spelling, so a repeated one
+		// could widen a filmography: count every one, blanks included.
+		if key == "includeitemtypes" {
+			includeTypes += len(values)
 		}
 		// q keeps one value per key, so a blank first value or a blank
 		// spelling could hide a named filter. Look at every occurrence.
@@ -259,7 +265,7 @@ func parseRequest(r *http.Request) *request {
 		}
 	}
 	rq := &request{Request: r, segs: segs, query: q, namesIdentity: named}
-	if named && filmographyOnly && len(personIDs) == 1 {
+	if named && filmographyOnly && includeTypes <= 1 && len(personIDs) == 1 {
 		if id, err := decodeItemID(personIDs[0]); err == nil && id.Kind == kindPerson {
 			rq.filmography = int(id.Number)
 		}

@@ -163,6 +163,41 @@ func TestFilmographyPagination(t *testing.T) {
 	}
 }
 
+// A page reaching the end of the candidates reports what it served, as a
+// catalog's last page does, so a client loading up to the total stops.
+// Earlier pages keep the candidate count.
+func TestFilmographyFinalPageTotal(t *testing.T) {
+	f := filmographyFixture()
+	// The sixth candidate is a row no item id represents: it never renders.
+	dropped := stremio.MetaPreview{ID: "unrenderable", Type: "movie", Name: "Dropped"}
+	f.catalog.filmographies[filmographyPerson] = append(previews("movie", "tt", 5), dropped)
+	person := personID(filmographyPerson)
+	cases := []struct {
+		name         string
+		start, limit string
+		items, total int
+	}{
+		{"whole list", "", "", 5, 5},
+		{"final page", "5", "10", 0, 5},
+		{"window ending at the end", "3", "3", 2, 5},
+		{"earlier page", "0", "3", 3, 6},
+		{"past the end", "50", "10", 0, 50},
+		{"huge start", "9223372036854775807", "10", 0, 9223372036854775807},
+	}
+	for _, c := range cases {
+		got := listing(t, f, filmographyQuery("PersonIds", person, "IncludeItemTypes", "Movie", "StartIndex", c.start, "Limit", c.limit))
+		if len(got.Items) != c.items || got.TotalRecordCount != c.total {
+			t.Errorf("%s: %d items, total %d; want %d, %d", c.name, len(got.Items), got.TotalRecordCount, c.items, c.total)
+		}
+	}
+
+	// Once the row renders again, the same final page reports it.
+	f.catalog.filmographies[filmographyPerson] = previews("movie", "tt", 6)
+	if got := listing(t, f, filmographyQuery("PersonIds", person, "IncludeItemTypes", "Movie")); len(got.Items) != 6 || got.TotalRecordCount != 6 {
+		t.Fatalf("after recovery: %d items, total %d", len(got.Items), got.TotalRecordCount)
+	}
+}
+
 // A filter the filmography cannot honour keeps the old answer: nothing, at no
 // catalog, metadata or play-state cost.
 func TestFilmographyUnsupportedFiltersAnswerEmpty(t *testing.T) {
@@ -185,16 +220,25 @@ func TestFilmographyUnsupportedFiltersAnswerEmpty(t *testing.T) {
 		"name-hashed id":  filmographyQuery("PersonIds", "0123456789abcdef0123456789abcdef"),
 		"title id":        filmographyQuery("PersonIds", mustMovie().encode()),
 		"malformed query": "/jellyfin/Users/u/Items?PersonIds=" + person + "&Genres=%zz",
+		// Only one IncludeItemTypes is kept, so a repeated one could widen
+		// the listing; across spellings, which one is kept varies by run.
+		"repeated types":   filmographyQuery("PersonIds", person, "IncludeItemTypes", "Movie", "IncludeItemTypes", "Series"),
+		"blank then type":  filmographyQuery("PersonIds", person, "IncludeItemTypes", "", "IncludeItemTypes", "Episode"),
+		"two blank types":  filmographyQuery("PersonIds", person, "IncludeItemTypes", "", "IncludeItemTypes", ""),
+		"spellings":        "/jellyfin/Users/u/Items?PersonIds=" + person + "&IncludeItemTypes=&includeItemTypes=Episode",
+		"spellings, typed": "/jellyfin/Users/u/Items?PersonIds=" + person + "&includeitemtypes=Episode&IncludeItemTypes=Movie",
 	}
 	for name, path := range variants {
 		t.Run(name, func(t *testing.T) {
-			before := f.backendCalls()
-			got := listing(t, f, path)
-			if len(got.Items) != 0 || got.TotalRecordCount != 0 {
-				t.Fatalf("%d items", len(got.Items))
-			}
-			if after := f.backendCalls(); after != before {
-				t.Fatalf("backend calls changed: %+v -> %+v", before, after)
+			for range 20 {
+				before := f.backendCalls()
+				got := listing(t, f, path)
+				if len(got.Items) != 0 || got.TotalRecordCount != 0 {
+					t.Fatalf("%d items", len(got.Items))
+				}
+				if after := f.backendCalls(); after != before {
+					t.Fatalf("backend calls changed: %+v -> %+v", before, after)
+				}
 			}
 		})
 	}

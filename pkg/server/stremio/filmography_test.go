@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -459,6 +461,11 @@ func TestFilmographySlotWaitEndsAtDeadline(t *testing.T) {
 		<-release
 		_, _ = w.Write([]byte(`{"imdb_id":null}`))
 	}, nil, nil)
+	// Registered after metaTestServer's cleanup, so it runs first: a test
+	// failing before the release never leaves Close waiting on handlers.
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseAll)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -478,11 +485,64 @@ func TestFilmographySlotWaitEndsAtDeadline(t *testing.T) {
 	// The deadline passes, then the slots free: a dispatcher that still
 	// takes a freed slot would start a ninth lookup.
 	cancel()
-	close(release)
+	releaseAll()
 	if err := <-done; err == nil {
 		t.Fatal("a filmography past its deadline must not answer")
 	}
 	if n := started.Load(); n != externalIDConcurrency {
 		t.Fatalf("%d lookups started, want the %d in flight at the deadline", n, externalIDConcurrency)
+	}
+}
+
+// Rows get the profile's poster overlay as catalog rows do: an IMDb-keyed row
+// takes the overlay the service has, keeps its own poster when the service
+// has none, and a tmdb: row is never probed. A count probes nothing.
+func TestFilmographyAppliesPosterOverlays(t *testing.T) {
+	var probes atomic.Int32
+	overlays := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probes.Add(1)
+		if strings.Contains(r.URL.Path, "tt0133093") || strings.Contains(r.URL.Path, "tt0903747") {
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(overlays.Close)
+	previous := externalHTTPClient
+	externalHTTPClient = func([]*net.IPNet) *http.Client { return overlays.Client() }
+	t.Cleanup(func() { externalHTTPClient = previous })
+
+	var paths sync.Map
+	var kitsuCalls atomic.Int32
+	srv := filmographyServer(t, &paths, &kitsuCalls)
+	srv.config.MetadataProfiles[0].PosterURLPattern = overlays.URL + "/poster/{imdb_id}.jpg"
+	rows, err := filmographyAll(srv, context.Background(), filmographyStream, 500, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"tt0133093":   overlays.URL + "/poster/tt0133093.jpg",
+		"tt0903747":   overlays.URL + "/poster/tt0903747.jpg",
+		"tt0245429":   "https://image.tmdb.org/t/p/w500/sa.jpg", // the service has none
+		"kitsu:49016": "https://image.tmdb.org/t/p/w500/ff.jpg", // nor for its series' IMDb id
+		"tmdb:700":    "https://image.tmdb.org/t/p/w500/i.jpg",  // no IMDb id to ask with
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("rows %v", rowKeys(rows))
+	}
+	for _, row := range rows {
+		if row.Poster != want[row.ID] {
+			t.Errorf("%s poster %q, want %q", row.ID, row.Poster, want[row.ID])
+		}
+	}
+	if n := probes.Load(); n != 4 {
+		t.Fatalf("%d overlay probes, want one per IMDb-keyed row (4)", n)
+	}
+
+	probes.Store(0)
+	if _, total, err := srv.Filmography(context.Background(), filmographyStream, 500, true, true, 0, 0); err != nil || total == 0 {
+		t.Fatalf("count: total %d err %v", total, err)
+	}
+	if probes.Load() != 0 {
+		t.Fatal("a count probed the overlay service")
 	}
 }

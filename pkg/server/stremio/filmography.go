@@ -125,6 +125,9 @@ launch:
 	if len(previews) > 0 && profile.EffectiveHideIncompleteMetadata() {
 		previews = filterIncompletePreviews(previews)
 	}
+	// Last, as in serveCatalog: an item shows the same poster here as in the
+	// catalogs, and the image registry keeps one poster per item.
+	s.applyPosterOverlays(ctx, profile, previews)
 	return previews, total, nil
 }
 
