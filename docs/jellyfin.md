@@ -77,9 +77,10 @@ What to know:
 - **Limits.** At most 256 requests wait at once, and a client address may ask
   10 times a minute (60 for the server as a whole). The address is the one the
   connection came from; a forwarded header is not trusted, so behind a reverse
-  proxy every client shares the proxy's allowance. Entering several codes in the
-  dashboard that match no request makes further tries wait a moment; this is
-  separate from the admin login's own delay.
+  proxy every client shares the proxy's allowance, and using it up stops other
+  clients from starting Quick Connect for a while (password sign-in is not
+  affected). Entering several codes in the dashboard that match no request makes
+  further tries wait a moment; this is separate from the admin login's own delay.
 - **The poll puts a secret in the URL.** Clients poll
   `/jellyfin/QuickConnect/Connect?secret=…`, as the Jellyfin protocol has it.
   StreamNZB masks it in its log, but a reverse proxy that records full request

@@ -116,7 +116,7 @@ func (s *Server) handleAuthenticateWithQuickConnect(w http.ResponseWriter, rq *r
 	token, ok := s.opts.QuickConnect.Redeem(strings.TrimSpace(body.Secret))
 	if !ok {
 		logger.Warn("Jellyfin Quick Connect sign-in rejected", "reason", "unknown, expired or unapproved request", "remote", rq.RemoteAddr)
-		w.WriteHeader(http.StatusUnauthorized)
+		w.WriteHeader(http.StatusNotFound) // as Jellyfin; clients read 401 as Quick Connect being off
 		return
 	}
 	adminUser, _, adminToken := s.admin()

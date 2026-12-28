@@ -151,7 +151,6 @@ func TestQuickConnectApproveRefusesWhatIsNotAStream(t *testing.T) {
 }
 
 // A stream's credential signs a media client in; it must never approve one.
-// A stream's credential signs a media client in; it must never approve one.
 func TestQuickConnectApprovalNeedsTheAdmin(t *testing.T) {
 	srv, qc := quickConnectServer(t)
 	secret, req := initiateRequest(t, qc, "a")

@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"streamnzb/pkg/auth"
@@ -41,7 +43,8 @@ type clientIdentity struct {
 //
 //	MediaBrowser Client="Swiftfin", Device="iPhone", DeviceId="abc", Version="1.2", Token="..."
 //
-// Values may be quoted or bare; Emby-era clients wrote the scheme as "Emby".
+// Values may be quoted or bare, and are URL-decoded as Jellyfin decodes them;
+// Emby-era clients wrote the scheme as "Emby".
 func parseMediaBrowserHeader(value string) (clientIdentity, bool) {
 	var id clientIdentity
 	scheme, rest, ok := strings.Cut(strings.TrimSpace(value), " ")
@@ -54,13 +57,17 @@ func parseMediaBrowserHeader(value string) (clientIdentity, bool) {
 			continue
 		}
 		val = strings.Trim(strings.TrimSpace(val), `"`)
+		// A decoded control character could forge log lines, so such a value stays raw.
+		if decoded, err := url.QueryUnescape(val); err == nil && strings.IndexFunc(decoded, unicode.IsControl) < 0 {
+			val = decoded
+		}
 		switch strings.ToLower(strings.TrimSpace(key)) {
 		case "client":
 			id.Client = val
 		case "device":
 			id.Device = val
 		case "deviceid":
-			id.DeviceID = val
+			id.DeviceID = strings.TrimSpace(val) // as rq.param trims the URL's copy
 		case "version":
 			id.Version = val
 		case "token":

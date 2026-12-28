@@ -118,3 +118,23 @@ func TestReportDeviceFromTheURL(t *testing.T) {
 		t.Fatalf("reports: %+v, want device d9", f.catalog.reports)
 	}
 }
+
+// An encoded DeviceId in the header names one device everywhere it is used:
+// the serve, the report, and a player fetching the URL with no header.
+func TestEncodedHeaderDeviceIDNamesOneDevice(t *testing.T) {
+	f := newFixture()
+	movie, _ := itemIDFor("movie", "tt0111161")
+	header := []string{"Authorization", `MediaBrowser DeviceId="+tv%2B1+a+", Token="` + testToken + `"`}
+	stream := "/jellyfin/Videos/" + movie.encode() + "/stream?static=true"
+	f.do(http.MethodGet, stream, "", header...)
+	f.do(http.MethodPost, "/jellyfin/Sessions/Playing", fmt.Sprintf(`{"ItemId":"%s"}`, movie.encode()), header...)
+	f.do(http.MethodGet, stream+"&DeviceId=+tv%2B1+a+&api_key="+testToken, "", "X-Nothing", "x")
+	if len(f.catalog.served) != 2 || len(f.catalog.reports) != 1 {
+		t.Fatalf("served %+v, reports %+v", f.catalog.served, f.catalog.reports)
+	}
+	for _, got := range []string{f.catalog.served[0].opts.ClientDevice, f.catalog.reports[0].Device, f.catalog.served[1].opts.ClientDevice} {
+		if got != "tv+1 a" {
+			t.Errorf("device %q, want %q", got, "tv+1 a")
+		}
+	}
+}

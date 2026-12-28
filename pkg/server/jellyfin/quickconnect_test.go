@@ -36,6 +36,20 @@ func (f *fixture) initiate(t *testing.T, deviceID string) quickConnectResult {
 	return res
 }
 
+// The dashboard shows what the pending request holds, so an encoded header has
+// to arrive there decoded.
+func TestQuickConnectShowsDecodedDeviceDetails(t *testing.T) {
+	f, qc := quickConnectFixture()
+	var res quickConnectResult
+	decodeInto(t, f.do(http.MethodPost, "/jellyfin/QuickConnect/Initiate", "", "Authorization",
+		`MediaBrowser Client="Jellyfin+Android+TV", Device="Living+Room+%E6%B0%B4%E6%AF%8D", DeviceId="tv%3D1", Version="0.18.1"`), &res)
+	pending, ok := qc.Pending(res.Code)
+	want := auth.QuickConnectDevice{Client: "Jellyfin Android TV", Device: "Living Room 水母", DeviceID: "tv=1", Version: "0.18.1"}
+	if !ok || pending.Device != want {
+		t.Fatalf("pending %+v, want %+v", pending.Device, want)
+	}
+}
+
 // approve is the dashboard's half: it looks the code up and approves it for
 // the token, as the API handler does.
 func approve(t *testing.T, qc *auth.QuickConnect, code, token string) {
@@ -89,7 +103,7 @@ func TestQuickConnectFlow(t *testing.T) {
 	if polled.Authenticated || polled.Code != started.Code || polled.Secret != started.Secret {
 		t.Fatalf("poll before approval: %+v", polled)
 	}
-	if rec := f.redeem(started.Secret); rec.Code != http.StatusUnauthorized {
+	if rec := f.redeem(started.Secret); rec.Code != http.StatusNotFound {
 		t.Fatalf("sign-in before approval: %d", rec.Code)
 	}
 
@@ -122,7 +136,7 @@ func TestQuickConnectFlow(t *testing.T) {
 	}
 
 	// One use only: a replay and a poll find nothing.
-	if rec := f.redeem(started.Secret); rec.Code != http.StatusUnauthorized {
+	if rec := f.redeem(started.Secret); rec.Code != http.StatusNotFound {
 		t.Fatalf("replay: %d", rec.Code)
 	}
 	if rec := f.do(http.MethodGet, "/jellyfin/QuickConnect/Connect?secret="+started.Secret, "", "X-None", ""); rec.Code != http.StatusNotFound {
@@ -137,7 +151,7 @@ func TestQuickConnectUnknownSecrets(t *testing.T) {
 		if rec := f.do(http.MethodGet, "/jellyfin/QuickConnect/Connect?secret="+secret, "", "X-None", ""); rec.Code != http.StatusNotFound {
 			t.Errorf("poll with %q: %d", secret, rec.Code)
 		}
-		if rec := f.redeem(secret); rec.Code != http.StatusUnauthorized {
+		if rec := f.redeem(secret); rec.Code != http.StatusNotFound {
 			t.Errorf("sign-in with %q: %d", secret, rec.Code)
 		}
 	}
@@ -243,7 +257,7 @@ func TestQuickConnectFollowsTheApprovedStreamsCredential(t *testing.T) {
 				}
 			}
 			// Either way the request is spent.
-			if rec := f.redeem(started.Secret); rec.Code != http.StatusUnauthorized {
+			if rec := f.redeem(started.Secret); rec.Code != http.StatusNotFound {
 				t.Fatalf("replay: %d", rec.Code)
 			}
 		})
@@ -387,11 +401,11 @@ func TestQuickConnectAnswersAreNotCached(t *testing.T) {
 	decodeInto(t, rec, &started)
 	noStore("poll, pending", poll(started.Secret), http.StatusOK)
 	noStore("poll, unknown", poll("nope"), http.StatusNotFound)
-	noStore("sign-in, unapproved", f.redeem(started.Secret), http.StatusUnauthorized)
+	noStore("sign-in, unapproved", f.redeem(started.Secret), http.StatusNotFound)
 	approve(t, qc, started.Code, testToken)
 	noStore("poll, approved", poll(started.Secret), http.StatusOK)
 	noStore("sign-in", f.redeem(started.Secret), http.StatusOK)
-	noStore("sign-in, replay", f.redeem(started.Secret), http.StatusUnauthorized)
+	noStore("sign-in, replay", f.redeem(started.Secret), http.StatusNotFound)
 
 	off := newFixture()
 	noStore("initiate, off", off.do(http.MethodPost, "/jellyfin/QuickConnect/Initiate", "", quickConnectHeader("tv")...), http.StatusUnauthorized)
