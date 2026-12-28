@@ -146,6 +146,16 @@ func TestGroupedCatalogsStayOutOfCrossDedup(t *testing.T) {
 	if n := serve(lower, "tmdb.now_playing.movie"); n != 1 {
 		t.Errorf("grouped catalog lost a title to a home row: %d rows, want 1", n)
 	}
+	// Kept on the home screen, its list still opens inside the collection.
+	kept := collectionProfile(config.CatalogCollection{ID: "a", Name: "A", Catalogs: []string{"tmdb.now_playing.movie"}, KeepRows: true})
+	if n := serve(kept, "tmdb.now_playing.movie"); n != 1 {
+		t.Errorf("kept catalog lost a title to a home row: %d rows, want 1", n)
+	}
+	// It is a home row all the same, so the rows under it do not repeat it.
+	keptAbove := collectionProfile(config.CatalogCollection{ID: "a", Name: "A", Catalogs: []string{"tmdb.popular.movie"}, KeepRows: true})
+	if n := serve(keptAbove, "tmdb.now_playing.movie"); n != 0 {
+		t.Errorf("home row repeats a kept catalog above it: %d rows, want 0", n)
+	}
 }
 
 func TestNuvioCollections(t *testing.T) {

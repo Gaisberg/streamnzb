@@ -102,7 +102,7 @@ What a client can show differs, so the same collection looks different in each:
 
 - **Grouped catalogs leave the home screen** — That is the point of grouping them, but **Keep these catalogs on the home screen** on a collection shows them in both places. A catalog may be in several collections; one of them asking to keep it is enough. Search is unaffected.
 - **Discover** — A grouped catalog lists **None** as its first genre, which means no genre filter. Stremio leaves a catalog off the Board only when it has to be asked for something, and that is the something.
-- **Duplicates** — A title normally appears only in the highest catalog that carries it. Grouped catalogs are left out of that in both directions: a home row never loses a title to a catalog that is folded away, and a collection's catalogs stay complete.
+- **Duplicates** — A title normally appears only in the highest catalog that carries it. A collection's catalogs are exempt and stay complete, so one kept on the home screen can repeat a title from a row above it. A catalog that has left the home screen never takes a title from the rows still on it.
 - **Artwork** — Images are `http://` or `https://` URLs. Nuvio loads them itself, so they have to be reachable from the device; for Jellyfin apps StreamNZB relays them.
 - **Removing a catalog** — A catalog taken off the profile disappears from its collections and returns to them when it is added back. A collection with none of its catalogs left is not shown.
 

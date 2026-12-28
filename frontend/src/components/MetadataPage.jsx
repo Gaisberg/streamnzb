@@ -18,6 +18,7 @@ import { SelectionSection } from "@/components/ui/selection-section"
 import { moveItem, uniquePreserveOrder } from "@/lib/lists"
 import { Check, ChevronRight, Info, KeyRound, Link2, Loader2, Pencil, Plus, Search, ShieldCheck, TriangleAlert, X } from "lucide-react"
 import { apiFetch } from "@/api"
+import { forkCollections } from "@/lib/collections"
 import { nameKey, usageByName } from "@/lib/usage"
 import { cn } from "@/lib/utils"
 
@@ -823,6 +824,7 @@ export function MetadataPage({ config, onPersist, isSaving, saveStatus }) {
         usage={usage}
         summarize={(profile) => summarize(profile, registry, certOptions)}
         newProfile={defaultMetadataProfile}
+        normalizeOnDuplicate={forkCollections}
         describeDelete={describeDelete}
         entityLabel="metadata profile"
         emptyText="No metadata profiles yet. Without one, every stream serves streams only."

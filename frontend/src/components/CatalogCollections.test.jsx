@@ -2,6 +2,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { CatalogCollections } from '@/components/CatalogCollections'
+import { MetadataPage } from '@/components/MetadataPage'
+
+vi.mock('@/api', () => ({ apiFetch: vi.fn(() => Promise.resolve([])) }))
+// jsdom has none, and the metadata page's slider measures itself with it.
+vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
 
 const catalogs = [
   { id: 'tmdb.trending.movie', name: 'Trending Movies', type: 'movie' },
@@ -80,5 +85,21 @@ describe('CatalogCollections', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove Trending' }))
     submit('Remove')
     expect(onChange).toHaveBeenCalledWith([])
+  })
+})
+
+describe('duplicating a metadata profile', () => {
+  afterEach(cleanup)
+
+  // The id is what Jellyfin clients fetch artwork by, on every stream alike:
+  // two profiles sharing one would show each other's tiles.
+  it('gives the copied collections ids of their own', () => {
+    const onPersist = vi.fn(() => Promise.resolve())
+    const profile = { name: 'Main', catalogs: [], collections: [saved] }
+    render(<MetadataPage config={{ metadata_profiles: [profile, { name: 'Bare', catalogs: [] }] }} onPersist={onPersist} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }))
+    const [{ metadata_profiles: [original, , copy] }] = onPersist.mock.calls[0]
+    expect(original.collections).toEqual([saved])
+    expect(copy.collections).toEqual([{ ...saved, id: expect.stringMatching(/^c\w+$/) }])
   })
 })

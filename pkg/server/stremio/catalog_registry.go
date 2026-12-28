@@ -44,6 +44,9 @@ type CatalogDef struct {
 	// Grouped marks a catalog reached through a collection instead of a row of
 	// its own (see collections.go). Set per profile, never in the registry.
 	Grouped bool `json:"-"`
+	// InCollection marks a catalog any collection holds, Grouped or kept on the
+	// home screen as well. Set per profile like Grouped.
+	InCollection bool `json:"-"`
 }
 
 // catalogRegistry lists every browse catalog the addon can serve, in default

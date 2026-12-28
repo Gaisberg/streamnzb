@@ -27,8 +27,9 @@ type Collection struct {
 // list. It is the word other addons use, and Nuvio and AIOStreams know it.
 const noGenre = "None"
 
-// markGrouped sets Grouped on the catalogs whose home row a collection
-// replaces. One collection asking to keep the rows is enough to keep them.
+// markGrouped sets InCollection on the catalogs a collection holds, and Grouped
+// on those whose home row it replaces. One collection asking to keep the rows
+// is enough to keep them.
 func markGrouped(profile *config.MetadataProfileConfig, defs []CatalogDef) []CatalogDef {
 	grouped := make(map[string]bool)
 	kept := make(map[string]bool)
@@ -42,7 +43,9 @@ func markGrouped(profile *config.MetadataProfileConfig, defs []CatalogDef) []Cat
 		}
 	}
 	for i := range defs {
-		defs[i].Grouped = grouped[defs[i].ID] && !kept[defs[i].ID]
+		id := defs[i].ID
+		defs[i].InCollection = grouped[id] || kept[id]
+		defs[i].Grouped = grouped[id] && !kept[id]
 	}
 	return defs
 }

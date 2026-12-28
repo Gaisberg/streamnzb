@@ -10,6 +10,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { EntityDialog } from "@/components/EntityDialog"
 import { SortableList, SortableRow } from "@/components/SortableList"
 import { useEntityDialog } from "@/hooks/useEntityDialog"
+import { newCollectionID } from "@/lib/collections"
 import { moveItem } from "@/lib/lists"
 import { cn } from "@/lib/utils"
 import { Images, Pencil, Plus, X } from "lucide-react"
@@ -22,14 +23,10 @@ const SHAPES = [
 ]
 
 const ARTWORK = [
-  { key: "poster", label: "Tile image URL", hint: "What the collection is picked by." },
+  { key: "poster", label: "Tile image URL", hint: "The image on the collection's tile." },
   { key: "background", label: "Background URL", hint: "Shown behind the opened collection, where the client has room for it." },
   { key: "logo", label: "Logo URL", hint: "Replaces the written name in clients that show title logos." },
 ]
-
-// crypto.randomUUID only exists on https and localhost, and most installs are
-// reached over plain http on the LAN.
-const newCollectionID = () => `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
 
 // normalizeCollection is a collection as it is stored: trimmed, with every
 // default left out.
