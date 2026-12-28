@@ -52,8 +52,10 @@ import (
 // Sends go out in the order they were decided (scrobbleLanes).
 //
 // A target that follows the player (scrobble.ClientTarget) also hears each
-// pause and resume the client says, once as it happens, and nothing when a
-// paused playback goes quiet. Other targets hear only starts and stops.
+// pause and resume the client says, once as it happens. A paused playback that
+// goes quiet sends it no stop but one more pause, at its last position, unless
+// a newer playback of the title has been tracked, or a Jellyfin fallback has
+// sent for it, since. Other targets hear only starts and stops.
 
 // ClientPlaybackEvent is what a client report says happened.
 type ClientPlaybackEvent int
@@ -177,6 +179,10 @@ type clientTitle struct {
 	item      *clientItem
 	reporters map[string]reportMark // reporterKey → its last report, within clientReportLead
 	serves    map[*reportingServe]struct{}
+	// latest is the id of the newest playback tracked, empty once a Jellyfin
+	// fallback has sent for the title: an older playback's expiry pause would
+	// undo what was sent since.
+	latest string
 }
 
 // reportMark is one client's last report of a title.
@@ -469,6 +475,7 @@ func (c *clientPlaybacks) apply(stream *auth.Stream, p ClientPlayback, live *cli
 		}
 		c.attempts[key][device] = a
 		c.count++
+		title.latest = a.id
 	}
 	if a.playSession == "" {
 		a.playSession = p.PlaySession
@@ -496,14 +503,7 @@ func (c *clientPlaybacks) apply(stream *auth.Stream, p ClientPlayback, live *cli
 		// Only the change is news. A pause waits until there is a position and
 		// an id to send it with; one resumed first is never sent.
 		if a.started && a.paused != a.pauseSent && title.item.addressable {
-			// A position confirmed before there was a runtime is placed here
-			// and not kept: stops read lastPct, and must send nothing it
-			// never held.
-			at := a.lastPct
-			if at < 0 && a.lastPos >= 0 && title.item.runtime > 0 {
-				at = scrobble.ClampProgress(a.lastPos / title.item.runtime * 100)
-			}
-			if at >= 0 {
+			if at := pausePct(a, title.item); at >= 0 {
 				verb := scrobble.VerbResume
 				if a.paused {
 					verb = scrobble.VerbPause
@@ -521,6 +521,27 @@ func (c *clientPlaybacks) apply(stream *auth.Stream, p ClientPlayback, live *cli
 	a.timer = time.AfterFunc(wait, func() { expire(key, device, a, gen) })
 }
 
+// supersede withdraws the title's expiry pause ahead of a Jellyfin fallback
+// send. An expiry that got the lock first has its pause queued already, so it
+// goes out before that send.
+func (c *clientPlaybacks) supersede(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if t := c.titles[key]; t != nil {
+		t.latest = ""
+	}
+}
+
+// pausePct is where a pause or resume is sent from, negative when unknown. A
+// position confirmed before there was a runtime is placed here and not kept:
+// stops read lastPct, and must send nothing it never held.
+func pausePct(a *clientAttempt, item *clientItem) float64 {
+	if a.lastPct < 0 && a.lastPos >= 0 && item != nil && item.runtime > 0 {
+		return scrobble.ClampProgress(a.lastPos / item.runtime * 100)
+	}
+	return a.lastPct
+}
+
 func (c *clientPlaybacks) removeLocked(key, device string, a *clientAttempt) {
 	if a.timer != nil {
 		a.timer.Stop()
@@ -533,9 +554,10 @@ func (c *clientPlaybacks) removeLocked(key, device string, a *clientAttempt) {
 }
 
 // release drops a playback whose time ran out, reporting whether it was still
-// the current one, and if so hands send the stop it never sent while still
-// holding the lock. gen is the arming that fired: a report that re-armed the
-// timer while it fired has kept the playback alive.
+// the current one, and if so hands send what it never sent while still holding
+// the lock: its stop, and ahead of it, for a paused one, a last pause. gen is
+// the arming that fired: a report that re-armed the timer while it fired has
+// kept the playback alive.
 func (c *clientPlaybacks) release(key, device string, a *clientAttempt, gen int, send func(clientScrobble)) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -543,14 +565,24 @@ func (c *clientPlaybacks) release(key, device string, a *clientAttempt, gen int,
 		return false
 	}
 	c.removeLocked(key, device, a)
-	if a.stopped || !a.started || a.lastPct < 0 {
+	if a.stopped || !a.started {
 		return true
 	}
 	var item *clientItem
-	if t := c.titles[key]; t != nil {
+	t := c.titles[key]
+	if t != nil {
 		item = t.item
 	}
-	send(clientScrobble{verb: scrobble.VerbStop, item: item, pct: a.lastPct, attempt: a.id, quiet: a.paused})
+	// The first pause may never have arrived, and the quiet stop does not go to
+	// a ClientTarget: say where it paused once more.
+	if a.paused && t != nil && t.latest == a.id {
+		if at := pausePct(a, item); at >= 0 {
+			send(clientScrobble{verb: scrobble.VerbPause, item: item, pct: at, attempt: a.id})
+		}
+	}
+	if a.lastPct >= 0 {
+		send(clientScrobble{verb: scrobble.VerbStop, item: item, pct: a.lastPct, attempt: a.id, quiet: a.paused})
+	}
 	return true
 }
 
@@ -583,7 +615,7 @@ func (s *Server) expireClientPlayback(key, device string, a *clientAttempt, gen 
 	targets := scrobbleTargets(s.runtime(), a.stream)
 	contentID := strings.TrimPrefix(key, a.stream.Username+"|")
 	s.clientPlayback.release(key, device, a, gen, func(out clientScrobble) {
-		logger.Debug("Client playback went quiet; reporting its last confirmed position", "content", contentID, "progress", int(out.pct))
+		logger.Debug("Client playback went quiet; reporting its last confirmed position", "content", contentID, "verb", out.verb, "progress", int(out.pct))
 		s.sendClientScrobble(targets, a.stream, key, contentID, out)
 	})
 }

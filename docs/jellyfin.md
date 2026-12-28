@@ -119,13 +119,19 @@ stream never sees another's.
   place the position (rare: the file's own duration is normally known) the
   stop is not sent rather than guessed. MDBList is reported to through its
   Scrobble v2 API, under the name **StreamNZB (Jellyfin)**: it also hears a
-  pause when the client says it paused (once, and a pause never marks
-  anything watched) and a start when it resumes. Simkl hears neither. A
+  pause when the client says it paused (once) and a start when it resumes.
+  Simkl hears neither. A pause saves a resume position without recording a
+  play, with one exception of MDBList's own: starting the next episode of a
+  show also records the previous one, at the time it was paused, if it was
+  paused past its watched mark and never stopped. A
   playback that reports nothing at all for 30 minutes — an app closed
   mid-play — is reported stopped at the last position the client gave, never
   further, and reporting again starts it anew; one that was paused when it
-  went quiet sends MDBList no stop, so going quiet never marks it watched
-  there (Simkl still gets its stop). MDBList pauses whatever else the same
+  went quiet sends MDBList no stop, at any position, but one more pause, in
+  case the first never arrived (Simkl still gets its stop). That last pause is
+  best effort, may repeat one that did arrive, and is left out once another
+  playback of the same title has been reported on the stream, or scrobbled
+  there from the bytes served to a Jellyfin client. MDBList pauses whatever else the same
   name left playing, so a start on a second device of the stream, or on
   another stream linked to the same MDBList account, shows the first one as
   paused there. A client that sends no

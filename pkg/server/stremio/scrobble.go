@@ -2,7 +2,6 @@ package stremio
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -131,7 +130,8 @@ func (s *Server) liveItem(sess *session.Session) func() (scrobble.Item, bool) {
 // transportOrigin is the transport's own send for a session, jellyfin when it
 // takes the stream's Jellyfin lane.
 func transportOrigin(stream *auth.Stream, sess *session.Session, jellyfin bool) scrobbleOrigin {
-	from := scrobbleOrigin{attempt: fmt.Sprintf("serve-%p", sess)}
+	// Not the slot id: it names the stream, and a reopened slot reuses it.
+	from := scrobbleOrigin{attempt: "serve-" + strconv.FormatInt(sess.CreatedAt.UnixNano(), 36)}
 	if jellyfin {
 		from.jellyfin = stream.Username
 	}
@@ -156,6 +156,9 @@ func (s *Server) transportStart(stream *auth.Stream, sess *session.Session, item
 	if !ok {
 		logger.Debug("Playback not scrobbled: no id a target can place", "content", sess.ContentID)
 		return
+	}
+	if jellyfin {
+		s.clientPlayback.supersede(clientPlaybackKey(stream, sess.ContentID))
 	}
 	s.sendScrobble(targets, clientPlaybackKey(stream, sess.ContentID), sess.ContentID, scrobble.VerbStart, item, sess.ServedProgressPercent(), transportOrigin(stream, sess, jellyfin))
 }
@@ -213,7 +216,8 @@ func (s *Server) transportStopIfIdle(stream *auth.Stream, sess *session.Session,
 	}
 	// The stop takes its start's lane, whoever ends the session, so it cannot
 	// overtake it.
-	jellyfin := sess.TakeOnce(onceTransportStopJellyfin)
+	owed := sess.TakeOnce(onceTransportStopJellyfin)
+	jellyfin := owed
 	if sess.OnceDone(onceTransportStarted) {
 		jellyfin = sess.OnceDone(onceTransportStartJellyfin)
 	}
@@ -235,6 +239,10 @@ func (s *Server) transportStopIfIdle(stream *auth.Stream, sess *session.Session,
 		return
 	}
 	sess.SetLastReportedProgress(progress)
+	// Either makes it a Jellyfin stop: the serve that owes it, or its lane.
+	if owed || jellyfin {
+		s.clientPlayback.supersede(clientPlaybackKey(stream, sess.ContentID))
+	}
 	s.sendScrobble(targets, clientPlaybackKey(stream, sess.ContentID), sess.ContentID, scrobble.VerbStop, item, progress, transportOrigin(stream, sess, jellyfin))
 }
 

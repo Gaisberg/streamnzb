@@ -2,6 +2,7 @@ package stremio
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -109,21 +110,21 @@ func TestPausedFirstReportAndResumeByStart(t *testing.T) {
 	wantSends(t, h.settle(t, 3), true, send("start", 50), send("pause", 50), send("start", 50))
 }
 
-// Going quiet while paused sends MDBList nothing, at any progress: a stop
-// would mark it watched. Simkl keeps its stop.
+// Going quiet while paused sends MDBList one more pause and no stop, at any
+// progress: a stop would mark it watched. Simkl keeps its stop.
 func TestPausedIdleExpiry(t *testing.T) {
 	h, report, pause := odinPausing(t)
 	h.server.clientPlayback.timings.idleTTL = 300 * time.Millisecond
 	report(ClientPlaybackStart, 1649)
 	pause(2400)
 	time.Sleep(600 * time.Millisecond)
-	mdblist, simkl := byTarget(h.settle(t, 4))
-	wantSends(t, mdblist, true, send("start", 59.11), send("pause", 86.03))
+	mdblist, simkl := byTarget(h.settle(t, 5))
+	wantSends(t, mdblist, true, send("start", 59.11), send("pause", 86.03), send("pause", 86.03))
 	wantSends(t, simkl, false, send("start", 59.11), send("stop", 86.03))
 
 	// Reporting again is a new playback.
 	report(ClientPlaybackProgress, 2400)
-	wantBoth(t, h.settle(t, 6)[4:], "start", 86.03)
+	wantBoth(t, h.settle(t, 7)[5:], "start", 86.03)
 }
 
 // The pause of one episode is not overtaken by the next one's start, and
@@ -773,7 +774,7 @@ func TestPauseRecoversAPositionConfirmedBeforeTheSession(t *testing.T) {
 	wantSends(t, h.settle(t, 2), true, send("start", 0), send("pause", 50))
 }
 
-// The recovered position is the pause's and resume's alone: past the watched
+// The recovered position is for pauses and resumes alone: past the watched
 // mark it still gives no stop to a playback that never had a percentage, on
 // any target, however it ends. A later positioned report stops as ever.
 func TestRecoveredPositionNeverReachesAStop(t *testing.T) {
@@ -784,26 +785,27 @@ func TestRecoveredPositionNeverReachesAStop(t *testing.T) {
 		resume bool
 		end    func(reportFunc) // nil expires the playback
 		both   []sentScrobble   // what the ending sends, to each target
+		again  bool             // MDBList hears the pause once more
 	}{
-		{"explicit stop", true, stop, nil},
-		{"stop while paused", false, stop, nil},
-		{"replacement", true, func(report reportFunc) { report("q", ClientPlaybackStart, -1, false) }, []sentScrobble{send("start", 0)}},
-		{"paused idle expiry", false, nil, nil},
-		{"playing idle expiry", true, nil, nil},
-		{"positioned stop", true, func(report reportFunc) { report("p", ClientPlaybackStop, 1296, false) }, []sentScrobble{send("stop", 90)}},
+		{"explicit stop", true, stop, nil, false},
+		{"stop while paused", false, stop, nil, false},
+		{"replacement", true, func(report reportFunc) { report("q", ClientPlaybackStart, -1, false) }, []sentScrobble{send("start", 0)}, false},
+		{"paused idle expiry", false, nil, nil, true},
+		{"playing idle expiry", true, nil, nil, false},
+		{"positioned stop", true, func(report reportFunc) { report("p", ClientPlaybackStop, 1296, false) }, []sentScrobble{send("stop", 90)}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, _ := odinHarness(t)
 			report := func(playSession string, event ClientPlaybackEvent, position float64, paused bool) {
 				h.server.ReportClientPlayback(h.stream, ClientPlayback{ContentID: "tt10986410:4:3", Device: "odin", Address: "127.0.0.1", PlaySession: playSession, Event: event, PositionSeconds: position, Paused: paused})
 			}
-			report("p", ClientPlaybackProgress, 1296, true)
+			report("p", ClientPlaybackProgress, 1368, true)
 			h.setRuntime(1440)
 			report("p", ClientPlaybackProgress, -1, true)
-			mdblist := []sentScrobble{send("start", 0), send("pause", 90)}
+			mdblist := []sentScrobble{send("start", 0), send("pause", 95)}
 			if c.resume {
 				report("p", ClientPlaybackProgress, -1, false)
-				mdblist = append(mdblist, send("start", 90))
+				mdblist = append(mdblist, send("start", 95))
 			}
 			if c.end != nil {
 				c.end(report)
@@ -812,6 +814,9 @@ func TestRecoveredPositionNeverReachesAStop(t *testing.T) {
 			}
 			simkl := append([]sentScrobble{send("start", 0)}, c.both...)
 			mdblist = append(mdblist, c.both...)
+			if c.again {
+				mdblist = append(mdblist, send("pause", 95))
+			}
 			h.server.scrobbleSends.Wait() // every send decided has landed
 			gotMDBList, gotSimkl := byTarget(h.sentSoFar())
 			wantSends(t, gotMDBList, true, mdblist...)
@@ -852,4 +857,414 @@ func TestRecoveredPositionIsNotCarriedPastIdleExpiry(t *testing.T) {
 	h.pause("a|p", -1)
 	h.server.scrobbleSends.Wait()
 	wantSends(t, h.sentSoFar(), true, send("start", 0), send("start", 0))
+}
+
+// landed waits out every send decided and returns what reached the fake.
+func (h *scrobbleHarness) landed() []sentScrobble {
+	h.server.scrobbleSends.Wait()
+	return h.sentSoFar()
+}
+
+func (h *scrobbleHarness) answer(status int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.status = status
+}
+
+// fillLane queues watched stops, which outrank a pause, on the Jellyfin lane.
+func (h *scrobbleHarness) fillLane(n int) {
+	item, _ := h.server.scrobbleItemForSession(h.sess)
+	targets := scrobbleTargets(h.server.runtime(), h.stream)
+	for range n {
+		h.server.sendScrobble(targets, "filler", h.sess.ContentID, scrobble.VerbStop, item, 90, scrobbleOrigin{jellyfin: h.stream.Username, reported: true})
+	}
+}
+
+// wantPauses checks the pauses that reached the fake, in order, among whatever
+// filled the lane.
+func wantPauses(t *testing.T, sent []sentScrobble, want ...float64) {
+	t.Helper()
+	var got []float64
+	for _, s := range sent {
+		if s.verb == "/scrobble/pause" {
+			got = append(got, s.progress)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("pauses %v, want %v: %+v", got, want, sent)
+	}
+}
+
+// A first pause that fails is not retried, and the expiry says where the
+// playback paused: once, at the last position confirmed.
+func TestPausedExpiryAfterAFailedPause(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		later  []float64 // positions paused at after the failure
+		at     float64
+	}{
+		{"503", http.StatusServiceUnavailable, nil, 50},
+		{"429", http.StatusTooManyRequests, nil, 50},
+		{"sought forward", http.StatusServiceUnavailable, []float64{1080}, 75},
+		{"sought backward", http.StatusServiceUnavailable, []float64{1080, 360}, 25},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newScrobbleHarness(t, harnessOpts{})
+			h.report("a|p", ClientPlaybackStart, 0)
+			h.landed()
+			h.answer(c.status)
+			h.pause("a|p", 720)
+			h.landed()
+			h.answer(http.StatusCreated)
+			for _, position := range c.later {
+				h.pause("a|p", position)
+			}
+			h.expire(t, "kitsu:114:1", "a")
+			wantSends(t, h.landed(), true, send("start", 0), send("pause", 50), send("pause", c.at))
+		})
+	}
+}
+
+// Nor does a first pause the full queue turned away or dropped stay lost.
+func TestPausedExpiryAfterADroppedPause(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		before, after int // watched stops queued around the pause
+	}{
+		{"rejected", maxQueuedScrobbles, 0},
+		{"evicted", 0, maxQueuedScrobbles},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			logger.Init("WARN")
+			h := newScrobbleHarness(t, harnessOpts{})
+			arrived, release := h.holdNext(t)
+			h.report("a|p", ClientPlaybackStart, 0)
+			<-arrived
+			h.fillLane(c.before)
+			h.pause("a|p", 720)
+			h.fillLane(c.after)
+			release()
+			wantPauses(t, h.landed())
+			h.expire(t, "kitsu:114:1", "a")
+			wantPauses(t, h.landed(), 50)
+		})
+	}
+}
+
+// The expiry pause is a send like any other: a full queue turns it away, and
+// nothing tries again.
+func TestExpiryPauseIsBestEffort(t *testing.T) {
+	logger.Init("WARN")
+	h := newScrobbleHarness(t, harnessOpts{})
+	h.pause("a|p", 720)
+	h.landed()
+	arrived, release := h.holdNext(t)
+	h.fillLane(1)
+	<-arrived
+	h.fillLane(maxQueuedScrobbles)
+	h.expire(t, "kitsu:114:1", "a")
+	release()
+	sent := h.landed()
+	wantPauses(t, sent, 50)
+	if len(sent) != 2+1+maxQueuedScrobbles {
+		t.Fatalf("sent %d: %+v", len(sent), sent)
+	}
+}
+
+// Paused is paused at any progress: MDBList never gets a stop for it.
+func TestPausedExpiryPercentages(t *testing.T) {
+	for _, c := range []struct{ position, pct float64 }{{720, 50}, {1152, 80}, {1368, 95}, {0, 0}} {
+		t.Run(fmt.Sprint(c.pct), func(t *testing.T) {
+			h, _ := odinHarness(t)
+			h.setRuntime(1440)
+			h.server.ReportClientPlayback(h.stream, ClientPlayback{ContentID: "tt10986410:4:3", Device: "odin", Address: "127.0.0.1", Event: ClientPlaybackProgress, PositionSeconds: c.position, Paused: true})
+			h.expire(t, "tt10986410:4:3", "odin")
+			mdblist, simkl := byTarget(h.landed())
+			wantSends(t, mdblist, true, send("start", c.pct), send("pause", c.pct), send("pause", c.pct))
+			wantSends(t, simkl, false, send("start", c.pct), send("stop", c.pct))
+		})
+	}
+}
+
+// The expiry pause takes a position kept from before the runtime, and invents
+// none. It measures against what the last report knew of the title.
+func TestPausedExpiryWithARecoveredPosition(t *testing.T) {
+	const omitted = -1
+	for _, c := range []struct {
+		name string
+		play func(h *scrobbleHarness)
+		want []sentScrobble
+	}{
+		{"runtime learned after the last report", func(h *scrobbleHarness) {
+			h.pause("a|p", 720)
+			h.setRuntime(1440)
+		}, []sentScrobble{send("start", 0)}},
+		{"no runtime", func(h *scrobbleHarness) {
+			h.pause("a|p", 720)
+		}, []sentScrobble{send("start", 0)}},
+		{"no position", func(h *scrobbleHarness) {
+			h.pause("a|p", omitted)
+			h.setRuntime(1440)
+			h.pause("a|p", omitted)
+		}, []sentScrobble{send("start", 0)}},
+		{"zero is a position", func(h *scrobbleHarness) {
+			h.pause("a|p", 0)
+			h.setRuntime(1440)
+			h.pause("a|p", omitted)
+		}, []sentScrobble{send("start", 0), send("pause", 0), send("pause", 0)}},
+		{"sought backward", func(h *scrobbleHarness) {
+			h.pause("a|p", 1224)
+			h.pause("a|p", 360)
+			h.setRuntime(1440)
+			h.pause("a|p", omitted)
+		}, []sentScrobble{send("start", 0), send("pause", 25), send("pause", 25)}},
+		{"resumed before the runtime", func(h *scrobbleHarness) {
+			h.pause("a|p", 720)
+			h.report("a|p", ClientPlaybackProgress, omitted)
+			h.setRuntime(1440)
+		}, []sentScrobble{send("start", 0)}},
+		{"paused again after a resume", func(h *scrobbleHarness) {
+			h.pause("a|p", 720)
+			h.setRuntime(1440)
+			h.pause("a|p", omitted)
+			h.report("a|p", ClientPlaybackProgress, omitted)
+			h.pause("a|p", omitted)
+		}, []sentScrobble{send("start", 0), send("pause", 50), send("start", 50), send("pause", 50), send("pause", 50)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newScrobbleHarness(t, harnessOpts{noRuntime: true})
+			c.play(h)
+			h.expire(t, "kitsu:114:1", "a")
+			wantSends(t, h.landed(), true, c.want...)
+		})
+	}
+}
+
+// A title nothing placed, or no id can address, gets no expiry pause.
+func TestPausedExpiryOfAnUnplacedTitle(t *testing.T) {
+	for _, placed := range []bool{false, true} {
+		h := newScrobbleHarness(t, harnessOpts{})
+		if placed {
+			sess, err := h.server.sessionManager.CreateSession("stream:Test:series:unplaced:0", h.sess.NZB(), nil, &session.AvailReportMeta{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sess.ContentType, sess.ContentID = "series", "tt0426711:1:9"
+			sess.SetMediaCapabilities(&session.MediaCapabilities{DurationSeconds: 1440})
+			h.server.clientPlayback.noteServed(h.stream, sess)
+		}
+		h.reportTitle("tt0426711:1:9", "a|p", ClientPlaybackProgress, 720, true)
+		h.expire(t, "tt0426711:1:9", "a")
+		wantSends(t, h.landed(), true)
+	}
+}
+
+// Once a newer playback of the title is tracked, an older one's expiry pauses
+// nothing, however either goes on.
+func TestSupersededPlaybackSendsNoExpiryPause(t *testing.T) {
+	const title = "kitsu:114:1"
+	bStarts := func(h *scrobbleHarness) { h.report("b|q", ClientPlaybackStart, 0) }
+	bStops := func(h *scrobbleHarness) { bStarts(h); h.report("b|q", ClientPlaybackStop, 1008) }
+	for _, c := range []struct {
+		name string
+		then func(t *testing.T, h *scrobbleHarness) // after a pauses at 50%
+		want []sentScrobble                         // after a's start and pause
+	}{
+		{"another device starts", func(t *testing.T, h *scrobbleHarness) { bStarts(h) },
+			[]sentScrobble{send("start", 0)}},
+		{"another device stops elsewhere", func(t *testing.T, h *scrobbleHarness) { bStops(h) },
+			[]sentScrobble{send("start", 0), send("stop", 70)}},
+		{"only a stop is heard from the newer one", func(t *testing.T, h *scrobbleHarness) { h.report("b|q", ClientPlaybackStop, 1008) },
+			[]sentScrobble{send("stop", 70)}},
+		{"the newer one is gone first", func(t *testing.T, h *scrobbleHarness) {
+			bStops(h)
+			h.expire(t, title, "b")
+		}, []sentScrobble{send("start", 0), send("stop", 70)}},
+		{"a late report from the older one", func(t *testing.T, h *scrobbleHarness) {
+			bStarts(h)
+			h.pause("a|p", 730)
+		}, []sentScrobble{send("start", 0)}},
+		{"a late report after the newer one is gone", func(t *testing.T, h *scrobbleHarness) {
+			bStops(h)
+			h.expire(t, title, "b")
+			h.pause("a|p", 730)
+		}, []sentScrobble{send("start", 0), send("stop", 70)}},
+		{"two newer ones", func(t *testing.T, h *scrobbleHarness) {
+			h.pause("b|q", 1008)
+			h.report("c|r", ClientPlaybackStart, 144)
+			h.expire(t, title, "b")
+		}, []sentScrobble{send("start", 70), send("pause", 70), send("start", 10)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newScrobbleHarness(t, harnessOpts{})
+			h.pause("a|p", 720)
+			c.then(t, h)
+			h.expire(t, title, "a")
+			wantSends(t, h.landed(), true, append([]sentScrobble{send("start", 50), send("pause", 50)}, c.want...)...)
+		})
+	}
+}
+
+// The newer playback keeps its own expiry pause, and a title played afresh
+// inherits nothing.
+func TestExpiryPauseBelongsToTheNewestPlayback(t *testing.T) {
+	h := newScrobbleHarness(t, harnessOpts{})
+	h.pause("a|p", 720)
+	h.pause("b|q", 1008)
+	h.expire(t, "kitsu:114:1", "a")
+	h.expire(t, "kitsu:114:1", "b")
+	h.pause("a|p", 360)
+	h.expire(t, "kitsu:114:1", "a")
+	wantSends(t, h.landed(), true,
+		send("start", 50), send("pause", 50), send("start", 70), send("pause", 70), send("pause", 70),
+		send("start", 25), send("pause", 25), send("pause", 25))
+}
+
+// Ownership is one stream's title's: neither another title nor another stream
+// takes it.
+func TestExpiryPauseOwnershipIsPerStreamAndTitle(t *testing.T) {
+	t.Run("title", func(t *testing.T) {
+		h := newScrobbleHarness(t, harnessOpts{})
+		next := h.addEpisode(t, 2)
+		h.pause("a|p", 720)
+		h.reportTitle(next, "b|q", ClientPlaybackStart, 0, false)
+		h.expire(t, "kitsu:114:1", "a")
+		sent := h.landed()
+		wantSends(t, sent, true, send("start", 50), send("pause", 50), send("start", 0), send("pause", 50))
+		if show, _ := sent[3].body["show"].(map[string]any); show["episode"] != float64(1) {
+			t.Fatalf("expiry pause for %v", sent[3].body)
+		}
+	})
+	t.Run("stream", func(t *testing.T) {
+		h := newScrobbleHarness(t, harnessOpts{})
+		scrobble.NewStore[map[string]any](h.dir, "mdblist_tokens").Set("Second", map[string]any{
+			"access_token": "token2", "refresh_token": "refresh2",
+			"created_at":  time.Now().Format(time.RFC3339),
+			"fingerprint": scrobble.CredentialFingerprint("client-id"),
+		})
+		h.pause("a|p", 720)
+		h.landed()
+		first, firstSess := h.stream, h.sess
+		h.stream = &auth.Stream{Username: "Second", MDBListScrobble: true}
+		h.openSession(t, "stream:Second:anime:kitsu:114:1:0")
+		h.server.clientPlayback.noteServed(h.stream, h.sess)
+		h.report("b|q", ClientPlaybackStart, 0)
+		h.landed()
+		h.stream, h.sess = first, firstSess
+		h.expire(t, "kitsu:114:1", "a")
+		wantSends(t, h.landed(), true, send("start", 50), send("pause", 50), send("start", 0), send("pause", 50))
+	})
+}
+
+// An expiry that lost the race to a report, or fires twice, adds no pause.
+func TestExpiryPauseKeepsTheTimerGuards(t *testing.T) {
+	const title = "kitsu:114:1"
+	for _, c := range []struct {
+		name   string
+		first  func(h *scrobbleHarness, expire func()) // the expiry armed by the pause
+		want   []sentScrobble                          // after the start and pause
+		remain int                                     // playbacks still tracked
+	}{
+		{"resume wins", func(h *scrobbleHarness, expire func()) {
+			h.report("a|p", ClientPlaybackProgress, 720)
+			expire()
+		}, []sentScrobble{send("start", 50)}, 1},
+		{"a repeated pause re-arms", func(h *scrobbleHarness, expire func()) {
+			h.pause("a|p", 730)
+			expire()
+		}, nil, 1},
+		{"stop wins", func(h *scrobbleHarness, expire func()) {
+			h.report("a|p", ClientPlaybackStop, 720)
+			expire()
+		}, []sentScrobble{send("stop", 50)}, 1},
+		{"replacement wins", func(h *scrobbleHarness, expire func()) {
+			h.report("a|q", ClientPlaybackStart, 0)
+			expire()
+		}, []sentScrobble{send("stop", 50), send("start", 0)}, 1},
+		{"expiry wins, then a report", func(h *scrobbleHarness, expire func()) {
+			expire()
+			h.report("a|p", ClientPlaybackProgress, 720)
+		}, []sentScrobble{send("pause", 50), send("start", 50)}, 1},
+		{"fired twice", func(h *scrobbleHarness, expire func()) {
+			expire()
+			expire()
+		}, []sentScrobble{send("pause", 50)}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newScrobbleHarness(t, harnessOpts{})
+			h.pause("a|p", 720)
+			key, p := clientPlaybackKey(h.stream, title), &h.server.clientPlayback
+			p.mu.Lock()
+			a := p.attempts[key]["id:a"]
+			gen := a.timerGen
+			p.mu.Unlock()
+			c.first(h, func() { h.server.expireClientPlayback(key, "id:a", a, gen) })
+			wantSends(t, h.landed(), true, append([]sentScrobble{send("start", 50), send("pause", 50)}, c.want...)...)
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.count != c.remain {
+				t.Fatalf("%d playbacks tracked, want %d", p.count, c.remain)
+			}
+		})
+	}
+}
+
+// A client that reports nothing is heard from through the transport, which is
+// newer than an earlier pause just the same.
+func TestTransportFallbackSupersedesTheExpiryPause(t *testing.T) {
+	stop := func(h *scrobbleHarness) {
+		h.sess.Once(onceTransportStopJellyfin)
+		h.sess.Once(onceTransportStopDue)
+		h.server.transportStopIfIdle(h.stream, h.sess, h.server.liveItem(h.sess))
+	}
+	for name, c := range map[string]struct {
+		play func(h *scrobbleHarness)
+		want []string // the transport's sends, all at 50%
+	}{
+		"start": {func(h *scrobbleHarness) {
+			rs := silentServe()
+			h.server.scrobbleStart(h.stream, h.sess, rs)
+			h.server.runFallbackStart(rs)
+			h.server.endReportingServe(h.stream, h.sess.ContentID, rs) // its grace would outlast the test
+		}, []string{"start"}},
+		"stop": {stop, []string{"stop"}},
+		// The stop follows its start's lane, Stremio's, and is Jellyfin's still.
+		"stop on a session Stremio opened": {func(h *scrobbleHarness) {
+			h.server.scrobbleStart(h.stream, h.sess, nil)
+			stop(h)
+		}, []string{"start", "stop"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newScrobbleHarness(t, harnessOpts{})
+			h.server.clientPlayback.timings.reportGrace = time.Hour
+			h.pause("a|p", 288)
+			h.landed()
+			h.servedHalf()
+			c.play(h)
+			h.expire(t, "kitsu:114:1", "a")
+			sent := h.landed()
+			if len(sent) != 2+len(c.want) {
+				t.Fatalf("sent %+v", sent)
+			}
+			wantScrobble(t, sent[0], "start", 20)
+			wantScrobble(t, sent[1], "pause", 20)
+			for i, verb := range c.want {
+				wantScrobble(t, sent[2+i], verb, 50)
+			}
+		})
+	}
+}
+
+// A transport send is told apart by its session instance, not by the slot id,
+// which names the stream and is reused.
+func TestTransportOriginTellsSessionsApart(t *testing.T) {
+	attempt := func(created int64) string {
+		sess := &session.Session{ID: "stream:Name:movie:tt1:0", CreatedAt: time.Unix(created, 0)}
+		return transportOrigin(&auth.Stream{}, sess, false).attempt
+	}
+	first, second := attempt(1), attempt(2)
+	if first == second || strings.Contains(first, "Name") {
+		t.Fatalf("attempts %q and %q", first, second)
+	}
 }
