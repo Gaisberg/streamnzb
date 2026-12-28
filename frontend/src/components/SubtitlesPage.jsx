@@ -136,7 +136,7 @@ export function SubtitlesPage({ config, sendCommand, toast }) {
   const items = providers.map((provider) => ({
     id: provider.name,
     name: provider.name,
-    status: { tone: "ok", label: "Configured" },
+    status: { tone: "disabled", label: "Configured" }, // neutral: nothing checks the provider's health
     details: (
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" size="sm" onClick={() => { toast.clear(); setEditing({ name: provider.name, url: provider.url }) }}><Settings /> Edit provider</Button>

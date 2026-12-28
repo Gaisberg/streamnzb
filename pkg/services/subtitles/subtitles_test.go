@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -228,6 +230,8 @@ func TestSafeSubtitleURL(t *testing.T) {
 		"https://[2001:db8::1]/a.srt":                                true,
 		"https://" + strings.Repeat("a", 254) + ".example.org/a.srt": false,
 		"javascript:alert(1)":                                        false,
+		"https://cdn.example.org/a%zz.srt":                           false,
+		"https://cdn.example.org/a.srt?t=%zz":                        false,
 		"https://cdn.example.org/a\x00.srt":                          false,
 		"https://cdn.example.org/" + strings.Repeat("a", 2048):       false,
 		"": false,
@@ -350,7 +354,6 @@ func TestLookupFiltersAndAggregates(t *testing.T) {
 		sub("5", "https://localhost/x.srt", "eng"),                      // self-hosted local name
 		sub("5b", "https://printer.local./x.srt", "eng"),                // self-hosted absolute local name
 		sub("6", "javascript:alert(1)", "eng"),                          // scheme
-		sub("7", "https://cdn.example.org/"+secret+"/x.srt", "eng"),     // leaks configuration
 		sub("8", "https://cdn.example.org/noLang.srt", ""),              // missing lang
 		sub("", "https://cdn.example.org/noID.srt", "eng"),              // missing id
 		`{"id":9,"url":"https://cdn.example.org/numID.srt","lang":"x"}`, // wrong type
@@ -393,8 +396,8 @@ func TestLookupFiltersAndAggregates(t *testing.T) {
 		t.Fatalf("language or derived id wrong: %+v", s)
 	}
 	for _, s := range subs {
-		if strings.Contains(s.URL, secret) || strings.Contains(s.ID, ":") {
-			t.Fatalf("configured credential or provider id exposed: %+v", s)
+		if strings.Contains(s.ID, ":") {
+			t.Fatalf("provider id exposed: %+v", s)
 		}
 	}
 }
@@ -638,6 +641,8 @@ func TestRetryAfter(t *testing.T) {
 		{"negative", "-5", backoffFloor},
 		{"negative huge", "-99999999999999999999", backoffFloor},
 		{"huge", "99999999999999999999", backoffMax},
+		{"huge with a plus", "+99999999999999999999", backoffMax},
+		{"huge then junk", "999999999999999999999x", backoffFloor},
 		{"max int64", "9223372036854775807", backoffMax},
 		{"over the cap", "100000", backoffMax},
 		{"invalid", "soon", backoffFloor},
@@ -787,20 +792,40 @@ func TestAdmit(t *testing.T) {
 
 	// Waiters queue up to the bound; a canceled one leaves without taking capacity.
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// Every wait is bounded, so a regression names the transition it broke.
+	waitQueued := func(n int32, what string) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); s.waiting.Load() != n; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: %d queued, want %d", what, s.waiting.Load(), n)
+			}
+		}
+	}
+	receive := func(ch <-chan error, what string) error {
+		t.Helper()
+		select {
+		case err := <-ch:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: timed out", what)
+			return nil
+		}
+	}
 	errs := make(chan error, maxWaiting)
 	for range maxWaiting {
 		go func() { _, err := s.Admit(ctx); errs <- err }()
 	}
-	for s.waiting.Load() != maxWaiting {
-		time.Sleep(time.Millisecond)
-	}
+	waitQueued(maxWaiting, "filling the queue")
 	start := time.Now()
-	if _, err := s.Admit(t.Context()); !errors.Is(err, ErrBusy) || time.Since(start) > time.Second {
+	probe, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	if _, err := s.Admit(probe); !errors.Is(err, ErrBusy) || time.Since(start) > time.Second {
 		t.Fatalf("beyond the queue: %v after %v, want an immediate ErrBusy", err, time.Since(start))
 	}
 	cancel()
 	for range maxWaiting {
-		if err := <-errs; !errors.Is(err, context.Canceled) {
+		if err := receive(errs, "canceling the queue"); !errors.Is(err, context.Canceled) {
 			t.Fatalf("waiter was admitted or failed oddly: %v", err)
 		}
 	}
@@ -810,18 +835,18 @@ func TestAdmit(t *testing.T) {
 
 	// A released slot goes to a waiter, and everything recovers.
 	got := make(chan error, 1)
+	last, stopLast := context.WithCancel(t.Context())
+	defer stopLast()
 	go func() {
-		rel, err := s.Admit(t.Context())
+		rel, err := s.Admit(last)
 		if err == nil {
 			rel() // before the test is told, so its capacity count cannot see this slot
 		}
 		got <- err
 	}()
-	for s.waiting.Load() != 1 {
-		time.Sleep(time.Millisecond)
-	}
+	waitQueued(1, "queueing behind a full house")
 	releases[0]()
-	if err := <-got; err != nil {
+	if err := receive(got, "admitting after a release"); err != nil {
 		t.Fatalf("waiter not admitted after a release: %v", err)
 	}
 	for _, rel := range releases[1:] {
@@ -993,80 +1018,6 @@ func TestOpaqueConfigurationIsPreserved(t *testing.T) {
 	}
 }
 
-// F1: the best-effort echo policy. Identifiable copies of a configured value
-// are dropped, whatever the value looks like; everything else is kept.
-func TestEchoFiltering(t *testing.T) {
-	cases := []struct {
-		name, manifest, url, lang string
-		keep                      bool
-	}{
-		{"public manifest has nothing to echo", "https://a.example.com/manifest.json", "https://cdn.example.org/1.srt", "eng", true},
-		{"long value in the path", "https://a.example.com/apikey=SeCrEt99xyz/manifest.json", "https://cdn.example.org/secret99xyz/1.srt", "eng", false},
-		{"long value inside a file name", "https://a.example.com/apikey=SeCrEt99xyz/manifest.json", "https://cdn.example.org/s/1-secret99xyz.srt", "eng", false},
-		{"long value in the query", "https://a.example.com/manifest.json?token=SeCrEt99xyz", "https://cdn.example.org/1.srt?t=secret99xyz", "eng", false},
-		{"long value in the host", "https://a.example.com/manifest.json?key=tenantx1", "https://tenantx1.cdn.example.org/1.srt", "eng", false},
-		{"opaque token echoed", "https://a.example.com/Ab3dEf9GhIjK/manifest.json", "https://cdn.example.org/ab3def9ghijk/1.srt", "eng", false},
-		{"echo in the language", "https://a.example.com/manifest.json?apikey=abc12345", "https://cdn.example.org/1.srt", "x-abc12345", false},
-		{"the whole key=value segment echoed", "https://a.example.com/key=abc/manifest.json", "https://cdn.example.org/1.srt?key=abc", "eng", false},
-
-		// Short values are whole-component matches, and option-shaped ones count.
-		{"three letters in the path", "https://a.example.com/manifest.json?k=abc", "https://cdn.example.org/s/abc/1.srt", "eng", false},
-		{"three letters, other component", "https://a.example.com/manifest.json?k=abc", "https://cdn.example.org/s/abcd/1.srt", "eng", true},
-		{"digits as a query value", "https://a.example.com/manifest.json?id=123", "https://cdn.example.org/1.srt?u=123", "eng", false},
-		{"boolean-looking value", "https://a.example.com/pro=true/manifest.json", "https://cdn.example.org/true/1.srt", "eng", false},
-		{"one character, identifiable", "https://a.example.com/manifest.json?apikey=Z", "https://cdn.example.org/s/Z/1.srt", "eng", false},
-		{"one character as a query value", "https://a.example.com/manifest.json?apikey=Z", "https://cdn.example.org/1.srt?x=z", "eng", false},
-		{"one character, legitimate URL beside it", "https://a.example.com/manifest.json?apikey=Z", "https://cdn.example.org/subs/zebra/1.srt?id=7", "eng", true},
-		{"one character is not searched for in text", "https://a.example.com/manifest.json?apikey=s", "https://cdn.example.org/subs/1.srt", "eng", true},
-		{"fixed URL syntax is not searched", "https://a.example.com/manifest.json?mode=http", "https://cdn.example.org/1.srt", "eng", true},
-		{"scheme letters are not a match", "https://a.example.com/manifest.json?mode=https", "https://cdn.example.org/1.srt", "eng", true},
-		{"a short value is not compared with the language", "https://a.example.com/en/manifest.json", "https://cdn.example.org/1.srt", "en", true},
-
-		// Path values keep a literal plus; query values read it as a space.
-		{"literal plus in a path value", "https://a.example.com/token=ab+cd-secret/manifest.json", "https://cdn.example.org/s/ab+cd-secret/1.srt", "eng", false},
-		{"a space is not a literal plus", "https://a.example.com/token=ab+cd-secret/manifest.json", "https://cdn.example.org/s/ab%20cd-secret/1.srt", "eng", true},
-		{"plus in a query value is a space", "https://a.example.com/manifest.json?token=ab+cd-secret", "https://cdn.example.org/s/1.srt?t=ab%20cd-secret", "eng", false},
-		{"encoded plus", "https://a.example.com/token=ab%2Bcd-secret/manifest.json", "https://cdn.example.org/s/ab+cd-secret/1.srt", "eng", false},
-
-		// Percent-encoded copies are decoded once.
-		{"encoded echo", "https://a.example.com/manifest.json?apikey=a%2Fb%3Dc12345", "https://cdn.example.org/a%2Fb%3Dc12345/1.srt", "eng", false},
-		{"lower-case encoded echo", "https://a.example.com/manifest.json?apikey=a%2Fb%3Dc12345", "https://cdn.example.org/a%2fb%3dc12345/1.srt", "eng", false},
-		{"encoded short value", "https://a.example.com/manifest.json?apikey=a%2Fb", "https://cdn.example.org/a%2Fb/1.srt", "eng", false},
-		{"encoded value, decoded copy", "https://a.example.com/apikey=a%20b%20cdefg/manifest.json", "https://cdn.example.org/a%20b%20cdefg/1.srt", "eng", false},
-
-		// What is not attempted: transformed copies are not recognised.
-		{"base64 of the value is not recognised", "https://a.example.com/apikey=SeCrEt99xyz/manifest.json", "https://cdn.example.org/U2VDckV0OTl4eXo/1.srt", "eng", true},
-		{"reversed value is not recognised", "https://a.example.com/apikey=SeCrEt99xyz/manifest.json", "https://cdn.example.org/zyx99terCes/1.srt", "eng", true},
-		{"double-encoded value is not recognised", "https://a.example.com/manifest.json?apikey=a%2Fb%3Dc12345", "https://cdn.example.org/a%252Fb%253Dc12345/1.srt", "eng", true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			p, ok := newProvider(config.SubtitleProvider{Name: "A", URL: tc.manifest})
-			if !ok {
-				t.Fatal("manifest rejected")
-			}
-			_, kept := p.entry([]byte(sub("1", tc.url, tc.lang)))
-			if kept != tc.keep {
-				t.Fatalf("kept = %v, want %v", kept, tc.keep)
-			}
-		})
-	}
-}
-
-// F1: a track with a credential echo is dropped; the safe ones beside it stay.
-func TestEchoFilteringKeepsSafeEntries(t *testing.T) {
-	st := newStub(t, serve(stringManifest, list(
-		sub("1", "https://cdn.example.org/ok/1.srt", "eng"),
-		sub("2", "https://cdn.example.org/"+secret+"/2.srt", "eng"),
-		sub("3", "https://cdn.example.org/ok/3.srt", "fre"),
-		sub("4", "https://cdn.example.org/ok/4.srt", secret),
-	)))
-	subs := st.service().Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1"))
-	if len(subs) != 2 || subs[0].Lang != "eng" || subs[1].Lang != "fre" {
-		t.Fatalf("got %+v", subs)
-	}
-}
-
 // F1: nothing in logs or errors carries the provider URL or its configuration.
 func TestLookupLogsCarryNoConfiguration(t *testing.T) {
 	logger.Init("DEBUG")
@@ -1190,12 +1141,11 @@ func TestResponseEnvelopes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p, _ := newProvider(prov("A", "a.example.com"))
 			m, merr := parseManifest(&bounded{r: strings.NewReader(tc.manifest), left: maxManifest})
 			if (merr == nil) != tc.ok {
 				t.Errorf("manifest: err = %v, want ok = %v", merr, tc.ok)
 			}
-			subs, serr := parseSubtitles(&bounded{r: strings.NewReader(tc.body), left: maxBody}, p)
+			subs, serr := parseSubtitles(&bounded{r: strings.NewReader(tc.body), left: maxBody})
 			if (serr == nil) != tc.ok {
 				t.Errorf("subtitles: err = %v, want ok = %v", serr, tc.ok)
 			}
@@ -1244,7 +1194,6 @@ func TestRecoveryAfterAMalformedResponse(t *testing.T) {
 // B5: each required list is read once. A second one would restart the count of
 // entries examined, so the bounds could be passed within the size limit.
 func TestDuplicateRequiredMembersAreRejected(t *testing.T) {
-	p, _ := newProvider(prov("A", "a.example.com"))
 	nulls := func(n int) string { return strings.TrimSuffix(strings.Repeat("null,", n), ",") }
 	entry := sub("1", "https://cdn.example.org/1.srt", "eng")
 	for name, doc := range map[string]string{
@@ -1253,7 +1202,7 @@ func TestDuplicateRequiredMembersAreRejected(t *testing.T) {
 		"subtitles, a good list and an empty one":     `{"subtitles":[` + entry + `],"subtitles":[]}`,
 		"subtitles, separated by another member":      `{"subtitles":[],"x":1,"subtitles":[` + entry + `]}`,
 	} {
-		if subs, err := parseSubtitles(strings.NewReader(doc), p); err == nil {
+		if subs, err := parseSubtitles(strings.NewReader(doc)); err == nil {
 			t.Errorf("%s: accepted %v", name, subs)
 		}
 	}
@@ -1269,13 +1218,13 @@ func TestDuplicateRequiredMembersAreRejected(t *testing.T) {
 	}
 
 	// One list at the bounds is fine, and so is an explicit empty one.
-	if subs, err := parseSubtitles(strings.NewReader(`{"subtitles":[`+nulls(maxScanned-1)+`,`+entry+`]}`), p); err != nil || len(subs) != 1 {
+	if subs, err := parseSubtitles(strings.NewReader(`{"subtitles":[` + nulls(maxScanned-1) + `,` + entry + `]}`)); err != nil || len(subs) != 1 {
 		t.Errorf("one list at the examined bound: %v %v", subs, err)
 	}
 	if m, err := parseManifest(strings.NewReader(`{"resources":["subtitles",` + strs(maxResources-1) + `]}`)); err != nil || len(m.resources) != 1 {
 		t.Errorf("one list at the resource bound: %v %v", m, err)
 	}
-	if subs, err := parseSubtitles(strings.NewReader(`{"subtitles":[]}`), p); err != nil || subs == nil {
+	if subs, err := parseSubtitles(strings.NewReader(`{"subtitles":[]}`)); err != nil || subs == nil {
 		t.Errorf("an explicit empty list: %v %v", subs, err)
 	}
 
@@ -1630,6 +1579,322 @@ func TestRedirectsStayOnTheEffectiveOrigin(t *testing.T) {
 			if r.Header.Get("Referer") != "" {
 				t.Errorf("%s: a Referer was sent", tc.name)
 			}
+		}
+	}
+}
+
+// Returned file URLs are the provider's own: sharing a word with the manifest
+// URL (a path segment such as "stremio" or "subtitles") must not drop them.
+func TestReturnedURLsSharingWordsWithTheManifestAreKept(t *testing.T) {
+	const strem = "https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/1"
+	for _, tc := range []struct{ manifest, file string }{
+		{"https://aio.example.com/stremio/0f8b6f2e-1111-2222-3333-444455556666/eyJjb25maWciOnRydWV9/manifest.json", strem},
+		{"https://home.example.com/subtitles/manifest.json", "https://home.example.com/subtitles/file/123.srt"},
+		{"https://opensubtitles-v3.strem.io/manifest.json", strem},
+	} {
+		st := newStub(t, serve(stringManifest, list(sub("1", tc.file, "eng"))))
+		subs := st.service().Lookup(t.Context(), []config.SubtitleProvider{{Name: "A", URL: tc.manifest}}, nil, movie("tt1"))
+		if len(subs) != 1 || subs[0].URL != tc.file {
+			t.Errorf("%s: got %v, want %s", tc.manifest, subs, tc.file)
+		}
+	}
+}
+
+// F11: copies of one link must not use up the retained-track limit.
+func TestDuplicateLinksDoNotFillTheLimit(t *testing.T) {
+	var entries []string
+	for range maxPerProvider {
+		entries = append(entries, sub("1", "https://cdn.example.org/same.srt", "eng"))
+	}
+	entries = append(entries, sub("2", "https://cdn.example.org/other.srt", "eng"))
+	st := newStub(t, serve(stringManifest, list(entries...)))
+	if subs := st.service().Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1")); len(subs) != 2 {
+		t.Fatalf("got %d subtitles, want both distinct links: %v", len(subs), subs)
+	}
+}
+
+// failingStub answers for good.example.com and fails every other host in the given way.
+func failingStub(t *testing.T, fail http.HandlerFunc) (*stub, *Service) {
+	ok := serve(stringManifest, list(sub("1", "https://cdn.example.org/1.srt", "eng")))
+	st := newStub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "good.example.com" {
+			ok(w, r)
+			return
+		}
+		fail(w, r)
+	})
+	svc := st.service()
+	svc.HTTPClient = func() *http.Client {
+		c := st.client()
+		c.Timeout = 500 * time.Millisecond // a provider-side timeout while the lookup's own context is alive
+		return c
+	}
+	return st, svc
+}
+
+func hang(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+
+// G2: a provider that times out or drops the connection is left alone briefly.
+func TestNetworkFailurePausesTheProvider(t *testing.T) {
+	for name, fail := range map[string]http.HandlerFunc{
+		"no answer":         hang,
+		"closed connection": func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
+		"body stalls": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"resources":[`))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := fakeNow(t)
+			st, svc := failingStub(t, fail)
+			both := []config.SubtitleProvider{prov("Bad", "bad.example.com"), prov("Good", "good.example.com")}
+			lookup := func() {
+				t.Helper()
+				if subs := svc.Lookup(t.Context(), both, nil, movie("tt1")); len(subs) != 1 {
+					t.Fatalf("the healthy provider gave %v", subs)
+				}
+			}
+			lookup()
+			asked := st.hits("bad.example.com")
+			lookup()
+			if n := st.hits("bad.example.com"); n != asked {
+				t.Fatalf("a failing provider was asked again at once (%d, then %d requests)", asked, n)
+			}
+			*clock = clock.Add(31 * time.Second)
+			lookup()
+			if n := st.hits("bad.example.com"); n == asked {
+				t.Fatal("the pause did not expire")
+			}
+		})
+	}
+}
+
+// G2: only failures that are the provider's own start a pause.
+func TestPauseIsOnlyForProviderFailures(t *testing.T) {
+	paused := func(svc *Service) int {
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		return len(svc.backoff)
+	}
+	full := func(svc *Service) {
+		svc.semOnce.Do(func() { svc.sem = make(chan struct{}, maxInFlight) })
+		for range maxInFlight {
+			svc.sem <- struct{}{}
+		}
+	}
+	t.Run("canceled and expired requests", func(t *testing.T) {
+		st := newStub(t, hang)
+		svc := st.service()
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(200*time.Millisecond, cancel)
+		svc.Lookup(ctx, oneProv("a.example.com"), nil, movie("tt1"))
+		expired, stop := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer stop()
+		svc.Lookup(expired, oneProv("a.example.com"), nil, movie("tt2"))
+		if n := paused(svc); n != 0 {
+			t.Fatalf("%d providers paused for the caller's own cancellation or deadline", n)
+		}
+	})
+	t.Run("waiting for an outbound slot", func(t *testing.T) {
+		st := newStub(t, hang)
+		svc := st.service()
+		full(svc)
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		svc.Lookup(ctx, oneProv("a.example.com"), nil, movie("tt1"))
+		if n := paused(svc); n != 0 || len(st.requests()) != 0 {
+			t.Fatalf("paused=%d requests=%d for a lookup that never left the queue", n, len(st.requests()))
+		}
+	})
+	// The provider's budget running out, after a brief wait for a slot and after
+	// a long one. A short context stands in for the budget; earlier is what the
+	// lookup had already waited, to which this request's own wait is added.
+	for _, earlier := range []time.Duration{0, maxQueued} {
+		contended := earlier > 0
+		t.Run(fmt.Sprint("budget spent, contended ", contended), func(t *testing.T) {
+			st := newStub(t, hang)
+			svc := st.service()
+			p, _ := newProvider(prov("A", "a.example.com"))
+			*p.queued = earlier
+			full(svc)
+			time.AfterFunc(100*time.Millisecond, func() { <-svc.sem })
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+			err := svc.get(ctx, p, p.manifest.String(), maxManifest, func(io.Reader) error { return nil })
+			var down unreachableError
+			if err == nil || errors.As(err, &down) == contended || len(st.requests()) != 1 {
+				t.Fatalf("err = %v (attributed %v), %d requests", err, errors.As(err, &down), len(st.requests()))
+			}
+		})
+	}
+	t.Run("unsupported title, bad answer and refused address", func(t *testing.T) {
+		st := newStub(t, serve(stringManifest, `{"nope":1}`))
+		svc := st.service()
+		svc.Lookup(t.Context(), oneProv("a.example.com"), nil, movie("kitsu:1"))
+		svc.Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1"))
+		guarded := &Service{}
+		guarded.Lookup(t.Context(), oneProv("127.0.0.1"), nil, movie("tt1"))
+		if n := paused(svc) + paused(guarded); n != 0 {
+			t.Fatalf("%d providers paused", n)
+		}
+	})
+	t.Run("a longer rate limit is kept", func(t *testing.T) {
+		clock := fakeNow(t)
+		var s Service
+		s.backOff("p", "600")
+		s.pause("p", failurePause)
+		*clock = clock.Add(9 * time.Minute)
+		if !s.blocked("p") {
+			t.Fatal("a network failure shortened a rate limit")
+		}
+	})
+}
+
+// A brief wait for an outbound slot leaves a provider nearly its whole budget,
+// so stalling through the rest of it is its own failure. Takes providerTimeout.
+func TestBriefQueueWaitStillPausesAStalledProvider(t *testing.T) {
+	st := newStub(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/manifest.json") {
+			_, _ = w.Write([]byte(stringManifest))
+			return
+		}
+		<-r.Context().Done()
+	})
+	svc := st.service()
+	svc.semOnce.Do(func() { svc.sem = make(chan struct{}, maxInFlight) })
+	for range maxInFlight {
+		svc.sem <- struct{}{}
+	}
+	time.AfterFunc(50*time.Millisecond, func() {
+		for range maxInFlight {
+			<-svc.sem
+		}
+	})
+	svc.Lookup(t.Context(), oneProv("a.example.com"), nil, movie("tt1"))
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if len(svc.backoff) != 1 || st.resourceCalls() != 1 {
+		t.Fatalf("paused=%d subtitle requests=%d, want the stalled provider paused", len(svc.backoff), st.resourceCalls())
+	}
+}
+
+// rows builds n subtitle entries with distinct URLs, numbered from start.
+func rows(start, n int, lang func(i int) string) []string {
+	out := make([]string, n)
+	for i := range n {
+		out[i] = sub("1", fmt.Sprintf("https://cdn.example.org/%d.srt", start+i), lang(i))
+	}
+	return out
+}
+
+// kept parses entries and returns the row numbers that survived, and their languages.
+func kept(t *testing.T, entries []string) (nums []int, langs map[string]int) {
+	t.Helper()
+	subs, err := parseSubtitles(strings.NewReader(list(entries...)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	langs = map[string]int{}
+	for _, s := range subs {
+		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(s.URL, "https://cdn.example.org/"), ".srt"))
+		if err != nil || s.ID != localID(s.URL) {
+			t.Fatalf("unexpected entry %+v", s)
+		}
+		nums = append(nums, n)
+		langs[s.Lang]++
+	}
+	return nums, langs
+}
+
+func span(from, to int) (out []int) {
+	for i := from; i < to; i++ {
+		out = append(out, i)
+	}
+	return out
+}
+
+func one(lang string) func(int) string { return func(int) string { return lang } }
+
+// L01: over the limit, every language keeps its first track, the rest of the
+// room goes to the earliest tracks, and provider order is unchanged.
+func TestTrackLimitKeepsEveryLanguage(t *testing.T) {
+	// 297 tracks, 48 languages: 22 fill the first 200 rows, and 26 more, pob
+	// among them, appear only after those (first at rows 200-225).
+	late := func(i int) string {
+		switch {
+		case i == 0:
+			return "pob"
+		case i < 26:
+			return fmt.Sprint("late", i)
+		}
+		return fmt.Sprint("late", 1+i%25)
+	}
+	got, langs := kept(t, append(rows(0, 200, func(i int) string { return fmt.Sprint("early", i%22) }), rows(200, 97, late)...))
+	want := append(span(0, 174), span(200, 226)...) // every first track, then the earliest others
+	if len(langs) != 48 || langs["pob"] != 1 || !slices.Equal(got, want) {
+		t.Fatalf("%d tracks, %d languages, pob=%d, rows %v", len(got), len(langs), langs["pob"], got)
+	}
+}
+
+func TestTrackLimitLeavesSmallResponsesAlone(t *testing.T) {
+	for _, n := range []int{199, 200} {
+		got, _ := kept(t, rows(0, n, func(i int) string { return fmt.Sprint("l", i/50) }))
+		if !slices.Equal(got, span(0, n)) {
+			t.Fatalf("%d rows: got %v", n, got)
+		}
+	}
+	if got, _ := kept(t, rows(0, 297, one("eng"))); !slices.Equal(got, span(0, 200)) {
+		t.Fatalf("one language: got %v", got)
+	}
+	// Duplicates and malformed entries take no room, even from a late language.
+	var noise []string
+	for range 150 {
+		noise = append(noise, sub("1", "https://cdn.example.org/0.srt", "eng"), `{"id":"x"}`)
+	}
+	entries := append(append(rows(0, 1, one("eng")), noise...), rows(1, 198, one("eng"))...)
+	got, langs := kept(t, append(entries, rows(199, 1, one("pob"))...))
+	if !slices.Equal(got, span(0, 200)) || langs["pob"] != 1 {
+		t.Fatalf("got %v %v", got, langs)
+	}
+}
+
+func TestTrackLimitStaysWithinTheScanLimit(t *testing.T) {
+	entries := append(rows(0, maxScanned-1, one("eng")), rows(maxScanned-1, 1, one("last"))...)
+	_, langs := kept(t, append(entries, rows(maxScanned, 1, one("beyond"))...))
+	if langs["last"] != 1 || langs["beyond"] != 0 || langs["eng"] != maxPerProvider-1 {
+		t.Fatalf("got %v", langs)
+	}
+}
+
+func TestTrackLimitWithMoreLanguagesThanRoom(t *testing.T) {
+	got, langs := kept(t, rows(0, 250, func(i int) string { return fmt.Sprint("l", i) }))
+	if !slices.Equal(got, span(0, 200)) || len(langs) != 200 {
+		t.Fatalf("got %d languages, rows %v", len(langs), got)
+	}
+}
+
+// Selection is per provider; duplicates across providers and ids work as before.
+func TestTrackLimitThenCrossProviderDeduplication(t *testing.T) {
+	a := list(append(rows(0, 200, one("eng")), rows(200, 1, one("pob"))...)...)
+	b := list(append(rows(200, 1, one("pob")), rows(500, 1, one("fre"))...)...)
+	st := newStub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/manifest.json"):
+			_, _ = w.Write([]byte(stringManifest))
+		case r.Host == "a.example.com":
+			_, _ = w.Write([]byte(a))
+		default:
+			_, _ = w.Write([]byte(b))
+		}
+	})
+	subs := st.service().Lookup(t.Context(), []config.SubtitleProvider{prov("A", "a.example.com"), prov("B", "b.example.com")}, nil, movie("tt1"))
+	if len(subs) != maxPerProvider+1 || subs[199].Lang != "pob" || subs[200].Lang != "fre" {
+		t.Fatalf("got %d, tail %v", len(subs), subs[max(0, len(subs)-2):])
+	}
+	for _, s := range subs {
+		if s.ID != localID(s.URL) {
+			t.Fatalf("id %q is not derived from %q", s.ID, s.URL)
 		}
 	}
 }

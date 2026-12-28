@@ -24,6 +24,12 @@ const saveDialog = () => fireEvent.click(within(dialog()).getByRole('button', { 
 describe('SubtitlesPage', () => {
   afterEach(cleanup)
 
+  it('shows a configured provider neutrally: nothing checks its health', () => {
+    renderPage([A])
+    const status = screen.getByText('Configured').previousElementSibling
+    expect(status.className).not.toContain('bg-success')
+  })
+
   it('adds a provider by saving the whole list as a patch of this one key', async () => {
     const { sendCommand, toast } = renderPage([A])
     fireEvent.click(screen.getByRole('button', { name: /Add provider/ }))

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -38,18 +39,23 @@ const adminToken = "admin-token-0123456789"
 // and answers one subtitle for any title, marking it cacheable (which nothing
 // may rely on). While stall is set, requests wait for it to be closed.
 type subtitleProvider struct {
-	mu    sync.Mutex
-	reqs  []*http.Request
-	fail  bool
-	stall chan struct{}
+	mu      sync.Mutex
+	reqs    []*http.Request
+	fail    bool
+	stall   chan struct{}
+	arrived chan struct{} // told of each request that reaches the stall
 }
 
 func (p *subtitleProvider) handler(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	p.reqs = append(p.reqs, r)
-	fail, stall := p.fail, p.stall
+	fail, stall, arrived := p.fail, p.stall, p.arrived
 	p.mu.Unlock()
 	if stall != nil {
+		select {
+		case arrived <- struct{}{}: // never blocks a test that does not listen
+		default:
+		}
 		select {
 		case <-stall:
 		case <-r.Context().Done():
@@ -700,15 +706,20 @@ func TestHandleSubtitlesCancellation(t *testing.T) {
 	})
 	t.Run("while waiting for admission", func(t *testing.T) {
 		srv, provider, _ := subtitleServer(t)
-		provider.stall = make(chan struct{})
-		defer close(provider.stall)
+		provider.stall, provider.arrived = make(chan struct{}), make(chan struct{}, 8)
+		var wg sync.WaitGroup
+		t.Cleanup(func() { close(provider.stall); wg.Wait() })
 		for range 8 { // occupy every active slot
-			go subtitleRequest(srv, openStream, "/subtitles/movie/tt0000603.json")
+			wg.Go(func() { subtitleRequest(srv, openStream, "/subtitles/movie/tt0000603.json") })
 		}
-		for provider.calls() == 0 {
-			time.Sleep(time.Millisecond)
+		arrival := time.After(5 * time.Second) // inside the provider timeout
+		for n := range 8 {
+			select {
+			case <-provider.arrived:
+			case <-arrival:
+				t.Fatalf("only %d of 8 lookups reached the provider", n)
+			}
 		}
-		time.Sleep(100 * time.Millisecond)
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
 		start := time.Now()
@@ -764,20 +775,41 @@ func TestHandleSubtitlesCancellation(t *testing.T) {
 		for _, cancel := range cancels { // every one of them is canceled now, and still running
 			cancel()
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// One request more than the queue holds: exactly one is turned away while
+		// its own context is still live, and only once the other sixteen are queued.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		codes := make(chan int, 17)
 		var queued sync.WaitGroup
-		for range 16 {
-			queued.Go(func() { subtitleRequestCtx(ctx, srv, kidsStream, "/subtitles/movie/tt0000603.json") })
+		t.Cleanup(func() { release(); queued.Wait(); wg.Wait() })
+		for range 17 {
+			queued.Go(func() { codes <- subtitleRequestCtx(ctx, srv, kidsStream, "/subtitles/movie/tt0000603.json").Code })
 		}
-		time.Sleep(150 * time.Millisecond)
+		select {
+		case code := <-codes:
+			if code != http.StatusServiceUnavailable {
+				t.Fatalf("status %d: slots held by canceled lookups were given away", code)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("seventeen requests behind eight held slots and none was turned away")
+		}
+		probe, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
 		start := time.Now()
-		if rec := subtitleRequest(srv, kidsStream, "/subtitles/movie/tt0000603.json"); rec.Code != http.StatusServiceUnavailable || time.Since(start) > time.Second {
-			t.Fatalf("status %d after %v: slots held by canceled lookups were given away", rec.Code, time.Since(start))
+		if rec := subtitleRequestCtx(probe, srv, kidsStream, "/subtitles/movie/tt0000603.json"); rec.Code != http.StatusServiceUnavailable || time.Since(start) > time.Second {
+			t.Fatalf("status %d after %v, want an immediate refusal from a full queue", rec.Code, time.Since(start))
+		}
+		if len(codes) != 0 {
+			t.Fatalf("%d queued requests finished while every slot was held", len(codes))
 		}
 		release()
 		wg.Wait()
 		queued.Wait()
+		for range 16 {
+			if code := <-codes; code != http.StatusOK {
+				t.Fatalf("a queued request ended with %d after the release", code)
+			}
+		}
 		if rec := subtitleRequest(srv, kidsStream, "/subtitles/movie/tt0000603.json"); rec.Code != http.StatusOK {
 			t.Fatalf("capacity did not recover: %d", rec.Code)
 		}
@@ -1192,17 +1224,31 @@ func init() {
 	})
 }
 
-// probeTable puts a view named like table over it, so every row the production
-// query reads from it passes through sn_probe(tag). It returns the undo.
-func probeTable(t *testing.T, db *sql.DB, table, tag string) {
-	t.Helper()
+// installProbe puts a view named like table over it, so every row the production
+// query reads from it passes through sn_probe(tag). It does both steps or
+// neither.
+func installProbe(db *sql.DB, table, tag string) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
 	for _, stmt := range []string{
 		"ALTER TABLE " + table + " RENAME TO " + table + "_real",
 		"CREATE VIEW " + table + " AS SELECT * FROM " + table + "_real WHERE sn_probe('" + tag + "', rowid) = 1",
 	} {
-		if _, err := db.Exec(stmt); err != nil {
-			t.Fatalf("%s: %v", stmt, err)
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("%s: %w", stmt, err)
 		}
+	}
+	return tx.Commit()
+}
+
+// probeTable installs a probe for the rest of the test.
+func probeTable(t *testing.T, db *sql.DB, table, tag string) {
+	t.Helper()
+	if err := installProbe(db, table, tag); err != nil {
+		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		for _, stmt := range []string{"DROP VIEW " + table, "ALTER TABLE " + table + "_real RENAME TO " + table} {
@@ -1211,6 +1257,35 @@ func probeTable(t *testing.T, db *sql.DB, table, tag string) {
 			}
 		}
 	})
+}
+
+// The probe changes a database that other tests share: it is installed whole or
+// not at all, and removed when its test ends.
+func TestProbeTableLeavesNothingBehind(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "probe.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec("CREATE TABLE things (v TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	onlyTheTable := func(when string) {
+		t.Helper()
+		var got string
+		if err := db.QueryRow("SELECT group_concat(type || ' ' || name) FROM sqlite_master").Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != "table things" {
+			t.Fatalf("%s the schema is %q, want only the table", when, got)
+		}
+	}
+	if err := installProbe(db, "things", "'"); err == nil { // the quote breaks CREATE VIEW, after the rename
+		t.Fatal("a broken view was accepted")
+	}
+	onlyTheTable("after a failed setup")
+	t.Run("installed", func(t *testing.T) { probeTable(t, db, "things", "ok") })
+	onlyTheTable("after cleanup")
 }
 
 // B4: the anime-lists lookup and Kitsu's persistent cache are SQL reads that take
@@ -1301,5 +1376,38 @@ func TestHandleSubtitlesCancellationAfterTheAnimeMappingQueryStartsNoCacheQuery(
 	}
 	if got := queries(); !slices.Equal(got, []string{"mapping", "cache"}) {
 		t.Errorf("SQL reads %v, want the mapping query then the cache query", got)
+	}
+}
+
+// F3: a context canceled during the last movie metadata batch is an error, not
+// a set of parameters.
+func TestSearchParamsReportCancellationDuringTheFinalMovieBatch(t *testing.T) {
+	srv, _, up := subtitleServer(t)
+	hold := make(chan struct{})
+	up.tmdbHold, up.tmdbHoldAt, up.held = hold, "/movie/603/", make(chan struct{}, 8)
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(hold) }) }
+	t.Cleanup(release)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := srv.buildSearchParamsBaseCtx(ctx, "movie", "tt0000603", nil)
+		done <- err
+	}()
+	select {
+	case <-up.held:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the lookup never reached the detail batch: %v", up.all())
+	}
+	cancel()
+	release()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the lookup did not finish")
 	}
 }

@@ -3,14 +3,14 @@
 //
 // It is on-demand only: nothing here runs until a client asks for subtitles, and
 // nothing a provider answers is kept: every lookup asks the manifest and the
-// subtitles endpoint afresh. The one thing remembered is a short rate-limit
-// pause per provider.
+// subtitles endpoint afresh. The one thing remembered is a short pause per
+// provider, after a rate limit or a network failure.
 //
 // A provider is chosen and trusted by the administrator. Its manifest URL may
 // embed a credential, so no URL, and no error that embeds one, is ever logged or
-// returned. Subtitle files are delivered as direct provider URLs, so a provider
-// that puts its own credentials into them can only be caught when the copy is
-// recognisable (see provider.echoes).
+// returned. Subtitle files are delivered as direct provider URLs and are not
+// checked for credentials: a provider that puts its own into them exposes them
+// to the player, which is part of what trusting a provider means.
 package subtitles
 
 import (
@@ -73,10 +73,8 @@ const (
 	backoffMax   = 15 * time.Minute
 	backoffFloor = time.Minute
 	backoffSlots = 4 * MaxProviders
-
-	// minEchoLen is where a configured value stops being matched only as a whole
-	// URL component and starts being matched anywhere in the returned URL.
-	minEchoLen = 6
+	failurePause = 30 * time.Second // after a timeout or connection failure
+	maxQueued    = time.Second      // slot waiting beyond which a spent budget is not the provider's fault
 )
 
 // ErrBusy is returned by Admit when the lookup queue is full.
@@ -254,9 +252,9 @@ func cleanText(s string) bool {
 type provider struct {
 	name         string
 	manifest     *url.URL
-	allowPrivate []*net.IPNet // networks the operator allows for self-hosted providers (catalog_source_networks), read per lookup
-	key          string       // sha256 of the manifest URL: identifies the config for backoff without exposing it
-	values       []string     // lower-case configuration values, see configValues
+	allowPrivate []*net.IPNet   // networks the operator allows for self-hosted providers (catalog_source_networks), read per lookup
+	key          string         // sha256 of the manifest URL: identifies the config for backoff without exposing it
+	queued       *time.Duration // how long this lookup has waited for outbound slots
 }
 
 func newProvider(p config.SubtitleProvider) (provider, bool) {
@@ -264,98 +262,7 @@ func newProvider(p config.SubtitleProvider) (provider, bool) {
 	if err != nil {
 		return provider{}, false
 	}
-	return provider{name: strings.TrimSpace(p.Name), manifest: u, key: hashKey(u.String()), values: configValues(u)}, true
-}
-
-// configValues lists what a manifest URL carries as configuration, whatever it
-// means to the provider: each path segment between the host and manifest.json
-// (decoded as a path, so a literal "+" stays), each value of a key=value pair,
-// and each query value (decoded as a query). Lower-cased and de-duplicated.
-func configValues(u *url.URL) []string {
-	var out []string
-	add := func(v string) {
-		if v = strings.ToLower(v); v != "" && !slices.Contains(out, v) {
-			out = append(out, v)
-		}
-	}
-	path := func(s string) string {
-		if d, err := url.PathUnescape(s); err == nil {
-			return d
-		}
-		return s
-	}
-	for seg := range strings.SplitSeq(strings.Trim(strings.TrimSuffix(u.EscapedPath(), "manifest.json"), "/"), "/") {
-		add(path(seg))
-		for pair := range strings.SplitSeq(seg, "&") {
-			if _, v, ok := strings.Cut(pair, "="); ok {
-				add(path(v))
-			}
-		}
-	}
-	for pair := range strings.SplitSeq(u.RawQuery, "&") {
-		if _, v, ok := strings.Cut(pair, "="); ok {
-			d, err := url.QueryUnescape(v)
-			if err != nil {
-				d = v
-			}
-			add(d)
-		}
-	}
-	return out
-}
-
-// echoes reports whether a returned URL or language visibly carries one of the
-// configured values. It is a best-effort filter for identifiable copies, not a
-// guarantee: a value that was transformed, encoded again, split or hashed is not
-// recognised, and nothing here can see what the player later fetches.
-//
-//   - A value of minEchoLen or more matches anywhere in the host, path or query,
-//     as typed or percent-decoded once, or in the language.
-//   - A shorter one matches only a whole path segment, query key or query value,
-//     so a single character cannot condemn every URL that happens to contain it.
-//     It is not compared with the language, where short values are the norm.
-//
-// The scheme is never searched.
-func (p provider) echoes(rawURL, lang string) bool {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return true
-	}
-	decPath, perr := url.PathUnescape(u.EscapedPath())
-	decQuery, qerr := url.QueryUnescape(u.RawQuery)
-	if perr != nil || qerr != nil {
-		return true // a URL that cannot be read as one is not passed on
-	}
-	host := strings.ToLower(u.Host)
-	whole := []string{
-		host + strings.ToLower(u.EscapedPath()) + "?" + strings.ToLower(u.RawQuery),
-		host + strings.ToLower(decPath) + "?" + strings.ToLower(decQuery),
-	}
-	var parts []string // whole components, decoded
-	for seg := range strings.SplitSeq(u.EscapedPath(), "/") {
-		d, _ := url.PathUnescape(seg)
-		parts = append(parts, strings.ToLower(d))
-	}
-	for pair := range strings.SplitSeq(u.RawQuery, "&") {
-		k, v, _ := strings.Cut(pair, "=")
-		for _, s := range []string{k, v} {
-			d, _ := url.QueryUnescape(s)
-			parts = append(parts, strings.ToLower(d))
-		}
-	}
-	lang = strings.ToLower(lang)
-	for _, v := range p.values {
-		if len(v) < minEchoLen {
-			if slices.Contains(parts, v) {
-				return true
-			}
-			continue
-		}
-		if strings.Contains(lang, v) || slices.ContainsFunc(whole, func(w string) bool { return strings.Contains(w, v) }) {
-			return true
-		}
-	}
-	return false
+	return provider{name: strings.TrimSpace(p.Name), manifest: u, key: hashKey(u.String()), queued: new(time.Duration)}, true
 }
 
 // resourceURL builds {manifest base}/subtitles/{type}/{id}[/{extras}].json,
@@ -435,6 +342,11 @@ func (s *Service) Lookup(ctx context.Context, configured []config.SubtitleProvid
 			defer cancel()
 			subs, err := s.lookupOne(pctx, p, req, extras)
 			if err != nil {
+				// Not when the request itself was canceled or ran out of time.
+				var down unreachableError
+				if errors.As(err, &down) && ctx.Err() == nil {
+					s.pause(p.key, failurePause)
+				}
 				logger.Debug("Subtitle provider failed", "provider", p.name, "reason", err)
 				return
 			}
@@ -459,7 +371,7 @@ func (s *Service) Lookup(ctx context.Context, configured []config.SubtitleProvid
 // the subtitles endpoint. Both are fetched on every call.
 func (s *Service) lookupOne(ctx context.Context, p provider, req Request, extras string) ([]Subtitle, error) {
 	if s.blocked(p.key) {
-		return nil, errors.New("backing off after a rate limit")
+		return nil, errBackingOff
 	}
 	var m *manifest
 	if err := s.get(ctx, p, p.manifest.String(), maxManifest, func(r io.Reader) (err error) {
@@ -473,7 +385,7 @@ func (s *Service) lookupOne(ctx context.Context, p provider, req Request, extras
 	}
 	var subs []Subtitle
 	err := s.get(ctx, p, p.resourceURL(req, extras), maxBody, func(r io.Reader) (err error) {
-		subs, err = parseSubtitles(r, p)
+		subs, err = parseSubtitles(r)
 		return err
 	})
 	return subs, err
@@ -495,6 +407,7 @@ var (
 	errBadResponse = errors.New("response is not valid")
 	errTooLarge    = errors.New("response is too large")
 	errRedirect    = errors.New("redirect not allowed")
+	errBackingOff  = errors.New("backing off")
 )
 
 // bounded reads at most limit bytes and fails with errTooLarge, for good, once
@@ -502,6 +415,7 @@ var (
 type bounded struct {
 	r    io.Reader
 	left int64 // bytes still allowed; negative once the limit was crossed
+	err  error // what the underlying read failed with, which a decoder may hide
 }
 
 func (b *bounded) Read(p []byte) (int, error) {
@@ -512,6 +426,9 @@ func (b *bounded) Read(p []byte) (int, error) {
 		p = p[:b.left+1]
 	}
 	n, err := b.r.Read(p)
+	if err != nil && err != io.EOF {
+		b.err = err
+	}
 	if int64(n) > b.left {
 		n, b.left = int(b.left), -1
 		return n, errTooLarge
@@ -558,9 +475,10 @@ func finish(dec *json.Decoder) error {
 // error; an explicit empty array is a valid answer) and keeps only well-formed
 // entries and only the fields it needs. Unknown fields are ignored and one
 // malformed entry cannot discard the list. At most maxScanned entries are
-// examined and maxPerProvider kept; the rest are read past, not examined.
-func parseSubtitles(r io.Reader, p provider) ([]Subtitle, error) {
+// examined (the rest are read past) and maxPerProvider kept, see selectTracks.
+func parseSubtitles(r io.Reader) ([]Subtitle, error) {
 	subs := []Subtitle{}
+	seen := make(map[string]bool) // copies of one link do not use up maxPerProvider
 	dec := json.NewDecoder(r)
 	if !delim(dec, '{') {
 		return nil, errBadResponse
@@ -588,10 +506,11 @@ func parseSubtitles(r io.Reader, p provider) ([]Subtitle, error) {
 			if err := dec.Decode(&raw); err != nil {
 				return nil, errBadResponse
 			}
-			if scanned++; scanned > maxScanned || len(subs) >= maxPerProvider {
+			if scanned++; scanned > maxScanned {
 				continue
 			}
-			if sub, ok := p.entry(raw); ok {
+			if sub, ok := parseEntry(raw); ok && !seen[sub.URL] {
+				seen[sub.URL] = true
 				subs = append(subs, sub)
 			}
 		}
@@ -602,13 +521,42 @@ func parseSubtitles(r io.Reader, p provider) ([]Subtitle, error) {
 	if err := finish(dec); err != nil || !found {
 		return nil, errors.Join(err, errBadResponse)
 	}
-	return subs, nil
+	return selectTracks(subs), nil
 }
 
-// entry validates one subtitle object. The provider's id is checked for
+// selectTracks cuts a provider's tracks to maxPerProvider without letting common
+// languages crowd out the others: each language's first track is taken, then
+// the earliest of the rest, and the provider's order is kept.
+func selectTracks(subs []Subtitle) []Subtitle {
+	if len(subs) <= maxPerProvider {
+		return subs
+	}
+	take := make([]bool, len(subs))
+	room := maxPerProvider
+	seen := make(map[string]bool)
+	for i, s := range subs {
+		if room > 0 && !seen[s.Lang] {
+			seen[s.Lang], take[i] = true, true
+			room--
+		}
+	}
+	out := make([]Subtitle, 0, maxPerProvider)
+	for i, s := range subs {
+		if !take[i] {
+			if room == 0 {
+				continue
+			}
+			room--
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// parseEntry validates one subtitle object. The provider's id is checked for
 // presence (the protocol requires it) but not kept: the id sent to clients is
 // derived from the URL.
-func (p provider) entry(raw json.RawMessage) (Subtitle, bool) {
+func parseEntry(raw json.RawMessage) (Subtitle, bool) {
 	var e struct {
 		ID   string `json:"id"`
 		URL  string `json:"url"`
@@ -619,7 +567,7 @@ func (p provider) entry(raw json.RawMessage) (Subtitle, bool) {
 	}
 	if e.ID == "" || len(e.ID) > maxIDLen || !cleanText(e.ID) ||
 		e.Lang == "" || len(e.Lang) > maxLangLen || !cleanText(e.Lang) ||
-		!safeSubtitleURL(e.URL) || p.echoes(e.URL, e.Lang) {
+		!safeSubtitleURL(e.URL) {
 		return Subtitle{}, false
 	}
 	return Subtitle{ID: localID(e.URL), URL: e.URL, Lang: e.Lang}, true
@@ -635,6 +583,11 @@ func safeSubtitleURL(raw string) bool {
 		return false
 	}
 	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	// url.Parse checks the escapes of everything but the query.
+	_, err = url.QueryUnescape(u.RawQuery)
 	return err == nil && u.Scheme == "https" && u.User == nil && u.Hostname() != "" && len(u.Hostname()) <= maxHostLen && validPort(u)
 }
 
@@ -676,21 +629,27 @@ func sameOrigin(a, b *url.URL) bool {
 // get performs one guarded GET and hands the body, bounded to limit bytes, to
 // decode. It sends nothing from the inbound request: no token, cookie,
 // authorization header or client address. A backoff is re-checked once the
-// outbound slot is won, since a 429 may have arrived while this request queued,
+// outbound slot is won, since a pause may have started while this request queued,
 // and a canceled request never starts one.
 func (s *Service) get(ctx context.Context, p provider, rawURL string, limit int64, decode func(io.Reader) error) error {
 	s.semOnce.Do(func() { s.sem = make(chan struct{}, maxInFlight) })
 	select {
 	case s.sem <- struct{}{}:
-		defer func() { <-s.sem }()
-	case <-ctx.Done():
-		return sanitize(ctx.Err())
+	default:
+		start := time.Now()
+		select {
+		case s.sem <- struct{}{}:
+			*p.queued += time.Since(start)
+		case <-ctx.Done():
+			return sanitize(ctx.Err())
+		}
 	}
+	defer func() { <-s.sem }()
 	if err := ctx.Err(); err != nil {
 		return sanitize(err)
 	}
 	if s.blocked(p.key) {
-		return errors.New("backing off after a rate limit")
+		return errBackingOff
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -706,7 +665,7 @@ func (s *Service) get(ctx context.Context, p provider, rawURL string, limit int6
 	}
 	resp, err := confine(client).Do(httpReq)
 	if err != nil {
-		return sanitize(err)
+		return failure(ctx, p, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
@@ -716,11 +675,44 @@ func (s *Service) get(ctx context.Context, p provider, rawURL string, limit int6
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("status %d", resp.StatusCode)
 	}
-	if err := decode(&bounded{r: resp.Body, left: limit}); err != nil {
+	body := &bounded{r: resp.Body, left: limit}
+	if err := decode(body); err != nil {
+		if body.err != nil {
+			return failure(ctx, p, body.err)
+		}
 		return sanitize(err)
 	}
 	return nil
 }
+
+// unreachableError marks a sanitized failure that is the provider's to pause for.
+type unreachableError struct{ error }
+
+// failure sanitizes a transport error, marking a timeout or connection failure
+// that can be attributed to the provider. Certificate, redirect and
+// address-guard refusals are not marked.
+//
+// shortcut: a lookup that waited more than maxQueued in total for outbound slots
+// blames a spent budget on local contention; a later, less delayed one catches a
+// provider that really is down.
+func failure(ctx context.Context, p provider, err error) error {
+	var (
+		netErr net.Error
+		dnsErr *net.DNSError
+		opErr  *net.OpError
+	)
+	network := errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) ||
+		errors.As(err, &dnsErr) || errors.As(err, &opErr) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+	if !network || errors.Is(err, context.Canceled) || strings.Contains(err.Error(), nonPublic) ||
+		(ctx.Err() != nil && *p.queued > maxQueued) {
+		return sanitize(err)
+	}
+	return unreachableError{sanitize(err)}
+}
+
+// nonPublic is what the dial guard's refusal says.
+const nonPublic = "non-public address"
 
 // sanitize reduces any error from a provider exchange to a fixed category. What
 // the standard library reports carries the request URL, the host name looked up or
@@ -756,7 +748,7 @@ func sanitize(err error) error {
 	case errors.As(err, &verify), errors.As(err, &record), errors.As(err, &unknown), errors.As(err, &host), errors.As(err, &invalid):
 		return errors.New("TLS failure")
 	// The dial guard's own refusal; its text is StreamNZB's, and names an address, not a URL.
-	case strings.Contains(err.Error(), "non-public address"):
+	case strings.Contains(err.Error(), nonPublic):
 		return errors.New("refused: not a public address")
 	case errors.As(err, &opErr):
 		return errors.New("connection failed")
@@ -786,7 +778,8 @@ func retryAfter(v string, at time.Time) time.Duration {
 	switch {
 	case err == nil && n >= 0:
 		d = time.Duration(min(n, int64(backoffMax/time.Second))) * time.Second
-	case errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(v, "-"):
+	// ParseInt reports a range error before it reaches trailing junk.
+	case errors.Is(err, strconv.ErrRange) && strings.Trim(strings.TrimPrefix(v, "+"), "0123456789") == "":
 		d = backoffMax
 	case err != nil:
 		if t, err := http.ParseTime(v); err == nil {
@@ -796,11 +789,16 @@ func retryAfter(v string, at time.Time) time.Duration {
 	return max(d, time.Second)
 }
 
-// backOff pauses a provider after a 429; a later response never shortens a pause
-// that is still running. State is bounded: expired entries are dropped first, and
-// when still full the entry closest to expiry goes, so one provider's active
-// backoff is not discarded for another's.
+// backOff pauses a provider after a 429.
 func (s *Service) backOff(key, header string) {
+	s.pause(key, retryAfter(header, now()))
+}
+
+// pause stops requests to a provider for d; it never shortens a pause that is
+// still running. State is bounded: expired entries are dropped first, and when
+// still full the entry closest to expiry goes, so one provider's active backoff
+// is not discarded for another's.
+func (s *Service) pause(key string, d time.Duration) {
 	at := now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -812,7 +810,7 @@ func (s *Service) backOff(key, header string) {
 			delete(s.backoff, k)
 		}
 	}
-	until := at.Add(retryAfter(header, at))
+	until := at.Add(d)
 	if cur, exists := s.backoff[key]; exists {
 		if cur.After(until) {
 			until = cur

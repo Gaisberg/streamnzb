@@ -59,7 +59,7 @@ type Server struct {
 	simklClients         *simkl.Registry
 	mdblistClients       *mdblist.Registry
 	kitsuClient          *kitsu.Client
-	subtitles            subtitles.Service // external subtitle lookups; its caches outlive config reloads, keyed by provider
+	subtitles            subtitles.Service // external subtitle lookups; only its provider backoff outlives config reloads
 	tvmazeClient         *tvmaze.Client
 	animeLists           *animelists.Store
 	seadexClient         *seadex.Client

@@ -1457,6 +1457,9 @@ func (s *Server) buildSearchParamsBaseCtx(ctx context.Context, contentType, id s
 	params.ImdbForText = imdbForText
 	params.TmdbForText = tmdbForText
 	params.ContentTitle = query.MetadataDisplayTitle(params.Metadata, contentType)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return params, nil
 }
 
