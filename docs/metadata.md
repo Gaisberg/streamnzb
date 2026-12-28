@@ -62,6 +62,16 @@ Linking an account (above) only makes it available to that stream. What actually
 - **Personal rows** — **Continue Watching** and **Because You Watched** are built from each stream's *own* playback history, so every household member with their own stream gets personal rows from the same server. Simkl watchlist rows are personal to the linked account — see above.
 - **Artwork** — Catalog rows carry landscape backgrounds alongside posters (TMDB backdrops, TVDB fanart, Kitsu covers), so clients that build featured-hero banners from catalog rows render a proper backdrop instead of an upscaled poster. Backgrounds on title pages pick the community's highest-ranked fanart, title logos come from the source itself (TVDB clearlogo, TMDB logo) with Cinemeta's logo CDN as the fallback, and cast lists carry actor photos. Anime title pages upgrade their background and logo through the anime-lists mapping to the matching TVDB/TMDB record, keeping Kitsu's posters.
 
+## Catalog names
+
+Press the pencil next to a catalog on the **Metadata** page to rename it.
+
+- **Per profile** — The name belongs to the metadata profile, so every stream bound to it sees it, in Stremio and as the library name in Jellyfin. Only the label changes: the catalog's content, order and filters stay the same, and so does its Jellyfin library id.
+- **Back to the default** — Use the reset button next to a renamed catalog, or save an empty name. A renamed built-in catalog that you remove from the profile keeps its name for when you add it again.
+- **Client refresh** — Clients cache the addon manifest, so refresh or reinstall the addon for a new name to show up.
+
+Rows imported from a source are renamed with the same pencil; clearing the field keeps the previous name, as they have no built-in default.
+
 ## External catalog sources
 
 Browse rows can come from somewhere else: a public Stremio addon manifest, or a public TMDB, MDBList or Letterboxd list. **Paste the URL straight into the search box of the *Add catalog* dialog** — the box searches the built-in catalogs and accepts a source URL, and anything starting with `http://` or `https://` is treated as a source. Press **Check source**, and StreamNZB fetches it once and offers the rows it could actually read; pick the ones you want. A source already on the profile says so before you check it, and rows you already have are marked. Imported rows behave like any other catalog — reorder them, rename them, remove them — except that they are never deduplicated against the rows above them, so a list you chose stays complete.

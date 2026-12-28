@@ -22,8 +22,9 @@ export function ProfileManager({
   // deleted, or "" when it can. A reason turns the delete confirm into a
   // notice with no Delete button.
   deleteBlockedReason,
-  // renderEditor(draft, setDraft, { index }) — index is the selected row, for
-  // editors that scope a refused save's per-field errors to it.
+  // renderEditor(draft, setDraft, { index, revision }) — index is the selected
+  // row, for editors that scope a refused save's per-field errors to it;
+  // revision changes when the draft is replaced by a saved profile.
   renderEditor,
   entityLabel = "profile",
   addButtonLabel = "New profile",
@@ -41,7 +42,7 @@ export function ProfileManager({
 }) {
   const nameId = useId()
   const [confirmDelete, setConfirmDelete] = useState(null)
-  const { selected, draft, setDraft, nameError, dirty, selectProfile, addProfile, duplicateProfile, deleteProfile } =
+  const { selected, revision, draft, setDraft, nameError, dirty, selectProfile, addProfile, duplicateProfile, deleteProfile } =
     useProfileDrafts({ profiles, onSave, newProfile, newProfileBaseName, normalizeOnSave, normalizeOnDuplicate })
 
   // The specific complaint beats the "Validation failed" headline: a refused
@@ -162,7 +163,7 @@ export function ProfileManager({
       {draft && (
         <>
           {children}
-          {renderEditor(draft, setDraft, { index: selected })}
+          {renderEditor(draft, setDraft, { index: selected, revision })}
         </>
       )}
     </ManagerShell>

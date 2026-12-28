@@ -1185,6 +1185,9 @@ func (c *Config) EffectiveTVMazeAirDates() bool {
 type CatalogToggle struct {
 	ID      string `json:"id"`
 	Enabled bool   `json:"enabled"`
+	// Name replaces a built-in catalog's display name; empty keeps the default.
+	// Imported catalogs are named by ExternalCatalogConfig.Name instead.
+	Name string `json:"name,omitempty"`
 }
 
 type StreamEntry struct {
