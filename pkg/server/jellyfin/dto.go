@@ -75,6 +75,8 @@ type baseItem struct {
 	UserData                 *userData         `json:"UserData,omitempty"`
 	RecursiveItemCount       *int              `json:"RecursiveItemCount,omitempty"`
 	ChildCount               *int              `json:"ChildCount,omitempty"`
+	MovieCount               *int              `json:"MovieCount,omitempty"`
+	SeriesCount              *int              `json:"SeriesCount,omitempty"`
 	SeriesName               string            `json:"SeriesName,omitempty"`
 	SeriesID                 string            `json:"SeriesId,omitempty"`
 	SeasonID                 string            `json:"SeasonId,omitempty"`
@@ -455,7 +457,7 @@ func (s *Server) people(meta *stremio.MetaObject) []person {
 }
 
 // personItem is a TMDB person's own page: name, biography and photo, no
-// playback and no filmography.
+// playback. Its filmography is the listing filtered by its id.
 func (s *Server) personItem(id itemID, p *stremio.PersonDetails) *baseItem {
 	item := &baseItem{
 		Name:        p.Name,

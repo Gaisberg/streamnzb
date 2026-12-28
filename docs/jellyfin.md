@@ -109,11 +109,55 @@ stream never sees another's.
   blank when TMDB has none in that language. A person is looked up by
   `GET /Items/{personId}`, and by an authenticated primary-image or thumbnail
   request this server has no cached image for. A bulk `/Items?Ids=...` list
-  never looks one up, and nothing starts a search or lists a filmography.
+  never looks one up, and nothing starts a search.
   Name-only credits (TVDB, Cinemeta) keep showing as before, photos included,
   but get no TMDB-backed person page. A title's metadata refresh replaces an
   older name-derived id only where TMDB identifies the person, and a link
   cached from before may keep answering 404 until then.
+- **Filmography** — a TMDB-backed person page lists the person's movies and
+  series (`/Items?PersonIds=<person>`, with `IncludeItemTypes` and paging),
+  and the person reports how many of each there are (`MovieCount`,
+  `SeriesCount`), which is what makes clients show the sections.
+  - The list is the person's 60 most popular TMDB credits of the asked types
+    (cast and crew, each title once, adult titles left out), in popularity
+    order whatever sort the client asks for.
+  - Each title is listed under the id the catalogs serve it with, so it is
+    the same item, with the same watched state, favourite and resume
+    position: its IMDb id, or `tmdb:<id>` when TMDB knows no IMDb id. An
+    anime series the anime lists place by its TVDB id is listed as its Kitsu
+    entry, as the anime catalogs, search and TVDB anime search list it; an
+    anime film keeps its IMDb id, as the movie catalogs list it.
+  - The exception is the TMDB series catalogs, which may list such an anime
+    series under a separate IMDb id. The two are different items, so watched
+    state and favourites set on one do not show on the other.
+  - A title whose ids cannot be read right now is left out rather than listed
+    under a second id.
+  - Titles pass the stream's certification cap, unreleased window and
+    incomplete-metadata setting, and get the profile's poster overlay, as
+    catalog rows do.
+  - Paging is by position in that list, as catalog pages are: a page is
+    identified and filtered on its own, so a title left out shortens its own
+    page and never moves a later title onto an earlier page. A page can
+    therefore hold fewer titles than asked, or none, while later pages
+    still have some.
+  - The counts are approximate: they count the credits before any title is
+    identified or filtered, so titles the certification cap or the other
+    settings leave out still count, and a section can list fewer titles than
+    its count. Counting reads the person's credits only. The listing total
+    is the same candidate count until a page reaches the end of the list;
+    that page reports the titles actually served up to it, as a catalog's
+    last page does. The count reveals no title: the person page's
+    TMDB biography is shown unfiltered already.
+  - Two credits that resolve to the same item (two TMDB entries for one
+    Kitsu anime, say) are listed once within a page, but can appear on two
+    different pages.
+  - A failed lookup lists nothing; the person page itself still opens. The
+    15-second deadline limits title identification only: once it passes, no
+    further title is identified, but an identification already sent to TMDB
+    runs on. The certification check that follows is the catalogs' shared
+    one and does not stop at the deadline, so it can still start TMDB
+    requests after it. The 10-second timeout bounds each TMDB request, not
+    the whole listing, as for every catalog.
 - **Search** — the client's search box runs the addon's search carriers
   (TMDB movies, TMDB series, Kitsu anime) in parallel.
 - **Images** — posters and backdrops are fetched from the provider's CDN and
@@ -453,15 +497,21 @@ stream never sees another's.
   scans that would lead nowhere.
 - **No live TV, no sync, no downloads, no plugins.** These are answered as
   empty rather than implemented.
-- **No person or studio filters.** A listing that names a person or a studio
-  (`PersonIds`, `Person`, `Studios` or `StudioIds` with any value other than
-  blank) answers an empty result with the requested `StartIndex`, whatever
-  else it asks for (`ParentId`, `Ids`, a search, favourites), instead of the
-  unfiltered library, and runs no catalog, metadata or play-state call. Person
-  pages carry no filmography and the metadata carries no studio, so there is
-  nothing to filter on, and an unfiltered answer would show unrelated
-  titles as a person's filmography. A blank or absent parameter changes
-  nothing, and `PersonTypes` alone is not a filter.
+- **No studio filters, and person filters only as a filmography.** A listing
+  that names a person or a studio (`PersonIds`, `Person`, `Studios` or
+  `StudioIds` with any value other than blank) answers an empty result with
+  the requested `StartIndex`, instead of the unfiltered library, and runs no
+  catalog, metadata or play-state call. The one exception is a single
+  TMDB-backed `PersonIds` with nothing else that narrows the listing, which
+  is the person's filmography (above). Anything else alongside it (`ParentId`,
+  `Ids`, a search, favourites or other `Filters`, genres, years, a
+  `PersonTypes` role, a second person, a name-derived person id or a repeated
+  `IncludeItemTypes`) keeps the empty answer. A query that does not parse is
+  never a filmography. Parameters that only shape the answer (`Fields`,
+  `SortBy`, `Recursive`, image options) are fine. The
+  metadata carries no studio, so there is nothing to filter on, and an
+  unfiltered answer would show unrelated titles. A blank or absent parameter
+  changes nothing, and `PersonTypes` alone is not a filter.
 
 ## Failover
 
