@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1896,5 +1898,743 @@ func TestTrackLimitThenCrossProviderDeduplication(t *testing.T) {
 		if s.ID != localID(s.URL) {
 			t.Fatalf("id %q is not derived from %q", s.ID, s.URL)
 		}
+	}
+}
+
+// wantGrace is what Lookup gives the other providers once one has answered.
+const wantGrace = 2 * time.Second
+
+// hostStub serves each provider host with its own handler.
+func hostStub(t *testing.T, hosts map[string]http.HandlerFunc) (*stub, *Service) {
+	st := newStub(t, func(w http.ResponseWriter, r *http.Request) { hosts[r.Host](w, r) })
+	return st, st.service()
+}
+
+// answers serves a valid manifest and the given tracks.
+func answers(urls ...string) http.HandlerFunc {
+	var entries []string
+	for i, u := range urls {
+		entries = append(entries, sub(strconv.Itoa(i), u, "eng"))
+	}
+	return serve(stringManifest, list(entries...))
+}
+
+func isManifest(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/manifest.json") }
+
+// onSubtitles runs before ahead of the subtitles request only.
+func onSubtitles(before func(*http.Request), h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !isManifest(r) {
+			before(r)
+		}
+		h(w, r)
+	}
+}
+
+// held blocks a server handler until open is closed or its client gives up.
+func held(r *http.Request, open <-chan struct{}) {
+	select {
+	case <-open:
+	case <-r.Context().Done():
+	}
+}
+
+// signalled returns a channel and the idempotent function that closes it.
+func signalled() (chan struct{}, func()) {
+	ch := make(chan struct{})
+	return ch, sync.OnceFunc(func() { close(ch) })
+}
+
+func await[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(providerTimeout + 2*time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		panic("unreachable")
+	}
+}
+
+// windowOpens delivers the time a lookup's grace period starts from, which is
+// its graceWindow's first reading of the clock. A pause reads the clock too, so it serves
+// only while nothing has been paused yet.
+func windowOpens(t *testing.T) <-chan time.Time {
+	opened := make(chan time.Time, 1)
+	var once sync.Once
+	prev := now
+	now = func() time.Time {
+		at := prev()
+		once.Do(func() { opened <- at })
+		return at
+	}
+	t.Cleanup(func() { now = prev }) // before startLookup's, so it runs after the join
+	return opened
+}
+
+type logHook struct {
+	slog.Handler
+	on func(provider string) // the provider the record is about
+}
+
+func (logHook) Enabled(context.Context, slog.Level) bool { return true }
+func (h logHook) Handle(_ context.Context, r slog.Record) error {
+	name := ""
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == "provider" {
+			name = a.Value.String()
+		}
+		return true
+	})
+	h.on(name)
+	return nil
+}
+
+// onLog calls on for every log record; a worker is held for as long as on is.
+// Call it before startLookup, so that the logger is restored after the join.
+func onLog(t *testing.T, on func(provider string)) {
+	old := logger.Log
+	logger.Log = slog.New(logHook{slog.Default().Handler(), on})
+	t.Cleanup(func() { logger.Log = old })
+}
+
+// startLookup runs a lookup in the background. However the test ends, it is
+// canceled and joined, or reported as stuck.
+func startLookup(t *testing.T, ctx context.Context, svc *Service, providers ...config.SubtitleProvider) <-chan []Subtitle {
+	ctx, cancel := context.WithCancel(ctx)
+	out, finished := make(chan []Subtitle, 1), make(chan struct{})
+	go func() {
+		defer close(finished)
+		out <- svc.Lookup(ctx, providers, nil, movie("tt1"))
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-finished:
+		case <-time.After(providerTimeout + 2*time.Second):
+			t.Error("the lookup did not stop when canceled")
+		}
+	})
+	return out
+}
+
+func timedLookup(ctx context.Context, svc *Service, providers ...config.SubtitleProvider) ([]Subtitle, time.Duration) {
+	start := time.Now()
+	subs := svc.Lookup(ctx, providers, nil, movie("tt1"))
+	return subs, time.Since(start)
+}
+
+// pauses returns the paused provider keys and when each pause ends.
+func pauses(svc *Service) map[string]time.Time {
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	return maps.Clone(svc.backoff)
+}
+
+func keyOf(name, host string) string {
+	p, _ := newProvider(prov(name, host))
+	return p.key
+}
+
+func wantAfterGrace(t *testing.T, label string, took, grace time.Duration) {
+	t.Helper()
+	t.Logf("%s: %v", label, took.Round(time.Millisecond))
+	if took < grace || took > grace+1500*time.Millisecond {
+		t.Fatalf("%s took %v, want about %v", label, took, grace)
+	}
+}
+
+// stallBody starts a response body and never finishes it.
+func stallBody(w http.ResponseWriter, r *http.Request, start string) {
+	_, _ = w.Write([]byte(start))
+	w.(http.Flusher).Flush()
+	<-r.Context().Done()
+}
+
+// G7: a hanging provider does not hold back a healthy one, on the first lookup
+// or on the first one after a pause has expired, and being cut off is not a failure.
+func TestHangingProviderIsCutOffAfterTheGracePeriod(t *testing.T) {
+	manifestOK := serve(stringManifest, "")
+	for name, stall := range map[string]http.HandlerFunc{
+		"manifest never answers": hang,
+		"manifest body stalls":   func(w http.ResponseWriter, r *http.Request) { stallBody(w, r, `{"resources":[`) },
+		"subtitles never answer": func(w http.ResponseWriter, r *http.Request) {
+			if isManifest(r) {
+				manifestOK(w, r)
+				return
+			}
+			hang(w, r)
+		},
+		"subtitle body stalls": func(w http.ResponseWriter, r *http.Request) {
+			if isManifest(r) {
+				manifestOK(w, r)
+				return
+			}
+			stallBody(w, r, `{"subtitles":[`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := fakeNow(t)
+			st, svc := hostStub(t, map[string]http.HandlerFunc{
+				"good.example.com": answers("https://cdn.example.org/1.srt"),
+				"hang.example.com": stall,
+			})
+			both := []config.SubtitleProvider{prov("Hang", "hang.example.com"), prov("Good", "good.example.com")}
+			wantStalled := 1 // requests the hanging provider gets per lookup
+			if strings.HasPrefix(name, "subtitle") {
+				wantStalled = 2
+			}
+			lookup := func(label string) {
+				t.Helper()
+				asked := st.hits("hang.example.com")
+				subs, took := timedLookup(t.Context(), svc, both...)
+				wantAfterGrace(t, label, took, wantGrace)
+				if n := st.hits("hang.example.com") - asked; n != wantStalled {
+					t.Fatalf("the hanging provider got %d requests, want %d", n, wantStalled)
+				}
+				if len(subs) != 1 || len(pauses(svc)) != 0 || len(svc.sem) != 0 {
+					t.Fatalf("got %v, pauses %v, %d slots held", subs, pauses(svc), len(svc.sem))
+				}
+			}
+			lookup("first lookup")
+
+			svc.pause(keyOf("Hang", "hang.example.com"), failurePause)
+			asked := st.hits("hang.example.com")
+			if _, took := timedLookup(t.Context(), svc, both...); took >= wantGrace || st.hits("hang.example.com") != asked {
+				t.Fatalf("paused provider: took %v, asked again %v", took, st.hits("hang.example.com") != asked)
+			}
+			*clock = clock.Add(failurePause + time.Second)
+			lookup("first lookup after the pause")
+		})
+	}
+}
+
+// G7: an answer within the grace period is kept without extending it, and the
+// order stays the configured one, not the order of completion.
+func TestLaterAnswersJoinWithoutRestartingTheGracePeriod(t *testing.T) {
+	const after = 1500 * time.Millisecond // a restarted timer would end at after+wantGrace
+	shared := "https://cdn.example.org/shared.srt"
+	served, serveNow := signalled()
+	var servedAt time.Time
+	fast := answers(shared, "https://cdn.example.org/fast.srt")
+	_, svc := hostStub(t, map[string]http.HandlerFunc{
+		"slow.example.com": onSubtitles(func(r *http.Request) {
+			held(r, served)
+			time.Sleep(after) // the delay under test
+		}, answers("https://cdn.example.org/slow.srt", shared)),
+		"fast.example.com": func(w http.ResponseWriter, r *http.Request) {
+			if !isManifest(r) {
+				servedAt = time.Now()
+				defer serveNow()
+			}
+			fast(w, r)
+		},
+		"hang.example.com": hang,
+	})
+	done := startLookup(t, t.Context(), svc, prov("S", "slow.example.com"), prov("F", "fast.example.com"), prov("H", "hang.example.com"))
+	await(t, served, "the first answer")
+	subs := await(t, done, "the lookup")
+	took := time.Since(servedAt)
+	t.Logf("two answers and a hang: %v", took.Round(time.Millisecond))
+	if took < wantGrace || took > wantGrace+700*time.Millisecond {
+		t.Fatalf("returned %v after the first answer, want about %v", took, wantGrace)
+	}
+	var got []string
+	for _, s := range subs {
+		got = append(got, strings.TrimPrefix(s.URL, "https://cdn.example.org/"))
+	}
+	if want := []string{"slow.srt", "shared.srt", "fast.srt"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+type closeHook struct {
+	io.ReadCloser
+	closed func()
+}
+
+func (c closeHook) Close() error {
+	defer c.closed()
+	return c.ReadCloser.Close()
+}
+
+// G7: an empty answer, one without a usable track and a failure start nothing.
+func TestOnlyUsableTracksStartTheGracePeriod(t *testing.T) {
+	open, release := signalled()
+	st, svc := hostStub(t, map[string]http.HandlerFunc{
+		"empty.example.com":   answers(),
+		"invalid.example.com": answers("http://cdn.example.org/plain.srt"),
+		"failed.example.com":  func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) },
+		"late.example.com":    onSubtitles(func(r *http.Request) { held(r, open) }, answers("https://cdn.example.org/late.srt")),
+	})
+	// A provider is done once the client has closed its last response.
+	finished := make(chan string, 8)
+	svc.HTTPClient = func() *http.Client {
+		c := st.client()
+		inner := c.Transport
+		c.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			resp, err := inner.RoundTrip(r)
+			if err == nil && (!isManifest(r) || resp.StatusCode != http.StatusOK) {
+				resp.Body = closeHook{resp.Body, func() { finished <- r.URL.Host }}
+			}
+			return resp, err
+		})
+		return c
+	}
+	opened := windowOpens(t)
+	done := startLookup(t, t.Context(), svc, prov("E", "empty.example.com"), prov("I", "invalid.example.com"), prov("F", "failed.example.com"), prov("L", "late.example.com"))
+	for range 3 {
+		await(t, finished, "the other three providers")
+	}
+	time.Sleep(wantGrace + 500*time.Millisecond) // the delay under test
+	select {
+	case <-opened:
+		t.Fatal("a provider without a usable track started the grace period")
+	default:
+	}
+	release()
+	if subs := await(t, done, "the lookup"); len(subs) != 1 {
+		t.Fatalf("the late answer was cut off: %v", subs)
+	}
+}
+
+func TestLookupReturnsAtOnceWhenEveryProviderHasAnswered(t *testing.T) {
+	_, svc := hostStub(t, map[string]http.HandlerFunc{
+		"a.example.com": answers("https://cdn.example.org/a.srt"),
+		"b.example.com": answers("https://cdn.example.org/b.srt"),
+	})
+	subs, took := timedLookup(t.Context(), svc, prov("A", "a.example.com"), prov("B", "b.example.com"))
+	t.Logf("all answered: %v", took.Round(time.Millisecond))
+	if len(subs) != 2 || took >= wantGrace {
+		t.Fatalf("got %v after %v", subs, took)
+	}
+}
+
+// Without a usable track the provider deadline and its pause apply as before.
+func TestAllHangingProvidersKeepTheProviderTimeout(t *testing.T) {
+	_, svc := hostStub(t, map[string]http.HandlerFunc{"a.example.com": hang, "b.example.com": hang})
+	subs, took := timedLookup(t.Context(), svc, prov("A", "a.example.com"), prov("B", "b.example.com"))
+	wantAfterGrace(t, "all hanging", took, providerTimeout)
+	if len(subs) != 0 || len(pauses(svc)) != 2 {
+		t.Fatalf("got %v, pauses %v", subs, pauses(svc))
+	}
+}
+
+func TestCallerEndingDuringTheGracePeriod(t *testing.T) {
+	for _, name := range []string{"canceled", "deadline"} {
+		t.Run(name, func(t *testing.T) {
+			_, svc := hostStub(t, map[string]http.HandlerFunc{
+				"good.example.com": answers("https://cdn.example.org/1.srt"),
+				"hang.example.com": hang,
+			})
+			const deadline = 1200 * time.Millisecond
+			opened := windowOpens(t)
+			start := time.Now()
+			ctx, cancel := context.WithCancel(t.Context())
+			if name == "deadline" {
+				ctx, cancel = context.WithTimeout(t.Context(), deadline)
+			}
+			defer cancel()
+			done := startLookup(t, ctx, svc, prov("G", "good.example.com"), prov("H", "hang.example.com"))
+			await(t, opened, "the grace period")
+			if ctx.Err() != nil {
+				t.Fatal("the caller ended before the grace period was running")
+			}
+			if name == "canceled" {
+				cancel()
+			}
+			subs := await(t, done, "the lookup")
+			took := time.Since(start)
+			t.Logf("%s: %v", name, took.Round(time.Millisecond))
+			if took >= wantGrace || (name == "deadline" && took < deadline) {
+				t.Fatalf("returned after %v", took)
+			}
+			if len(subs) != 1 || len(pauses(svc)) != 0 {
+				t.Fatalf("got %v, pauses %v", subs, pauses(svc))
+			}
+		})
+	}
+}
+
+// G7: during a running grace period a genuine failure still pauses, and being
+// cut off neither starts a pause nor changes one that already exists.
+func TestFailuresDuringTheGracePeriodStillPause(t *testing.T) {
+	clock := fakeNow(t)
+	open, release := signalled()
+	_, svc := hostStub(t, map[string]http.HandlerFunc{
+		"good.example.com":   answers("https://cdn.example.org/1.srt"),
+		"hang.example.com":   hang,
+		"paused.example.com": hang,
+		"limit.example.com": func(w http.ResponseWriter, r *http.Request) {
+			held(r, open)
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(http.StatusTooManyRequests)
+		},
+		"drop.example.com": func(_ http.ResponseWriter, r *http.Request) {
+			held(r, open)
+			panic(http.ErrAbortHandler)
+		},
+	})
+	logged := make(chan string, 8) // a failure is logged after its pause is set
+	onLog(t, func(provider string) { logged <- provider })
+	opened := windowOpens(t)
+	done := startLookup(t, t.Context(), svc, prov("G", "good.example.com"), prov("H", "hang.example.com"),
+		prov("P", "paused.example.com"), prov("L", "limit.example.com"), prov("D", "drop.example.com"))
+	await(t, opened, "the grace period")
+	start := time.Now()
+	svc.pause(keyOf("P", "paused.example.com"), 5*time.Second) // as another lookup would, mid-flight
+	release()
+	failed := []string{await(t, logged, "a failure"), await(t, logged, "the other failure")}
+	slices.Sort(failed)
+	if !slices.Equal(failed, []string{"D", "L"}) || time.Since(start) >= wantGrace-500*time.Millisecond {
+		t.Fatalf("failures %v after %v, want D and L well inside the grace period", failed, time.Since(start))
+	}
+	await(t, done, "the lookup")
+	want := map[string]time.Time{
+		keyOf("P", "paused.example.com"): clock.Add(5 * time.Second),
+		keyOf("L", "limit.example.com"):  clock.Add(2 * time.Minute),
+		keyOf("D", "drop.example.com"):   clock.Add(failurePause),
+	}
+	if got := pauses(svc); !maps.Equal(got, want) {
+		t.Fatalf("pauses = %v, want %v", got, want)
+	}
+}
+
+// G7: the grace period also ends a provider still waiting for an outbound slot.
+// With one slot and three providers, the first subtitles request is answered and
+// the next one keeps the slot, so the third provider cannot send its own.
+func TestGracePeriodCancelsQueuedRequests(t *testing.T) {
+	var asked atomic.Int32
+	good := answers("https://cdn.example.org/1.srt")
+	only := func(w http.ResponseWriter, r *http.Request) {
+		if !isManifest(r) && asked.Add(1) > 1 {
+			hang(w, r)
+			return
+		}
+		good(w, r)
+	}
+	_, svc := hostStub(t, map[string]http.HandlerFunc{"a.example.com": only, "b.example.com": only, "c.example.com": only})
+	svc.semOnce.Do(func() { svc.sem = make(chan struct{}, 1) })
+	opened := windowOpens(t)
+	done := startLookup(t, t.Context(), svc, prov("A", "a.example.com"), prov("B", "b.example.com"), prov("C", "c.example.com"))
+	start := await(t, opened, "the grace period") // not time.Now(): the period is already running
+	subs := await(t, done, "the lookup")
+	wantAfterGrace(t, "queued provider", time.Since(start), wantGrace)
+	// Two subtitles requests for three providers: one never got the slot.
+	if n := asked.Load(); n != 2 || len(subs) != 1 {
+		t.Fatalf("%d subtitles requests, got %v", n, subs)
+	}
+	if len(pauses(svc)) != 0 || len(svc.sem) != 0 {
+		t.Fatalf("pauses %v, %d slots held", pauses(svc), len(svc.sem))
+	}
+}
+
+func TestConcurrentLookupsWithAHangingProvider(t *testing.T) {
+	const lookups = maxInFlight / 2 // hanging requests alone never fill the slots
+	all, allHang := signalled()
+	var hanging atomic.Int32
+	good := answers("https://cdn.example.org/1.srt")
+	_, svc := hostStub(t, map[string]http.HandlerFunc{
+		// No healthy answer until every lookup's hanging request is in flight.
+		"good.example.com": func(w http.ResponseWriter, r *http.Request) {
+			held(r, all)
+			good(w, r)
+		},
+		"hang.example.com": func(w http.ResponseWriter, r *http.Request) {
+			if hanging.Add(1) == lookups {
+				allHang()
+			}
+			hang(w, r)
+		},
+	})
+	start := time.Now()
+	var results []<-chan []Subtitle
+	for range lookups {
+		results = append(results, startLookup(t, t.Context(), svc, prov("G", "good.example.com"), prov("H", "hang.example.com")))
+	}
+	await(t, all, "all hanging requests in flight at once")
+	for _, done := range results {
+		if subs := await(t, done, "a lookup"); len(subs) != 1 {
+			t.Errorf("got %v", subs)
+		}
+	}
+	wantAfterGrace(t, "concurrent lookups", time.Since(start), wantGrace)
+	if len(svc.sem) != 0 || len(pauses(svc)) != 0 {
+		t.Fatalf("slots %d, pauses %v", len(svc.sem), pauses(svc))
+	}
+}
+
+// roundTrip answers requests in memory, so that a test decides exactly when a
+// response or an error is observed.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func memService(f roundTrip) *Service {
+	return &Service{HTTPClient: func() *http.Client { return &http.Client{Transport: f} }}
+}
+
+func reply(body io.Reader) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(body)}, nil
+}
+
+// G7-F2: a result's time is read inside the window's lock, so publication order
+// is time order; the first one sets the cutoff and nothing moves it.
+func TestGraceWindowTimesResultsUnderItsLock(t *testing.T) {
+	var ended atomic.Int32
+	w := graceWindow{end: func() { ended.Add(1) }}
+	first := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	var next time.Time
+	unlocked := 0
+	prev := now
+	t.Cleanup(func() { now = prev })
+	now = func() time.Time { // called under w.mu, which also guards next
+		if w.mu.TryLock() {
+			w.mu.Unlock()
+			unlocked++
+		}
+		return next
+	}
+	defer func() { w.timer.Stop() }()
+	for _, tc := range []struct {
+		after time.Duration
+		want  bool
+	}{
+		{0, true},
+		{gracePeriod - time.Nanosecond, true},
+		{gracePeriod, false},
+		{gracePeriod + time.Second, false},
+		{time.Second, true}, // the later calls moved nothing
+	} {
+		next = first.Add(tc.after)
+		if got := w.accept(); got != tc.want {
+			t.Fatalf("ready %v after the first: accepted %v, want %v", tc.after, got, tc.want)
+		}
+	}
+	if unlocked != 0 || !w.cutoff.Equal(first.Add(gracePeriod)) || ended.Load() != 0 {
+		t.Fatalf("%d reads outside the lock, cutoff %v, timer fired %d times", unlocked, w.cutoff.Sub(first), ended.Load())
+	}
+
+	// Concurrent publications: the clock advances a second per read.
+	w.timer.Stop()
+	w.cutoff, next, unlocked = time.Time{}, first, 0
+	now = func() time.Time {
+		if w.mu.TryLock() {
+			w.mu.Unlock()
+			unlocked++
+		}
+		next = next.Add(time.Second)
+		return next
+	}
+	var accepted atomic.Int32
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			if w.accept() {
+				accepted.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	want := int32(gracePeriod / time.Second) // the first and those less than gracePeriod after it
+	if unlocked != 0 || !w.cutoff.Equal(first.Add(time.Second+gracePeriod)) || accepted.Load() != want {
+		t.Fatalf("%d reads outside the lock, cutoff %v, %d accepted", unlocked, w.cutoff.Sub(first), accepted.Load())
+	}
+}
+
+// G7-F2: a complete answer that is ready only after the cutoff is not used,
+// even though it arrived without an error.
+func TestLookupDropsAResultReadyAfterTheCutoff(t *testing.T) {
+	svc := memService(func(r *http.Request) (*http.Response, error) {
+		if isManifest(r) {
+			return reply(strings.NewReader(stringManifest))
+		}
+		if r.URL.Host == "late.example.com" {
+			select {
+			case <-r.Context().Done(): // the cutoff has passed
+			case <-time.After(providerTimeout):
+			}
+		}
+		return reply(strings.NewReader(list(sub("1", "https://cdn.example.org/"+r.URL.Host+".srt", "eng"))))
+	})
+	subs, took := timedLookup(t.Context(), svc, prov("G", "good.example.com"), prov("L", "late.example.com"))
+	wantAfterGrace(t, "late result", took, wantGrace)
+	if len(subs) != 1 || !strings.HasSuffix(subs[0].URL, "/good.example.com.srt") {
+		t.Fatalf("got %v", subs)
+	}
+}
+
+// G7-F1: a provider cut off by the grace period is not logged, even when the
+// caller ends before its worker decides, so a blocked log destination cannot
+// hold up the answer.
+func TestCutOffProvidersAreNotLogged(t *testing.T) {
+	for _, later := range []string{"nothing", "caller cancels", "caller deadline"} {
+		t.Run(later, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			if later == "caller deadline" {
+				ctx, cancel = context.WithTimeout(t.Context(), wantGrace+500*time.Millisecond)
+			}
+			defer cancel()
+			cut, sawCut := signalled()
+			ended, end := signalled()
+			good := answers("https://cdn.example.org/1.srt")
+			svc := memService(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host != "hang.example.com" {
+					w := httptest.NewRecorder()
+					good(w, r)
+					return w.Result(), nil
+				}
+				<-r.Context().Done() // the cutoff: nothing else can end this first
+				sawCut()
+				if later != "nothing" {
+					select { // hold the worker until the caller has ended too
+					case <-ended:
+					case <-time.After(providerTimeout):
+					}
+				}
+				return nil, r.Context().Err()
+			})
+			open, release := signalled()
+			var records atomic.Int32
+			onLog(t, func(string) { records.Add(1); <-open })
+			start := time.Now()
+			done := startLookup(t, ctx, svc, prov("G", "good.example.com"), prov("H", "hang.example.com"))
+			t.Cleanup(release) // runs first, so a blocked worker can be joined
+			await(t, cut, "the cutoff")
+			switch later {
+			case "caller cancels":
+				cancel()
+			case "caller deadline":
+				await(t, ctx.Done(), "the deadline")
+			}
+			if later != "nothing" && ctx.Err() == nil {
+				t.Fatal("the caller has not ended")
+			}
+			end()
+			if subs := await(t, done, "the lookup"); len(subs) != 1 {
+				t.Fatalf("got %v", subs)
+			}
+			if later == "nothing" {
+				wantAfterGrace(t, "blocked log", time.Since(start), wantGrace)
+			}
+			if n := records.Load(); n != 0 {
+				t.Fatalf("%d log records for a lookup whose only error was the cutoff", n)
+			}
+		})
+	}
+}
+
+// G7-F1: what came first decides. A caller that ends before the cutoff, and a
+// failure observed before it, are logged as before.
+func TestEarlierOutcomesAreStillLogged(t *testing.T) {
+	for _, name := range []string{"caller canceled first", "failure observed first"} {
+		t.Run(name, func(t *testing.T) {
+			good := answers("https://cdn.example.org/1.srt")
+			svc := memService(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host != "other.example.com" {
+					w := httptest.NewRecorder()
+					good(w, r)
+					return w.Result(), nil
+				}
+				if name == "failure observed first" {
+					cut := r.Context().Done()
+					return nil, eofThen{func() { // classified only after the cutoff
+						select {
+						case <-cut:
+						case <-time.After(providerTimeout):
+						}
+					}}
+				}
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			})
+			logged := make(chan string, 8)
+			onLog(t, func(provider string) { logged <- provider })
+			opened := windowOpens(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := startLookup(t, ctx, svc, prov("G", "good.example.com"), prov("O", "other.example.com"))
+			await(t, opened, "the grace period")
+			if name == "caller canceled first" {
+				cancel()
+			}
+			await(t, done, "the lookup")
+			if len(logged) != 1 || <-logged != "O" {
+				t.Fatal("the other provider's outcome was not logged once")
+			}
+			_, paused := pauses(svc)[keyOf("O", "other.example.com")]
+			if paused != (name == "failure observed first") {
+				t.Fatalf("paused = %v", paused)
+			}
+		})
+	}
+}
+
+// eofThen is a truncated-connection error that runs during when the classifier
+// inspects it, that is, after it was observed and before the verdict.
+type eofThen struct{ during func() }
+
+func (eofThen) Error() string   { return "unexpected EOF" }
+func (eofThen) Unwrap() error   { return io.ErrUnexpectedEOF }
+func (e eofThen) Timeout() bool { e.during(); return false }
+func (eofThen) Temporary() bool { return false }
+
+type errReader func() (int, error)
+
+func (f errReader) Read([]byte) (int, error) { return f() }
+
+// G7-F3: a failure is judged by whether the request was canceled when it was
+// observed, not when it is classified.
+func TestFailureIsAttributedAsObserved(t *testing.T) {
+	closed := &net.OpError{Op: "read", Err: errors.New("use of closed network connection")}
+	p, _ := newProvider(prov("A", "a.example.com"))
+	get := func(ctx context.Context, svc *Service, decode func(io.Reader) error) error {
+		return svc.get(ctx, p, p.manifest.String(), maxBody, decode)
+	}
+	readAll := func(r io.Reader) error { _, err := io.ReadAll(r); return err }
+	for name, tc := range map[string]struct {
+		run  func(context.Context, context.CancelFunc) error
+		down bool
+	}{
+		"transport failure, canceled while classifying": {func(ctx context.Context, cancel context.CancelFunc) error {
+			svc := memService(func(*http.Request) (*http.Response, error) { return nil, eofThen{cancel} })
+			return get(ctx, svc, readAll)
+		}, true},
+		"body failure, canceled before classifying": {func(ctx context.Context, cancel context.CancelFunc) error {
+			svc := memService(func(*http.Request) (*http.Response, error) {
+				return reply(errReader(func() (int, error) { return 0, io.ErrUnexpectedEOF }))
+			})
+			return get(ctx, svc, func(r io.Reader) error {
+				err := readAll(r) // observed while live
+				cancel()
+				return err
+			})
+		}, true},
+		"canceled before the transport error": {func(ctx context.Context, cancel context.CancelFunc) error {
+			svc := memService(func(*http.Request) (*http.Response, error) { cancel(); return nil, closed })
+			return get(ctx, svc, readAll)
+		}, false},
+		"canceled before the body error": {func(ctx context.Context, cancel context.CancelFunc) error {
+			svc := memService(func(*http.Request) (*http.Response, error) {
+				return reply(errReader(func() (int, error) { cancel(); return 0, closed }))
+			})
+			return get(ctx, svc, readAll)
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			err := tc.run(ctx, cancel)
+			if ctx.Err() == nil {
+				t.Fatal("the context was never canceled")
+			}
+			var down unreachableError
+			if errors.As(err, &down) != tc.down {
+				t.Fatalf("attributed to the provider = %v, want %v (%v)", !tc.down, tc.down, err)
+			}
+			if !tc.down && !errors.Is(err, errCanceled) {
+				t.Fatalf("got %v, want the canceled category", err)
+			}
+		})
 	}
 }

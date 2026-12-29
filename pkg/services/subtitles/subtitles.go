@@ -66,9 +66,10 @@ const (
 	maxDeclLen   = 64
 
 	providerTimeout = 8 * time.Second
-	maxInFlight     = 8  // outbound requests across all concurrent lookups
-	maxActive       = 8  // lookups admitted at once (see Admit)
-	maxWaiting      = 16 // lookups queued for admission
+	gracePeriod     = 2 * time.Second // left to the others once a provider has answered with tracks
+	maxInFlight     = 8               // outbound requests across all concurrent lookups
+	maxActive       = 8               // lookups admitted at once (see Admit)
+	maxWaiting      = 16              // lookups queued for admission
 
 	backoffMax   = 15 * time.Minute
 	backoffFloor = time.Minute
@@ -308,6 +309,30 @@ func encodeExtras(req Request) string {
 	return strings.Join(parts, "&")
 }
 
+// graceWindow is one lookup's cutoff, set once by the first usable result.
+type graceWindow struct {
+	mu     sync.Mutex
+	cutoff time.Time
+	timer  *time.Timer
+	end    context.CancelFunc // cancels the providers still working
+}
+
+// accept publishes a usable result and reports whether it is in time. A result
+// is ready here: its time is read under the lock, so the order of those times is
+// the order in which results set and meet the cutoff. The comparison, not the
+// timer, decides: a late timer extends nothing.
+func (w *graceWindow) accept() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ready := now()
+	if w.cutoff.IsZero() {
+		w.cutoff = ready.Add(gracePeriod)
+		w.timer = time.AfterFunc(gracePeriod, w.end)
+		return true
+	}
+	return ready.Before(w.cutoff)
+}
+
 // Lookup asks every configured provider that declares the subtitles resource
 // for this type and id, in parallel, and returns what they gave. A provider
 // that fails, times out or answers badly contributes nothing and never affects
@@ -315,6 +340,10 @@ func encodeExtras(req Request) string {
 // request before calling: nothing here consults a parental cap. allowPrivate is
 // the operator's catalog_source_networks, read by the caller for this request:
 // the networks a provider may be reached on besides public addresses.
+//
+// The first provider to answer with a usable track starts gracePeriod; a result
+// ready after that is dropped, and whoever is still working then is canceled,
+// which pauses no one.
 func (s *Service) Lookup(ctx context.Context, configured []config.SubtitleProvider, allowPrivate []*net.IPNet, req Request) []Subtitle {
 	out := []Subtitle{}
 	if ctx.Err() != nil || !typeRe.MatchString(req.Type) || !idRe.MatchString(req.ID) {
@@ -335,10 +364,13 @@ func (s *Service) Lookup(ctx context.Context, configured []config.SubtitleProvid
 	extras := encodeExtras(req)
 
 	perProvider := make([][]Subtitle, len(providers))
+	lctx, cutOff := context.WithCancelCause(ctx)
+	defer cutOff(nil)
+	grace := graceWindow{end: func() { cutOff(errGraceOver) }}
 	var wg sync.WaitGroup
 	for i, p := range providers {
 		wg.Go(func() {
-			pctx, cancel := context.WithTimeout(ctx, providerTimeout)
+			pctx, cancel := context.WithTimeout(lctx, providerTimeout)
 			defer cancel()
 			subs, err := s.lookupOne(pctx, p, req, extras)
 			if err != nil {
@@ -347,13 +379,23 @@ func (s *Service) Lookup(ctx context.Context, configured []config.SubtitleProvid
 				if errors.As(err, &down) && ctx.Err() == nil {
 					s.pause(p.key, failurePause)
 				}
-				logger.Debug("Subtitle provider failed", "provider", p.name, "reason", err)
+				// Being cut off by the grace period is expected, and logging is
+				// synchronous: it would hold up the answer. The cause is that of
+				// whichever cancellation came first, whatever ends afterwards.
+				if !errors.Is(err, errCanceled) || !errors.Is(context.Cause(pctx), errGraceOver) {
+					logger.Debug("Subtitle provider failed", "provider", p.name, "reason", err)
+				}
 				return
 			}
-			perProvider[i] = subs
+			if len(subs) > 0 && grace.accept() {
+				perProvider[i] = subs
+			}
 		})
 	}
-	wg.Wait()
+	wg.Wait() // canceled workers return promptly, giving their slots back
+	if grace.timer != nil {
+		grace.timer.Stop()
+	}
 
 	seen := make(map[string]bool)
 	for _, subs := range perProvider {
@@ -408,6 +450,8 @@ var (
 	errTooLarge    = errors.New("response is too large")
 	errRedirect    = errors.New("redirect not allowed")
 	errBackingOff  = errors.New("backing off")
+	errCanceled    = errors.New("canceled")
+	errGraceOver   = errors.New("grace period over") // why Lookup cancels the providers still working
 )
 
 // bounded reads at most limit bytes and fails with errTooLarge, for good, once
@@ -416,6 +460,9 @@ type bounded struct {
 	r    io.Reader
 	left int64 // bytes still allowed; negative once the limit was crossed
 	err  error // what the underlying read failed with, which a decoder may hide
+
+	ctxErr func() error // the request context's error
+	done   error        // what ctxErr said when err was observed
 }
 
 func (b *bounded) Read(p []byte) (int, error) {
@@ -426,8 +473,8 @@ func (b *bounded) Read(p []byte) (int, error) {
 		p = p[:b.left+1]
 	}
 	n, err := b.r.Read(p)
-	if err != nil && err != io.EOF {
-		b.err = err
+	if err != nil && err != io.EOF && b.err == nil {
+		b.err, b.done = err, b.ctxErr()
 	}
 	if int64(n) > b.left {
 		n, b.left = int(b.left), -1
@@ -665,7 +712,7 @@ func (s *Service) get(ctx context.Context, p provider, rawURL string, limit int6
 	}
 	resp, err := confine(client).Do(httpReq)
 	if err != nil {
-		return failure(ctx, p, err)
+		return failure(ctx.Err(), p, err) // observed here
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
@@ -675,10 +722,10 @@ func (s *Service) get(ctx context.Context, p provider, rawURL string, limit int6
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("status %d", resp.StatusCode)
 	}
-	body := &bounded{r: resp.Body, left: limit}
+	body := &bounded{r: resp.Body, left: limit, ctxErr: ctx.Err}
 	if err := decode(body); err != nil {
 		if body.err != nil {
-			return failure(ctx, p, body.err)
+			return failure(body.done, p, body.err)
 		}
 		return sanitize(err)
 	}
@@ -692,10 +739,18 @@ type unreachableError struct{ error }
 // that can be attributed to the provider. Certificate, redirect and
 // address-guard refusals are not marked.
 //
+// done is the request context's error at the moment err was observed, not now:
+// a request already canceled then blames no one, whatever err looks like;
+// otherwise err itself decides. Which of a transport failure and a cancellation
+// that land together came first cannot be told.
+//
 // shortcut: a lookup that waited more than maxQueued in total for outbound slots
 // blames a spent budget on local contention; a later, less delayed one catches a
 // provider that really is down.
-func failure(ctx context.Context, p provider, err error) error {
+func failure(done error, p provider, err error) error {
+	if errors.Is(done, context.Canceled) {
+		return errCanceled
+	}
 	var (
 		netErr net.Error
 		dnsErr *net.DNSError
@@ -705,7 +760,7 @@ func failure(ctx context.Context, p provider, err error) error {
 		errors.As(err, &dnsErr) || errors.As(err, &opErr) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 	if !network || errors.Is(err, context.Canceled) || strings.Contains(err.Error(), nonPublic) ||
-		(ctx.Err() != nil && *p.queued > maxQueued) {
+		(done != nil && *p.queued > maxQueued) {
 		return sanitize(err)
 	}
 	return unreachableError{sanitize(err)}
@@ -734,7 +789,7 @@ func sanitize(err error) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, context.Canceled):
-		return errors.New("canceled")
+		return errCanceled
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
 		return errors.New("timed out")
 	case errors.Is(err, errTooLarge):
