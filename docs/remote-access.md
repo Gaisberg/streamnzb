@@ -207,8 +207,10 @@ This does not affect nginx's **error log**. When a request fails at the proxy (f
 
 ### Sessions, logout and recovery
 
-- A sign-in has ten minutes to finish. Until then it lives only in the browser that began it, in an encrypted cookie; StreamNZB stores nothing, so there is no limit on how many can be under way. The key is made at startup and never saved, so a restart ends unfinished sign-ins, but not sessions.
+- A sign-in has ten minutes to finish. Until then it lives only in the browser that began it, in an encrypted cookie; StreamNZB stores nothing about it. The key is made at startup and never saved, so a restart ends unfinished sign-ins, but not sessions.
 - StreamNZB clears that cookie when the browser comes back, but keeps no list of finished sign-ins. That a used callback address does not work again rests on the provider accepting each authorization code once.
+- StreamNZB does not impose a shared server-side limit on pending OIDC sign-ins. Multiple concurrent sign-ins in the same browser are supported, subject to browser cookie limits and reverse-proxy request-header limits.
+- If a large number of unfinished sign-ins prevents the callback from completing, wait for the pending flow cookies to expire (ten minutes) or clear the OIDC flow cookies (`oidc_flow_…`) for the StreamNZB site and retry. Local password authentication remains available.
 - An SSO login gets the same session as a password login: seven days, ended by **Log out** or by changing the admin password.
 - **Log out** ends the StreamNZB session only. You stay signed in at the provider, so **Sign in with SSO** may let you straight back in.
 - Removing someone from the group, or disabling them at the provider, stops their next SSO login but not a session they already have. Changing the admin password from your own session ends all the others.
