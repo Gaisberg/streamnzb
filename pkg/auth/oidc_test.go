@@ -1,11 +1,11 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
-	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -175,6 +175,13 @@ func (p *mockProvider) authorize(authURL string) (code, state string) {
 	return code, u.Query().Get("state")
 }
 
+// openFlow is OpenFlow for a browser holding value as the cookie of state.
+func openFlow(o *OIDC, state, value string) (OIDCFlow, bool) {
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header.Set("Cookie", OIDCFlowCookieName(state)+"="+value)
+	return o.OpenFlow(r, state)
+}
+
 func (p *mockProvider) signIn(o *OIDC) (string, error) {
 	p.t.Helper()
 	authURL, cookie, err := o.Start()
@@ -182,7 +189,7 @@ func (p *mockProvider) signIn(o *OIDC) (string, error) {
 		return "", err
 	}
 	code, state := p.authorize(authURL)
-	flow, ok := o.Take(state, cookie.Value)
+	flow, ok := openFlow(o, state, cookie.Value)
 	if !ok {
 		p.t.Fatal("the flow just started was not found")
 	}
@@ -207,7 +214,7 @@ func TestOIDCSignIn(t *testing.T) {
 		}
 	}
 	code, state := p.authorize(authURL)
-	flow, ok := o.Take(state, cookie.Value)
+	flow, ok := openFlow(o, state, cookie.Value)
 	if !ok {
 		t.Fatal("flow not found")
 	}
@@ -338,123 +345,134 @@ func TestOIDCRejectsBadIDTokens(t *testing.T) {
 	}
 }
 
-func TestOIDCFlowsAreSingleUseAndBound(t *testing.T) {
-	o := newMockProvider(t).client()
-	now := time.Now()
-	o.now = func() time.Time { return now }
-
-	o.store("s", OIDCFlow{binder: "b", expires: now.Add(OIDCFlowTTL)})
-	for _, bad := range [][2]string{{"", ""}, {"", "b"}, {"other", "b"}, {"s", ""}, {"s", "wrong"}} {
-		if _, ok := o.Take(bad[0], bad[1]); ok {
-			t.Fatalf("Take(%q, %q) succeeded", bad[0], bad[1])
-		}
-	}
-	// A wrong binder must not have used the flow up.
-	var wg sync.WaitGroup
-	wins := make(chan bool, 32)
-	for range 32 {
-		wg.Go(func() {
-			_, ok := o.Take("s", "b")
-			wins <- ok
-		})
-	}
-	wg.Wait()
-	close(wins)
-	won := 0
-	for ok := range wins {
-		if ok {
-			won++
-		}
-	}
-	if won != 1 {
-		t.Fatalf("%d concurrent callbacks consumed one flow", won)
-	}
-	if _, ok := o.Take("s", "b"); ok {
-		t.Fatal("replay accepted")
-	}
-
-	o.store("old", OIDCFlow{binder: "b", expires: now.Add(OIDCFlowTTL)})
-	now = now.Add(OIDCFlowTTL)
-	if _, ok := o.Take("old", "b"); ok {
-		t.Fatal("expired flow accepted")
-	}
-
-}
-
-// Anyone can start a login, so starting many must not end one in progress.
-func TestOIDCFullStoreKeepsLoginsInProgress(t *testing.T) {
+func TestOIDCFlowCookie(t *testing.T) {
 	p := newMockProvider(t)
 	o := p.client()
 	now := time.Now()
 	o.now = func() time.Time { return now }
+	start := func() (state, value string, want OIDCFlow) {
+		t.Helper()
+		state = oauth2.GenerateVerifier()
+		want = OIDCFlow{nonce: oauth2.GenerateVerifier(), verifier: oauth2.GenerateVerifier()}
+		value, err := o.sealFlow(state, want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state, value, want
+	}
+	state, value, want := start()
+	if got, ok := openFlow(o, state, value); !ok || got != want {
+		t.Fatalf("opened as %+v, %v", got, ok)
+	}
 
-	authURL, cookie, err := o.Start()
+	refused := func(name, state, value string) {
+		t.Helper()
+		if flow, ok := openFlow(o, state, value); ok || flow != (OIDCFlow{}) {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	sealed, err := oidcEncoding.DecodeString(value)
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, state := p.authorize(authURL)
+	// Every byte: the encryption nonce, the ciphertext and the tag.
+	for i := range sealed {
+		changed := bytes.Clone(sealed)
+		changed[i] ^= 1
+		refused("byte "+strconv.Itoa(i)+" changed", state, oidcEncoding.EncodeToString(changed))
+		refused("cut to "+strconv.Itoa(i), state, oidcEncoding.EncodeToString(sealed[:i]))
+	}
+	otherState, otherValue, _ := start()
+	refused("empty", state, "")
+	refused("not base64url", state, strings.Repeat("+", len(value)))
+	refused("padded", state, value+"=")
+	refused("one byte longer", state, oidcEncoding.EncodeToString(append(bytes.Clone(sealed), 0)))
+	refused("oversized", state, strings.Repeat("A", 1<<20))
+	refused("another login's cookie", state, otherValue)
+	refused("another login's state", otherState, value)
+	refused("no state", "", value)
+	refused("short state", state[:16], value)
+	refused("long state", state+"A", value)
+	refused("state that is not base64url", state[:42]+"!", value)
+	// The cookie name has only the start of the state; all of it is checked.
+	refused("state with the same start", state[:16]+otherState[16:], value)
+	if _, ok := o.OpenFlow(httptest.NewRequest(http.MethodGet, "/", nil), state); ok {
+		t.Error("no cookie: accepted")
+	}
 
-	// Many starts race for the places left; each accepted one stays usable.
+	restarted := p.client()
+	restarted.now = o.now
+	if _, ok := openFlow(restarted, state, value); ok {
+		t.Error("accepted by a process with another key")
+	}
+
+	// The sealed expiry decides, whatever the browser does with Max-Age.
+	now = now.Add(OIDCFlowTTL - time.Second)
+	if _, ok := openFlow(o, state, value); !ok {
+		t.Error("refused before it expired")
+	}
 	now = now.Add(time.Second)
-	type login struct{ state, binder string }
+	refused("expired", state, value)
+}
+
+// AES-GCM allows a key 2^32 messages. Each login has a key of its own, so
+// there is no number of starts, or moment between them, at which one runs out.
+func TestOIDCFlowKeysAreUsedOnce(t *testing.T) {
+	o := newMockProvider(t).client()
+	first, cookie, err := o.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstURL, _ := url.Parse(first)
+	firstState := firstURL.Query().Get("state")
+
+	// More than the 1024 logins that used to be the limit, side by side.
+	type login struct{ state, value string }
+	const workers, each = 16, 256
+	logins := make(chan login, workers*each)
 	var wg sync.WaitGroup
-	accepted := make(chan login, oidcMaxFlows+64)
-	for range 16 {
+	for range workers {
 		wg.Go(func() {
-			for range (oidcMaxFlows + 64) / 16 {
+			for range each {
 				authURL, cookie, err := o.Start()
 				if err != nil {
-					if !errors.Is(err, ErrOIDCBusy) || authURL != "" || cookie != nil {
-						t.Errorf("refused start: %q %v %v", authURL, cookie, err)
-					}
-					continue
+					t.Errorf("start refused: %v", err)
+					return
 				}
 				u, _ := url.Parse(authURL)
-				accepted <- login{u.Query().Get("state"), cookie.Value}
+				logins <- login{u.Query().Get("state"), cookie.Value}
 			}
 		})
 	}
 	wg.Wait()
-	close(accepted)
-	if len(accepted) != oidcMaxFlows-1 || len(o.flows) != oidcMaxFlows {
-		t.Fatalf("%d more accepted, %d stored, cap %d", len(accepted), len(o.flows), oidcMaxFlows)
-	}
+	close(logins)
 
-	flow, ok := o.Take(state, cookie.Value)
-	if !ok {
-		t.Fatal("the first login was dropped")
-	}
-	if _, err := o.Complete(t.Context(), flow, code); err != nil {
-		t.Fatalf("the first login failed: %v", err)
-	}
-	// Its place is free again, for one.
-	if _, _, err := o.Start(); err != nil {
-		t.Fatalf("start with a free place: %v", err)
-	}
-	if _, _, err := o.Start(); !errors.Is(err, ErrOIDCBusy) {
-		t.Fatalf("start when full: %v", err)
-	}
-	for l := range accepted {
-		if _, ok := o.Take(l.state, l.binder); !ok {
-			t.Fatal("an accepted login was dropped")
+	previous := login{firstState, cookie.Value}
+	states := map[string]bool{firstState: true}
+	for l := range logins {
+		if states[l.state] {
+			t.Fatal("a state, and so a key, was used twice")
 		}
-		if _, ok := o.Take(l.state, l.binder); ok {
-			t.Fatal("a login was usable twice")
+		states[l.state] = true
+		if _, ok := openFlow(o, l.state, l.value); !ok {
+			t.Fatal("a started login was refused")
 		}
-	}
-
-	// Expiry makes room too.
-	for range oidcMaxFlows - 1 {
-		if _, _, err := o.Start(); err != nil {
+		// The keys differ, not only the state authenticated with them.
+		aead, err := o.flowCipher(l.state)
+		if err != nil {
 			t.Fatal(err)
 		}
+		sealed, _ := oidcEncoding.DecodeString(previous.value)
+		if _, err := aead.Open(nil, nil, sealed, []byte(previous.state)); err == nil {
+			t.Fatal("two logins share a key")
+		}
+		previous = l
 	}
-	if _, _, err := o.Start(); !errors.Is(err, ErrOIDCBusy) {
-		t.Fatalf("start when full again: %v", err)
+	if len(states) != workers*each+1 {
+		t.Fatalf("%d logins started", len(states))
 	}
-	now = now.Add(OIDCFlowTTL)
-	if _, _, err := o.Start(); err != nil || len(o.flows) != 1 {
-		t.Fatalf("after expiry: %v, %d stored", err, len(o.flows))
+	if _, ok := openFlow(o, firstState, cookie.Value); !ok {
+		t.Fatal("the first login was lost")
 	}
 }
 
@@ -563,7 +581,7 @@ func TestOIDCProviderFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			code, state := p.authorize(authURL)
-			flow, _ := o.Take(state, cookie.Value)
+			flow, _ := openFlow(o, state, cookie.Value)
 			_, err = o.Complete(t.Context(), flow, code)
 			if err == nil {
 				t.Fatalf("%s: succeeded", name)

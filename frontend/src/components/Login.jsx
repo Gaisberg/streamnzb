@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -6,24 +6,14 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { AlertCircle, Loader2 } from "lucide-react"
 import { apiFetch } from "@/api"
 
-// The server redirects back with ?sso_error after a failed single sign-on. Why
-// it failed is only in the server log.
+// Why it failed is only in the server log.
 const SSO_ERROR = 'Single sign-on failed. Try again or use your password.'
 
-export default function Login({ onLogin, version, ssoUrl }) {
+export default function Login({ onLogin, version, ssoUrl, ssoFailed }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [error, setError] = useState(() =>
-    new URLSearchParams(window.location.search).has('sso_error') ? SSO_ERROR : '')
+  const [error, setError] = useState(ssoFailed ? SSO_ERROR : '')
   const [loading, setLoading] = useState(false)
-
-  // Dropped from the address bar so a reload or bookmark does not repeat it.
-  useEffect(() => {
-    const url = new URL(window.location.href)
-    if (!url.searchParams.has('sso_error')) return
-    url.searchParams.delete('sso_error')
-    window.history.replaceState(null, '', url)
-  }, [])
 
   const handleSubmit = async (e) => {
     e.preventDefault()

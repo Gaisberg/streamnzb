@@ -138,12 +138,12 @@ The login screen only says that sign-on failed; the reason is in the log.
 | `OIDC login is off` (startup) | The named variables. Both URLs must be `https`, without a query string |
 | `OIDC login could not start` | StreamNZB cannot reach the issuer, does not trust its certificate, or `OIDC_ISSUER` differs from the published issuer |
 | `OIDC login refused by the provider` | The provider's own log; often the redirect URI, scopes or access policy |
-| `OIDC login failed` with `provider refused` | Client ID, secret or token endpoint auth method |
-| `OIDC login failed` naming the groups claim or group | The user's groups, and that the provider sends `groups` as a list |
+| `OIDC login failed` with `provider refused` | Client ID, secret or token endpoint auth method. `invalid_grant`, or a 401 from `userinfo`, can also mean the callback was opened twice: sign in again |
+| `OIDC login failed` naming the groups claim or group | The user's groups, and that the provider sends `groups` as a list. Keycloak may send `/group` with a [leading slash](remote-access.md#keycloak) |
 
-`no matching login in progress` (logged at Debug) means the login took over ten minutes, the callback was opened twice, StreamNZB restarted in between, or the browser did not keep the cookie because the sign-in started on a different host from the redirect URI.
+Anyone can cause these by starting sign-ins, so each different message is a warning at most once a minute. Repeats within the minute are logged at Debug.
 
-`too many logins in progress` (also at Debug) means 1024 sign-ins were started and not finished. New ones are refused until some finish or pass their ten minutes; those already under way and the password login are not affected.
+`no matching login in progress` (logged at Debug) means the login took over ten minutes, the callback was opened again after the sign-in finished, StreamNZB restarted in between, or the browser did not keep the cookie because the sign-in started on a different host from the redirect URI.
 
 ## Force password reset on next startup
 

@@ -23,9 +23,15 @@ streamnzb.example.com {
 }
 ```
 
-**nginx** — the two settings that matter for streaming are buffering and timeouts:
+**nginx** — the two settings that matter for streaming are buffering and timeouts, and the dashboard needs its WebSocket (`/api/ws`) passed on:
 
 ```nginx
+# http { } block: ask for an upgrade only when the browser did
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
 server {
     server_name streamnzb.example.com;
     listen 443 ssl;
@@ -37,6 +43,8 @@ server {
         proxy_set_header Host $http_host;             # $http_host keeps the port; $host drops it
         proxy_set_header X-Forwarded-Host $http_host; # overwrite, never pass the client's copy through
         proxy_set_header X-Forwarded-Proto $scheme;   # marks the login cookie Secure
+        proxy_set_header Upgrade $http_upgrade;       # these two pass WebSockets on
+        proxy_set_header Connection $connection_upgrade;
         proxy_buffering off;        # stream video through, don't spool it
         proxy_read_timeout 1h;      # playback connections are long-lived
     }
@@ -159,9 +167,19 @@ identity_providers:
         userinfo_signed_response_alg: none
 ```
 
+### Keycloak
+
+Keycloak's **Group Membership** mapper sends full group paths unless told otherwise, so a top-level group arrives as `/streamnzb-admins`, and `OIDC_ADMIN_GROUP=streamnzb-admins` does not match it. Do one of these:
+
+- Set the whole path, leading slash and any parent groups included: `OIDC_ADMIN_GROUP=/streamnzb-admins`.
+- Turn off **Full group path** on the mapper and set the name alone: `OIDC_ADMIN_GROUP=streamnzb-admins`. Groups with the same name under different parents then look the same, so any of them would be the admin.
+
+The mapper's **Token Claim Name** has to be `groups`. This comes from Keycloak's own source and was not tested against a running Keycloak.
+
 ### What the provider has to support
 
 - The authorization code flow with PKCE (`S256`), and `client_secret_basic` or `client_secret_post` at the token endpoint. StreamNZB tries the first, then the second.
+- Authorization codes that work only once, as the OAuth standard requires. See [Sessions, logout and recovery](#sessions-logout-and-recovery).
 - A `groups` claim that is a list of strings, in the ID token or the UserInfo response. UserInfo is asked only when the ID token has no such claim. UserInfo must be plain JSON, not a signed JWT. The claim name is not configurable.
 - StreamNZB requests `openid groups` when the provider lists a `groups` scope, otherwise `openid profile` when it lists `profile` or publishes no list, and otherwise just `openid`. If your provider lists `groups` but the client is not allowed it, sign-in fails with `invalid_scope`. If it sends groups through a claim mapper without a `groups` scope (common with Keycloak and Authentik), the mapper has to apply under a scope that is requested.
 
@@ -171,9 +189,7 @@ The issuer, every endpoint it advertises and the redirect URI must be `https`, w
 
 Under a path prefix (`https://example.com/nzb/`), include the prefix in the redirect URI. A fresh visit there shows the login screen, as does a failed sign-in. You can also start a sign-in directly at `https://example.com/nzb/api/auth/oidc/start`.
 
-The proxy must forward WebSocket upgrades for `/api/ws`, which the dashboard needs after signing in. nginx does not do this by default, and the nginx example above does not configure it: its location also has to pass the `Upgrade` and `Connection` headers on.
-
-The callback's query string carries a one-time authorization code. To keep it out of nginx's **access log**, add a second `map` after the one shown earlier and log on its result instead:
+The callback's query string carries a one-time authorization code. To keep it out of nginx's **access log**, add another `map` after the Quick Connect one and log on its result instead:
 
 ```nginx
 # http { } block. $request_uri is the request as the browser sent it; $uri can
@@ -191,6 +207,8 @@ This does not affect nginx's **error log**. When a request fails at the proxy (f
 
 ### Sessions, logout and recovery
 
+- A sign-in has ten minutes to finish. Until then it lives only in the browser that began it, in an encrypted cookie; StreamNZB stores nothing, so there is no limit on how many can be under way. The key is made at startup and never saved, so a restart ends unfinished sign-ins, but not sessions.
+- StreamNZB clears that cookie when the browser comes back, but keeps no list of finished sign-ins. That a used callback address does not work again rests on the provider accepting each authorization code once.
 - An SSO login gets the same session as a password login: seven days, ended by **Log out** or by changing the admin password.
 - **Log out** ends the StreamNZB session only. You stay signed in at the provider, so **Sign in with SSO** may let you straight back in.
 - Removing someone from the group, or disabling them at the provider, stops their next SSO login but not a session they already have. Changing the admin password from your own session ends all the others.

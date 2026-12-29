@@ -5,18 +5,23 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/coreos/go-oidc/v3/oidc/oidctest"
+	"golang.org/x/oauth2"
 
 	"streamnzb/pkg/auth"
 	"streamnzb/pkg/core/env"
@@ -31,7 +36,12 @@ type oidcTest struct {
 	provider *httptest.Server
 	groups   []string
 	subject  string
-	nonce    string
+	nonce    string // of the last login begun
+
+	codes      sync.Map // code -> the authorization request it answers
+	tokenCalls atomic.Int32
+	tokenFails atomic.Int32 // status to fail the token endpoint with
+	issued     int
 }
 
 // newOIDCTest is a server with sessions and a password login, pointed at a
@@ -63,8 +73,22 @@ func newOIDCTest(t *testing.T) *oidcTest {
 		case "/keys":
 			keys.ServeHTTP(w, r)
 		case "/token":
+			o.tokenCalls.Add(1)
+			if status := o.tokenFails.Load(); status != 0 {
+				w.WriteHeader(int(status))
+				return
+			}
+			// As a provider must: a code works once, and only with the
+			// verifier of the login it was issued for.
+			issued, ok := o.codes.LoadAndDelete(r.PostFormValue("code"))
+			request, _ := issued.(url.Values)
+			if !ok || oauth2.S256ChallengeFromVerifier(r.PostFormValue("code_verifier")) != request.Get("code_challenge") {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+				return
+			}
 			claims, _ := json.Marshal(map[string]any{
-				"iss": base, "aud": "streamnzb", "sub": o.subject, "nonce": o.nonce,
+				"iss": base, "aud": "streamnzb", "sub": o.subject, "nonce": request.Get("nonce"),
 				"exp": time.Now().Add(time.Hour).Unix(), "groups": o.groups,
 			})
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -138,7 +162,16 @@ func (o *oidcTest) begin() (callback string, flow *http.Cookie) {
 		o.t.Fatalf("start: %d %s", rec.Code, rec.Body)
 	}
 	o.nonce = u.Query().Get("nonce")
-	return "/api/auth/oidc/callback?code=authorization-code&state=" + u.Query().Get("state"), flow
+	return o.answer(u.Query()), flow
+}
+
+// answer is the callback URL the provider sends a signed-in browser to, with a
+// new code each time it is asked.
+func (o *oidcTest) answer(request url.Values) string {
+	o.issued++
+	code := "authorization-code-" + strconv.Itoa(o.issued)
+	o.codes.Store(code, request)
+	return "/api/auth/oidc/callback?code=" + code + "&state=" + request.Get("state")
 }
 
 func (o *oidcTest) signIn() (*httptest.ResponseRecorder, *http.Cookie) {
@@ -270,14 +303,13 @@ func TestOIDCLoginsInTwoTabs(t *testing.T) {
 	site, _ := url.Parse(oidcTestCallback)
 	for _, order := range [][2]int{{0, 1}, {1, 0}} {
 		jar, _ := cookiejar.New(nil)
-		var callbacks, nonces [2]string
+		var callbacks [2]string
 		for i := range callbacks {
 			callback, flow := o.begin()
 			jar.SetCookies(site, []*http.Cookie{flow})
-			callbacks[i], nonces[i] = callback, o.nonce
+			callbacks[i] = callback
 		}
 		for _, tab := range order {
-			o.nonce = nonces[tab]
 			rec := o.do(http.MethodGet, callbacks[tab], "", withCookies(jar.Cookies(site)...))
 			if cookieNamed(rec, auth.SessionCookieName) == nil {
 				t.Errorf("order %v: tab %d was refused: %q", order, tab, rec.Header().Get("Location"))
@@ -341,38 +373,176 @@ func TestForcedPasswordChangeWithTheAdminToken(t *testing.T) {
 	}
 }
 
-// With no room for another login, the ones in progress still finish.
-func TestOIDCRefusesStartsWhenFull(t *testing.T) {
+// Starting logins costs the server nothing it could run out of, so nobody can
+// keep others from signing in by doing it.
+func TestOIDCManyStartsBlockNobody(t *testing.T) {
 	o := newOIDCTest(t)
-	logged := captureLog(t)
 	callback, flow := o.begin()
-	nonce := o.nonce
-	var refused *httptest.ResponseRecorder
-	for i := 0; refused == nil && i < 5000; i++ {
-		rec := o.do(http.MethodGet, "/api/auth/oidc/start", "", func(r *http.Request) {
-			r.RemoteAddr = "198.51.100.7:1"
-		})
-		if strings.HasPrefix(rec.Header().Get("Location"), "/") {
-			refused = rec
+	for i := range 3000 {
+		rec := o.do(http.MethodGet, "/api/auth/oidc/start", "")
+		if !strings.HasPrefix(rec.Header().Get("Location"), o.provider.URL) {
+			t.Fatalf("start %d was refused: %q", i+2, rec.Header().Get("Location"))
 		}
 	}
-	if refused == nil {
-		t.Fatal("starts are not limited")
-	}
-	if refused.Code != http.StatusFound || refused.Header().Get("Location") != "/?sso_error=1" || len(refused.Result().Cookies()) != 0 {
-		t.Errorf("refused start: %d %v", refused.Code, refused.Header())
-	}
-	if logs := logged.String(); !strings.Contains(logs, "too many logins in progress") || strings.Contains(logs, "level=WARN") {
-		t.Errorf("a refused start must be logged, at Debug:\n%s", logs)
-	}
-	if got := o.do(http.MethodPost, "/api/login", `{"username":"admin","password":"old-secret"}`).Code; got != http.StatusOK {
-		t.Errorf("password login: %d", got)
-	}
-	o.nonce = nonce
 	if rec := o.do(http.MethodGet, callback, "", withCookies(flow)); cookieNamed(rec, auth.SessionCookieName) == nil {
 		t.Errorf("the first login was lost: %q", rec.Header().Get("Location"))
 	}
+	o.session()
+	if got := o.do(http.MethodPost, "/api/login", `{"username":"admin","password":"old-secret"}`).Code; got != http.StatusOK {
+		t.Errorf("password login: %d", got)
+	}
 }
+
+// A callback without its login's cookie is turned away before the provider is
+// asked, and does not touch the cookies the browser has.
+func TestOIDCInvalidFlowCookies(t *testing.T) {
+	o := newOIDCTest(t)
+	callback, flow := o.begin()
+	otherCallback, other := o.begin()
+	_, state, _ := strings.Cut(callback, "state=")
+	_, otherState, _ := strings.Cut(otherCallback, "state=")
+	first := "A"
+	if flow.Value[0] == 'A' {
+		first = "B"
+	}
+	with := func(value string) *http.Cookie { return &http.Cookie{Name: flow.Name, Value: value} }
+	refused := func(name, target string, cookies ...*http.Cookie) {
+		t.Helper()
+		rec := o.do(http.MethodGet, target, "", withCookies(cookies...))
+		if rec.Header().Get("Location") != "/?sso_error=1" || len(rec.Result().Cookies()) != 0 {
+			t.Errorf("%s: %q %v", name, rec.Header().Get("Location"), rec.Result().Cookies())
+		}
+	}
+	refused("missing", callback)
+	refused("another login's", callback, other)
+	refused("another login's under this name", callback, with(other.Value))
+	refused("changed", callback, with(first+flow.Value[1:]))
+	refused("cut short", callback, with(flow.Value[:len(flow.Value)-4]))
+	refused("oversized", callback, with(strings.Repeat("A", 8<<10)))
+	// Same cookie name, another state.
+	refused("state with the same start", strings.Replace(callback, state, state[:16]+otherState[16:], 1), flow)
+	if calls := o.tokenCalls.Load(); calls != 0 {
+		t.Errorf("the provider was asked %d times", calls)
+	}
+	if rec := o.do(http.MethodGet, callback, "", withCookies(flow)); cookieNamed(rec, auth.SessionCookieName) == nil {
+		t.Error("the real cookie no longer works")
+	}
+
+	callback, flow = o.begin()
+	o.serveAt(oidcTestCallback)
+	calls := o.tokenCalls.Load()
+	refused("from before a restart", callback, flow)
+	if o.tokenCalls.Load() != calls {
+		t.Error("the provider was asked after a restart")
+	}
+}
+
+// Once the browser's cookie is cleared, what stops a kept copy is that the
+// provider takes each authorization code once.
+func TestOIDCCallbackReplay(t *testing.T) {
+	o := newOIDCTest(t)
+	callback, flow := o.begin()
+	signedIn := func(target string, cookie *http.Cookie) bool {
+		return cookieNamed(o.do(http.MethodGet, target, "", withCookies(cookie)), auth.SessionCookieName) != nil
+	}
+
+	var wg sync.WaitGroup
+	var sessions atomic.Int32
+	for range 16 {
+		wg.Go(func() {
+			if signedIn(callback, flow) {
+				sessions.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if got := sessions.Load(); got != 1 {
+		t.Errorf("%d sessions from one authorization code", got)
+	}
+	if signedIn(callback, flow) {
+		t.Error("the same code worked again")
+	}
+
+	// The accepted difference to a server-side store: a kept, unexpired cookie
+	// works with a code the provider newly issued for that same login.
+	start := o.do(http.MethodGet, "/api/auth/oidc/start", "")
+	u, _ := url.Parse(start.Header().Get("Location"))
+	flow = start.Result().Cookies()[0]
+	if !signedIn(o.answer(u.Query()), flow) || !signedIn(o.answer(u.Query()), flow) {
+		t.Error("a new code for the same login was refused")
+	}
+
+	// A code issued for one login is no use in another.
+	foreign, _ := o.begin()
+	mine, flow := o.begin()
+	_, state, _ := strings.Cut(mine, "state=")
+	code, _, _ := strings.Cut(foreign, "&state=")
+	if signedIn(code+"&state="+state, flow) {
+		t.Error("another login's code was accepted")
+	}
+}
+
+// Anyone can cause these failures as often as they like: each kind is a Warn
+// once, and the repeats stay out of the way at Debug.
+func TestOIDCRepeatedFailuresWarnOnce(t *testing.T) {
+	o := newOIDCTest(t)
+	// The throttle outlives the test, so each run uses statuses of its own.
+	first := 400 + 2*int(oidcWarnRuns.Add(1))%200
+	levels := func(logs, line string) (warns, debugs int) {
+		return strings.Count(logs, "level=WARN "+line), strings.Count(logs, "level=DEBUG "+line)
+	}
+
+	logged := captureLog(t)
+	for _, status := range []int{first, first + 1} {
+		o.tokenFails.Store(int32(status))
+		var wg sync.WaitGroup
+		for range 20 {
+			callback, flow := o.begin()
+			wg.Go(func() { o.do(http.MethodGet, callback, "", withCookies(flow)) })
+		}
+		wg.Wait()
+		line := fmt.Sprintf(`msg="OIDC login failed" err="token exchange: provider refused: status %d`, status)
+		if warns, debugs := levels(logged.String(), line); warns != 1 || debugs != 19 {
+			t.Errorf("status %d: %d warnings, %d at Debug", status, warns, debugs)
+		}
+	}
+
+	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "provider text", int(o.tokenFails.Load()))
+	}))
+	defer provider.Close()
+	callback, flow := o.begin()
+	settings := env.OIDCSettings{Issuer: provider.URL, ClientID: "streamnzb", RedirectURI: oidcTestCallback}
+	for _, status := range []int{first, first + 1} {
+		o.tokenFails.Store(int32(status))
+		o.s.SetOIDC(auth.NewOIDC(settings, provider.Client().Transport))
+		for range 20 {
+			o.do(http.MethodGet, "/api/auth/oidc/start", "")
+		}
+		line := fmt.Sprintf(`msg="OIDC login could not start" err="provider discovery: provider answered with status %d"`, status)
+		if warns, debugs := levels(logged.String(), line); warns != 1 || debugs != 19 {
+			t.Errorf("discovery status %d: %d warnings, %d at Debug", status, warns, debugs)
+		}
+	}
+
+	// What the caller of the callback sends is not what repeats are told apart by.
+	o.serveAt(oidcTestCallback)
+	for i := range 20 {
+		callback, flow = o.begin()
+		o.do(http.MethodGet, callback+"&error=made-up-"+strconv.Itoa(i), "", withCookies(flow))
+	}
+	warns, debugs := levels(logged.String(), `msg="OIDC login refused by the provider" error=unrecognized`)
+	if warns > 1 || warns+debugs != 20 {
+		t.Errorf("made-up error codes: %d warnings, %d at Debug", warns, debugs)
+	}
+	for _, secret := range []string{"made-up", "provider text", "authorization-code", flow.Value, o.nonce} {
+		if strings.Contains(logged.String(), secret) {
+			t.Errorf("log carries %q", secret)
+		}
+	}
+}
+
+var oidcWarnRuns atomic.Int32
 
 // Redirects and cookies use the prefix as configured, escapes included.
 func TestOIDCUnderAPathPrefix(t *testing.T) {
@@ -405,8 +575,8 @@ func TestOIDCSubjectIsNotLogged(t *testing.T) {
 		"marker\ntime=2026-01-01 level=ERROR msg=forged",
 	} {
 		for want, groups := range map[string][]string{
-			"level=DEBUG msg=\"Signed in via OIDC\"\n":                                       {"nzb-admins"},
-			"level=WARN msg=\"OIDC login failed\" err=\"not a member of the admin group\"\n": {"users"},
+			"level=DEBUG msg=\"Signed in via OIDC\"\n":                            {"nzb-admins"},
+			"msg=\"OIDC login failed\" err=\"not a member of the admin group\"\n": {"users"},
 		} {
 			o.groups = groups
 			logged := captureLog(t)

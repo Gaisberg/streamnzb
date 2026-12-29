@@ -13,7 +13,6 @@ describe('Login', () => {
   afterEach(() => {
     cleanup()
     vi.resetAllMocks()
-    window.history.replaceState(null, '', '/')
   })
 
   it('offers single sign-on only when the server does', () => {
@@ -27,12 +26,9 @@ describe('Login', () => {
     expect(apiFetch).not.toHaveBeenCalled()
   })
 
-  it('reports a failed sign-on once, without the query parameter', () => {
-    window.history.replaceState(null, '', '/?sso_error=1#/logs')
-    render(<Login onLogin={vi.fn()} ssoUrl={ssoUrl} />)
+  it('reports a failed sign-on when told of one', () => {
+    render(<Login onLogin={vi.fn()} ssoUrl={ssoUrl} ssoFailed />)
     expect(screen.getByText(failed)).toBeTruthy()
-    expect(window.location.search).toBe('')
-    expect(window.location.hash).toBe('#/logs')
   })
 
   it('keeps the password login next to it', async () => {

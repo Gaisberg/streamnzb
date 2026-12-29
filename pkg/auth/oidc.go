@@ -2,8 +2,15 @@ package auth
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,13 +36,20 @@ const (
 	// OIDCFlowTTL is how long a user has to finish signing in at the provider.
 	OIDCFlowTTL = 10 * time.Minute
 
-	oidcMaxFlows    = 1024
 	oidcHTTPTimeout = 10 * time.Second
 	oidcMaxResponse = 1 << 20
+
+	// oidcSecretLen is the length of a state, nonce or verifier: 32 random
+	// bytes in base64url.
+	oidcSecretLen = 43
+	// oidcFlowLen is a flow before sealing: expiry, nonce, verifier.
+	oidcFlowLen = 8 + 2*oidcSecretLen
+	// oidcSealOverhead is the encryption nonce and tag Seal adds.
+	oidcSealOverhead = 28
 )
 
-// ErrOIDCBusy refuses a login because too many others are in progress.
-var ErrOIDCBusy = errors.New("too many logins in progress")
+// Strict, so that a flow cookie has one spelling only.
+var oidcEncoding = base64.RawURLEncoding.Strict()
 
 var errOIDCNotHTTPS = errors.New("refusing a provider endpoint that is not https")
 
@@ -47,10 +61,10 @@ type OIDC struct {
 	client    *http.Client
 	now       func() time.Time
 	discovery singleflight.Group
+	flowKey   [32]byte // new in every process, and never leaves it
 
 	mu       sync.Mutex
 	provider *oidcProvider
-	flows    map[string]OIDCFlow // keyed by state
 }
 
 type oidcProvider struct {
@@ -61,11 +75,10 @@ type oidcProvider struct {
 	verifier *oidc.IDTokenVerifier
 }
 
-// OIDCFlow is one login in progress. It stays on the server; the browser only
-// holds the binder.
+// OIDCFlow is one login in progress. Nothing about it stays on the server: the
+// browser that began it holds it, sealed, in its flow cookie.
 type OIDCFlow struct {
-	binder, nonce, verifier string
-	expires                 time.Time
+	nonce, verifier string
 }
 
 // NewOIDC builds the login for validated settings. transport is nil outside
@@ -75,7 +88,7 @@ func NewOIDC(settings env.OIDCSettings, transport http.RoundTripper) *OIDC {
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	return &OIDC{
+	o := &OIDC{
 		settings: settings,
 		client: &http.Client{
 			Timeout:   oidcHTTPTimeout,
@@ -83,9 +96,10 @@ func NewOIDC(settings env.OIDCSettings, transport http.RoundTripper) *OIDC {
 			// A redirect could carry the client secret somewhere else.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		now:   time.Now,
-		flows: map[string]OIDCFlow{},
+		now: time.Now,
 	}
+	_, _ = rand.Read(o.flowKey[:]) // never fails: it ends the process instead
+	return o
 }
 
 // oidcTransport holds every provider request, including to endpoints the
@@ -174,50 +188,74 @@ func (o *OIDC) Start() (authURL string, cookie *http.Cookie, err error) {
 	if err != nil {
 		return "", nil, err
 	}
-	// GenerateVerifier is 32 random bytes, base64url: right for all four.
+	// GenerateVerifier is 32 random bytes, base64url: right for all three.
 	state := oauth2.GenerateVerifier()
-	flow := OIDCFlow{
-		binder:   oauth2.GenerateVerifier(),
-		nonce:    oauth2.GenerateVerifier(),
-		verifier: oauth2.GenerateVerifier(),
-		expires:  o.now().Add(OIDCFlowTTL),
-	}
-	if !o.store(state, flow) {
-		return "", nil, ErrOIDCBusy
+	flow := OIDCFlow{nonce: oauth2.GenerateVerifier(), verifier: oauth2.GenerateVerifier()}
+	sealed, err := o.sealFlow(state, flow)
+	if err != nil {
+		return "", nil, errors.New("could not encrypt the flow cookie")
 	}
 	return p.oauth.AuthCodeURL(state, oidc.Nonce(flow.nonce), oauth2.S256ChallengeOption(flow.verifier)),
-		o.FlowCookie(state, flow.binder, int(OIDCFlowTTL.Seconds())), nil
+		o.FlowCookie(state, sealed, int(OIDCFlowTTL.Seconds())), nil
 }
 
-// store drops expired flows and reports whether there was room for this one. A
-// login in progress is never dropped for a new one: anyone can start those.
-func (o *OIDC) store(state string, flow OIDCFlow) bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	now := o.now()
-	for key, f := range o.flows {
-		if !f.expires.After(now) {
-			delete(o.flows, key)
-		}
+// flowCipher derives the key for one login from its state. A state is random
+// and sealed once, so no key comes near the 2^32 messages AES-GCM allows it,
+// however many logins are started, and there is no key to count or rotate.
+func (o *OIDC) flowCipher(state string) (cipher.AEAD, error) {
+	key, err := hkdf.Key(sha256.New, o.flowKey[:], nil, "streamnzb oidc flow "+state, 32)
+	if err != nil {
+		return nil, err
 	}
-	if len(o.flows) >= oidcMaxFlows {
-		return false
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
 	}
-	o.flows[state] = flow
-	return true
+	return cipher.NewGCMWithRandomNonce(block)
 }
 
-// Take consumes the flow for state, once, and only for the browser holding its
-// binder: somebody else presenting the state cannot use it up.
-func (o *OIDC) Take(state, binder string) (OIDCFlow, bool) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	flow, ok := o.flows[state]
-	if !ok || subtle.ConstantTimeCompare([]byte(binder), []byte(flow.binder)) != 1 {
+func (o *OIDC) sealFlow(state string, flow OIDCFlow) (string, error) {
+	aead, err := o.flowCipher(state)
+	if err != nil {
+		return "", err
+	}
+	plain := binary.BigEndian.AppendUint64(nil, uint64(o.now().Add(OIDCFlowTTL).Unix()))
+	plain = append(plain, flow.nonce+flow.verifier...)
+	return oidcEncoding.EncodeToString(aead.Seal(nil, nil, plain, []byte(state))), nil
+}
+
+// OpenFlow returns the login that began with state, if this browser holds its
+// cookie and it has not expired. It does not use the login up: the caller
+// clears the cookie, and the provider accepts each authorization code once.
+func (o *OIDC) OpenFlow(r *http.Request, state string) (OIDCFlow, bool) {
+	// Length first: the caller chooses the state, and decoding allocates for all of it.
+	if len(state) != oidcSecretLen {
 		return OIDCFlow{}, false
 	}
-	delete(o.flows, state)
-	return flow, flow.expires.After(o.now())
+	if raw, err := oidcEncoding.DecodeString(state); err != nil || len(raw) != 32 {
+		return OIDCFlow{}, false
+	}
+	cookie, err := r.Cookie(OIDCFlowCookieName(state))
+	if err != nil || len(cookie.Value) != oidcEncoding.EncodedLen(oidcFlowLen+oidcSealOverhead) {
+		return OIDCFlow{}, false
+	}
+	sealed, err := oidcEncoding.DecodeString(cookie.Value)
+	if err != nil {
+		return OIDCFlow{}, false
+	}
+	aead, err := o.flowCipher(state)
+	if err != nil {
+		return OIDCFlow{}, false
+	}
+	plain, err := aead.Open(nil, nil, sealed, []byte(state))
+	if err != nil || len(plain) != oidcFlowLen {
+		return OIDCFlow{}, false
+	}
+	if o.now().Unix() >= int64(binary.BigEndian.Uint64(plain)) {
+		return OIDCFlow{}, false
+	}
+	secrets := string(plain[8:])
+	return OIDCFlow{nonce: secrets[:oidcSecretLen], verifier: secrets[oidcSecretLen:]}, true
 }
 
 // Complete exchanges the code and returns the subject of an admin-group
@@ -384,12 +422,12 @@ func OIDCFlowCookieName(state string) string {
 	return OIDCCookieName + "_" + state[:min(len(state), 16)]
 }
 
-// FlowCookie carries the binder. It is Lax because the provider's redirect
+// FlowCookie carries the sealed flow. It is Lax because the provider's redirect
 // back is a cross-site navigation, which would not carry a Strict cookie.
-func (o *OIDC) FlowCookie(state, binder string, maxAge int) *http.Cookie {
+func (o *OIDC) FlowCookie(state, sealed string, maxAge int) *http.Cookie {
 	return &http.Cookie{
 		Name:     OIDCFlowCookieName(state),
-		Value:    binder,
+		Value:    sealed,
 		Path:     o.redirect().EscapedPath(),
 		HttpOnly: true,
 		Secure:   true,

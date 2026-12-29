@@ -1,8 +1,8 @@
 package api
 
 import (
-	"errors"
 	"net/http"
+	"time"
 
 	"streamnzb/pkg/auth"
 	"streamnzb/pkg/core/logger"
@@ -30,19 +30,24 @@ func (s *Server) oidcFailed(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, s.oidc.HomePath()+"?sso_error=1", http.StatusFound)
 }
 
+// warnOIDC logs a failure anyone can cause by starting logins: a Warn for the
+// first of its kind in a minute, Debug for the repeats. reason must be one of
+// auth's fixed texts, never something a request or the provider supplied.
+func warnOIDC(msg, key, reason string) {
+	if logger.Throttle("oidc:"+msg+":"+reason, time.Minute) {
+		logger.Warn(msg, key, reason)
+		return
+	}
+	logger.Debug(msg, key, reason)
+}
+
 func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 	if !s.oidcHeaders(w, r) {
 		return
 	}
 	authURL, cookie, err := s.oidc.Start()
-	if errors.Is(err, auth.ErrOIDCBusy) {
-		// Debug: anyone can cause this, as often as they like.
-		logger.Debug("OIDC login refused", "err", err)
-		s.oidcFailed(w, r)
-		return
-	}
 	if err != nil {
-		logger.Warn("OIDC login could not start", "err", err)
+		warnOIDC("OIDC login could not start", "err", err.Error())
 		s.oidcFailed(w, r)
 		return
 	}
@@ -56,14 +61,10 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	state := query.Get("state")
-	binder := ""
-	if cookie, err := r.Cookie(auth.OIDCFlowCookieName(state)); err == nil {
-		binder = cookie.Value
-	}
-	flow, ok := s.oidc.Take(state, binder)
+	flow, ok := s.oidc.OpenFlow(r, state)
 	if !ok {
 		// Debug: anyone can send this, as often as they like.
-		logger.Debug("OIDC login refused: no matching login in progress (expired, replayed, or another browser)")
+		logger.Debug("OIDC login refused: no matching login in progress (expired, already finished, or another browser)")
 		s.oidcFailed(w, r)
 		return
 	}
@@ -71,12 +72,12 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 	code := query.Get("code")
 	if code == "" || query.Get("error") != "" {
-		logger.Warn("OIDC login refused by the provider", "error", auth.OIDCErrorCode(query.Get("error")))
+		warnOIDC("OIDC login refused by the provider", "error", auth.OIDCErrorCode(query.Get("error")))
 		s.oidcFailed(w, r)
 		return
 	}
 	if _, err := s.oidc.Complete(r.Context(), flow, code); err != nil {
-		logger.Warn("OIDC login failed", "err", err)
+		warnOIDC("OIDC login failed", "err", err.Error())
 		s.oidcFailed(w, r)
 		return
 	}
