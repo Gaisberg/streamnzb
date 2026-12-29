@@ -2261,10 +2261,14 @@ func TestCallerEndingDuringTheGracePeriod(t *testing.T) {
 func TestFailuresDuringTheGracePeriodStillPause(t *testing.T) {
 	clock := fakeNow(t)
 	open, release := signalled()
+	asked, ask := signalled()
 	_, svc := hostStub(t, map[string]http.HandlerFunc{
-		"good.example.com":   answers("https://cdn.example.org/1.srt"),
-		"hang.example.com":   hang,
-		"paused.example.com": hang,
+		"good.example.com": answers("https://cdn.example.org/1.srt"),
+		"hang.example.com": hang,
+		"paused.example.com": func(w http.ResponseWriter, r *http.Request) {
+			ask()
+			hang(w, r)
+		},
 		"limit.example.com": func(w http.ResponseWriter, r *http.Request) {
 			held(r, open)
 			w.Header().Set("Retry-After", "120")
@@ -2276,11 +2280,16 @@ func TestFailuresDuringTheGracePeriodStillPause(t *testing.T) {
 		},
 	})
 	logged := make(chan string, 8) // a failure is logged after its pause is set
-	onLog(t, func(provider string) { logged <- provider })
+	onLog(t, func(provider string) {
+		if provider == "L" || provider == "D" {
+			logged <- provider
+		}
+	})
 	opened := windowOpens(t)
 	done := startLookup(t, t.Context(), svc, prov("G", "good.example.com"), prov("H", "hang.example.com"),
 		prov("P", "paused.example.com"), prov("L", "limit.example.com"), prov("D", "drop.example.com"))
 	await(t, opened, "the grace period")
+	await(t, asked, "P's request") // paused earlier, P would skip it: not mid-flight
 	start := time.Now()
 	svc.pause(keyOf("P", "paused.example.com"), 5*time.Second) // as another lookup would, mid-flight
 	release()
