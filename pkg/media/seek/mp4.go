@@ -9,7 +9,38 @@ const mp4BoxHeaderSize = 8
 var (
 	moovType = [4]byte{'m', 'o', 'o', 'v'}
 	mvhdType = [4]byte{'m', 'v', 'h', 'd'}
+	mdatType = [4]byte{'m', 'd', 'a', 't'}
+	ftypType = [4]byte{'f', 't', 'y', 'p'}
 )
+
+// MP4LayoutPrefix is how much of a file MP4IndexAtEnd needs: the small boxes
+// that come before the index or the media data.
+const MP4LayoutPrefix = 4096
+
+// MP4IndexAtEnd reports whether data, the start of a file, is an MP4 whose
+// media data (mdat) comes before its index (moov). Nothing about such a file can
+// be read without going to its end first. False when the prefix does not settle
+// it.
+func MP4IndexAtEnd(data []byte) bool {
+	for first := true; len(data) >= mp4BoxHeaderSize; first = false {
+		typ := [4]byte(data[4:8])
+		if first && typ != ftypType {
+			return false
+		}
+		switch typ {
+		case mdatType:
+			return true
+		case moovType:
+			return false
+		}
+		size := uint64(binary.BigEndian.Uint32(data))
+		if size < mp4BoxHeaderSize || size > uint64(len(data)) {
+			return false
+		}
+		data = data[size:]
+	}
+	return false
+}
 
 func durationFromMP4(data []byte) (durationSec float64, ok bool) {
 	for len(data) >= mp4BoxHeaderSize {

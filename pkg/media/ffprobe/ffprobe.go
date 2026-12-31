@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"streamnzb/pkg/core/logger"
+	"streamnzb/pkg/media/seek"
 )
 
 // DefaultDecodeFrames is the number of frames forced through the decoder when
@@ -243,6 +244,19 @@ func rewindProbeStream(stream io.Reader) bool {
 	return err == nil
 }
 
+// indexAtEnd reports whether the stream is an MP4 with its index at the end, and
+// leaves the stream at the start. A failed read is returned, not left for the
+// probe to meet: it may not come again, and what caused it matters to callers.
+func indexAtEnd(stream io.ReadSeeker) (bool, error) {
+	prefix := make([]byte, seek.MP4LayoutPrefix)
+	n, err := io.ReadFull(stream, prefix)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return false, err
+	}
+	_, err = stream.Seek(0, io.SeekStart)
+	return seek.MP4IndexAtEnd(prefix[:n]), err
+}
+
 // ProbeStream runs a lightweight, header-only inspection (backwards-compatible).
 func ProbeStream(ctx context.Context, stream io.Reader, customPath string) (*FFprobeResult, error) {
 	return ProbeStreamWithOptions(ctx, stream, customPath, ProbeOptions{})
@@ -281,8 +295,17 @@ func ProbeStreamWithOptions(ctx context.Context, stream io.Reader, customPath st
 	// open-new-connection-before-closing-old seek pattern spends multi-second
 	// stalls the quick budget cannot afford. The thorough paths keep the
 	// loopback server for what it buys: a moov-at-end MP4 is only probeable
-	// with seeks.
-	if seeker, ok := stream.(io.ReadSeeker); ok && !opts.QuickHeader {
+	// with seeks. The quick probe uses it for those files too: on a pipe they
+	// have no bound, ffprobe reads the whole file looking for the index.
+	seeker, seekable := stream.(io.ReadSeeker)
+	useServer := seekable && !opts.QuickHeader
+	if seekable && opts.QuickHeader {
+		var err error
+		if useServer, err = indexAtEnd(seeker); err != nil {
+			return nil, fmt.Errorf("ffprobe not run, the start of the stream could not be read: %w", err)
+		}
+	}
+	if useServer {
 		var srvErr error
 		srv, srvErr = newProbeStreamServer(seeker)
 		if srvErr != nil {

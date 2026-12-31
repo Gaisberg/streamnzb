@@ -157,3 +157,37 @@ func makeTestMKV(duration []byte) []byte {
 	// The Segment's size is unknown, as a muxer that has not finished writes it.
 	return append(append(out, 0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF), segment...)
 }
+
+func TestMP4IndexAtEnd(t *testing.T) {
+	box := func(typ string, size uint32, payload int) []byte {
+		b := make([]byte, 8+payload)
+		binary.BigEndian.PutUint32(b, size)
+		copy(b[4:], typ)
+		return b
+	}
+	join := func(boxes ...[]byte) (out []byte) {
+		for _, b := range boxes {
+			out = append(out, b...)
+		}
+		return out
+	}
+	ftyp, free := box("ftyp", 32, 24), box("free", 8, 0)
+	for _, c := range []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{"media before index", join(ftyp, free, box("mdat", 298430096, 512)), true},
+		{"media over 4 GB before index", join(ftyp, box("mdat", 1, 512)), true},
+		{"index first", join(ftyp, box("moov", 433181, 512)), false},
+		{"small index, then media", join(ftyp, box("moov", 108, 100), box("mdat", 5000, 100)), false},
+		{"a box that runs past the prefix", join(ftyp, box("free", 9000, 100)), false},
+		{"a box with no valid size", join(ftyp, box("free", 0, 100)), false},
+		{"not an MP4", append([]byte{0x1a, 0x45, 0xdf, 0xa3}, "mdatmdat"...), false},
+		{"cut short", ftyp[:6], false},
+	} {
+		if got := MP4IndexAtEnd(c.data); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
