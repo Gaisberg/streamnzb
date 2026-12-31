@@ -99,6 +99,58 @@ func TestPassthroughKeepsTextQueriesWithUnsupportedIDs(t *testing.T) {
 	}
 }
 
+// Sonarr sends every id the merged caps advertise. NZBgeek answers nothing at
+// all to a query naming an id it does not support, even beside one it does, so
+// each indexer gets a single id it claims.
+func TestPassthroughSendsOneSupportedID(t *testing.T) {
+	ids := func() url.Values {
+		return url.Values{
+			"tvdbid": {"79222"}, "imdbid": {"0426769"}, "tmdbid": {"12225"}, "rid": {"5078"}, "tvmazeid": {"1078"},
+			"season": {"1"},
+		}
+	}
+	for name, tc := range map[string]struct {
+		supported map[string]bool
+		q         string
+		want      string // the only id sent, "" for none
+	}{
+		"several claimed":           {supported: map[string]bool{"tvdbid": true, "rid": true, "tvmazeid": true}, want: "tvdbid"},
+		"no preferred id claimed":   {supported: map[string]bool{"tvmazeid": true}, want: "tvmazeid"},
+		"no caps":                   {want: "tvdbid"},
+		"text beside a claimed id":  {supported: map[string]bool{"imdbid": true}, q: "Peppa Pig", want: "imdbid"},
+		"text and nothing it knows": {supported: map[string]bool{"q": true}, q: "Peppa Pig"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, searches := passthroughUpstream(t)
+			client.mu.Lock()
+			client.caps.Searching.TVSearchSupportedParams = tc.supported
+			client.mu.Unlock()
+			params := ids()
+			if tc.q != "" {
+				params.Set("q", tc.q)
+			}
+			if _, err := client.Search(context.Background(), passthroughRequest("tvsearch", params)); err != nil {
+				t.Fatalf("Search: %v", err)
+			}
+			if len(*searches) != 1 {
+				t.Fatalf("searches = %d, want 1", len(*searches))
+			}
+			sent := (*searches)[0]
+			for id := range ids() {
+				if id != "season" && sent.Has(id) != (id == tc.want) {
+					t.Errorf("%s sent = %v, want only %q", id, sent.Has(id), tc.want)
+				}
+			}
+			if sent.Get("season") != "1" || sent.Get("q") != tc.q {
+				t.Errorf("sent %v, want season and text kept", sent)
+			}
+			if params.Get("rid") == "" {
+				t.Error("the caller's parameters were changed; other indexers share them")
+			}
+		})
+	}
+}
+
 // A listing with no ids at all is not an id search and must reach everyone.
 func TestPassthroughKeepsListingQueries(t *testing.T) {
 	client, searches := passthroughUpstream(t)

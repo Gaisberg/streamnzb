@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -545,7 +546,7 @@ func (c *Client) Search(ctx context.Context, req indexer.SearchRequest) (*indexe
 			)
 			return emptySearchResponse(), nil
 		}
-		return c.executeSearch(ctx, req, c.passthroughParams(req, limit), limit)
+		return c.executeSearch(ctx, req, c.passthroughParams(caps, req, limit), limit)
 	}
 
 	params := url.Values{}
@@ -676,34 +677,51 @@ func passthroughSkipReason(caps *indexer.Caps, req indexer.SearchRequest) string
 		return ""
 	}
 
+	switch {
+	case p.Function == "movie" && caps != nil && !caps.Searching.MovieSearch:
+		return "movie search unsupported by caps"
+	case p.Function == "tvsearch" && caps != nil && !caps.Searching.TVSearch:
+		return "tv search unsupported by caps"
+	}
+	keep, drop := passthroughIDs(caps, p)
+	if keep == "" && len(drop) > 0 {
+		return "no supported id parameter for caps: " + strings.Join(drop, ",")
+	}
+	return ""
+}
+
+// passthroughIDs picks the one id of a proxied query to send this indexer, the
+// first it claims in the order a stream search prefers them, and names the
+// others, which must not be sent. A client asks with every id any indexer
+// behind the endpoint claims, and an indexer given one it does not support may
+// match nothing at all, even beside one it does.
+//
+// Ids are not part of any other function's contract than movie and tvsearch,
+// so there is nothing to check them against and none is dropped.
+func passthroughIDs(caps *indexer.Caps, p *indexer.PassthroughQuery) (keep string, drop []string) {
+	var order []string
 	var supported, fallback map[string]bool
 	switch p.Function {
 	case "movie":
-		if caps != nil && !caps.Searching.MovieSearch {
-			return "movie search unsupported by caps"
-		}
-		supported, fallback = movieSupportedParams(caps), movieIDParamDefault
+		order, supported, fallback = movieIDParamOrder, movieSupportedParams(caps), movieIDParamDefault
 	case "tvsearch":
-		if caps != nil && !caps.Searching.TVSearch {
-			return "tv search unsupported by caps"
-		}
-		supported, fallback = tvSupportedParams(caps), tvIDParamDefault
+		order, supported, fallback = tvIDParamOrder, tvSupportedParams(caps), tvIDParamDefault
 	default:
-		// Ids are not part of any other function's contract, so there is
-		// nothing to check them against.
-		return ""
+		return "", nil
 	}
-
-	requested := p.SearchIDs()
-	if len(requested) == 0 {
-		return ""
-	}
-	for _, param := range requested {
-		if supportsIDParam(supported, fallback, param) {
-			return ""
+	carried := p.SearchIDs()
+	for _, param := range append(slices.Clone(order), carried...) {
+		if slices.Contains(carried, param) && supportsIDParam(supported, fallback, param) {
+			keep = param
+			break
 		}
 	}
-	return "no supported id parameter for caps: " + strings.Join(requested, ",")
+	for _, param := range carried {
+		if param != keep {
+			drop = append(drop, param)
+		}
+	}
+	return keep, drop
 }
 
 // categoriesFor is the one place a request's content class becomes category
@@ -764,13 +782,18 @@ func (c *Client) pinsParam(name string) bool {
 // caller's function and parameters, with this client's credentials, paging and
 // output format layered on. The configured movie/TV category lists only fill
 // in when the caller named no categories at all — a client that asked for
-// specific ones gets exactly those.
-func (c *Client) passthroughParams(req indexer.SearchRequest, limit int) url.Values {
+// specific ones gets exactly those. Of several ids, only the one passthroughIDs
+// picks is sent.
+func (c *Client) passthroughParams(caps *indexer.Caps, req indexer.SearchRequest, limit int) url.Values {
 	params := url.Values{}
 	for key, values := range req.Passthrough.Params {
 		if !c.pinsParam(key) {
 			params[key] = append([]string(nil), values...)
 		}
+	}
+	_, drop := passthroughIDs(caps, req.Passthrough)
+	for _, param := range drop {
+		params.Del(param)
 	}
 	params.Set("t", req.Passthrough.Function)
 	c.setAPIKey(params)

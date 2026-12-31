@@ -218,8 +218,10 @@ func TestUnknownParametersAreForwarded(t *testing.T) {
 	})
 	ask(t, srv, "t=tvsearch&q=x&language=fr&anidbid=9&sort=size_desc&password=1&publisher=p&o=json&r=caller")
 	for name, want := range map[string]string{
-		"language": "fr", "anidbid": "9", "sort": "size_desc", "password": "1", "publisher": "p",
+		"language": "fr", "sort": "size_desc", "password": "1", "publisher": "p",
 		"o": "xml", "r": "", "apikey": testUpstreamKey,
+		// An id is the exception: this indexer does not claim it.
+		"anidbid": "",
 	} {
 		if got := asked.Get(name); got != want {
 			t.Errorf("upstream %s = %q, want %q", name, got, want)
