@@ -1,5 +1,46 @@
 # Changelog
 
+## [6.7.0](https://github.com/Gaisberg/streamnzb/compare/v6.6.0...v6.7.0) (2026-12-31)
+
+
+### Features
+
+* **auth:** add native OIDC support for the admin dashboard ([#475](https://github.com/Gaisberg/streamnzb/issues/475)) ([3dcd80f](https://github.com/Gaisberg/streamnzb/commit/3dcd80f129ced0e74ebad41d57d57964b3ca1da8))
+* **indexer:** add NzbNest to the premade indexer list ([b1a80d8](https://github.com/Gaisberg/streamnzb/commit/b1a80d8266e35afa2ad79543c763e6036a650285)), refs [#476](https://github.com/Gaisberg/streamnzb/issues/476)
+* **jellyfin:** add Quick Connect support ([#465](https://github.com/Gaisberg/streamnzb/issues/465)) ([1c15ead](https://github.com/Gaisberg/streamnzb/commit/1c15ead3a235112d36c3aa2c3aa97a0512edcc70)), refs [#464](https://github.com/Gaisberg/streamnzb/issues/464)
+* **jellyfin:** list a person's filmography on their detail page ([#463](https://github.com/Gaisberg/streamnzb/issues/463)) ([64c2e10](https://github.com/Gaisberg/streamnzb/commit/64c2e109761b30aa17e97bb825a62b2ce8af11ce)), refs [#454](https://github.com/Gaisberg/streamnzb/issues/454)
+* **jellyfin:** resolve TMDB-backed person detail pages ([#461](https://github.com/Gaisberg/streamnzb/issues/461)) ([478285c](https://github.com/Gaisberg/streamnzb/commit/478285cb3337062a45a6fbc3818ab4db03842139)), refs [#454](https://github.com/Gaisberg/streamnzb/issues/454)
+* **jellyfin:** support MDBList scrobbling v2 ([#467](https://github.com/Gaisberg/streamnzb/issues/467)) ([b8da858](https://github.com/Gaisberg/streamnzb/commit/b8da8585d97291cad4b948e76daea31390213657))
+* **metadata:** group catalogs into collections with their own artwork ([#472](https://github.com/Gaisberg/streamnzb/issues/472)) ([2910ecb](https://github.com/Gaisberg/streamnzb/commit/2910ecb7945c510dfda853442931437db0615fc6)), refs [#452](https://github.com/Gaisberg/streamnzb/issues/452)
+* **metadata:** support custom catalog display names ([#469](https://github.com/Gaisberg/streamnzb/issues/469)) ([cf4455e](https://github.com/Gaisberg/streamnzb/commit/cf4455eea47052406d86bc5739179cfb4d5d1a63)), refs [#468](https://github.com/Gaisberg/streamnzb/issues/468)
+* **stremio:** support configurable external subtitle providers ([#460](https://github.com/Gaisberg/streamnzb/issues/460)) ([1288e31](https://github.com/Gaisberg/streamnzb/commit/1288e31c353afb7057712c5b5fdf32fd0680ba16)), refs [#455](https://github.com/Gaisberg/streamnzb/issues/455)
+* **ui:** tidy the web UI's spacing, type, colours and layouts ([eeed674](https://github.com/Gaisberg/streamnzb/commit/eeed67465c6e8c12d95f2667f6fd4d1af0800c5b))
+
+
+### Bug Fixes
+
+* **catalog:** read TMDB public list items when href precedes title ([a55b59f](https://github.com/Gaisberg/streamnzb/commit/a55b59fde8c3f34dcacf186b5386b2efefce5766))
+* **ffprobe:** stop rejecting releases with many audio tracks as audio-only ([b48d0a4](https://github.com/Gaisberg/streamnzb/commit/b48d0a44601df012f8ab411e03665b72740fb51b))
+* **indexer:** read languages from plain language elements ([c5518a9](https://github.com/Gaisberg/streamnzb/commit/c5518a97eb91a382f4b0b853b5616b3ad79531dd))
+* **jellyfin:** answer person and studio filters with an empty result ([#453](https://github.com/Gaisberg/streamnzb/issues/453)) ([e317c78](https://github.com/Gaisberg/streamnzb/commit/e317c78cc539750df7cadc5675988b19da87b183)), refs [#450](https://github.com/Gaisberg/streamnzb/issues/450)
+* **library:** confirm takedowns before removing a release ([b6bb33d](https://github.com/Gaisberg/streamnzb/commit/b6bb33d6f095e55257543606cd241ee790487a03))
+* **library:** open renamed files by the name the release has for them ([22d073e](https://github.com/Gaisberg/streamnzb/commit/22d073e91c5842d8fcc5a0b621cdf1cd37d24f92))
+* **library:** stop imported releases from blocking new ones ([23532a1](https://github.com/Gaisberg/streamnzb/commit/23532a12d851ff5c5825e71dda480a392e2b5fad))
+* **metadata:** keep hidden Simkl rows when the catalog list is edited ([97e32aa](https://github.com/Gaisberg/streamnzb/commit/97e32aa9c50977e504a09e5f03bb5fd4c94bc2f3)), refs [#471](https://github.com/Gaisberg/streamnzb/issues/471)
+* **newznab:** relay everything the indexers answer ([a659cc0](https://github.com/Gaisberg/streamnzb/commit/a659cc0752346608b54fcb8700a031cc51c119af))
+* **newznab:** send each indexer only one id it supports ([6100a03](https://github.com/Gaisberg/streamnzb/commit/6100a036cb9efc1def97a777cae86a1d0f3c6c71))
+* **playback:** open MP4 files whose index is at the end ([99ad160](https://github.com/Gaisberg/streamnzb/commit/99ad16007de13873db7bdd4e66e723f64082dba4))
+* **playback:** stop logging interrupted preloads as rejected releases ([c5bc20d](https://github.com/Gaisberg/streamnzb/commit/c5bc20debe0afadbf30223aef67b115b0631b226))
+* **release:** stop inferring Belarusian from BENELUX ([#448](https://github.com/Gaisberg/streamnzb/issues/448)) ([ea3427f](https://github.com/Gaisberg/streamnzb/commit/ea3427f7dba7e8a9fc449199f4eadb16551c457b))
+* **sabnzbd:** remove library rows that earlier ingests left unvalidated ([3802d2e](https://github.com/Gaisberg/streamnzb/commit/3802d2eea572452a959b8ba40e76c3080f3a590c))
+* **stremio:** send episode runtime as a string ([#470](https://github.com/Gaisberg/streamnzb/issues/470)) ([cced704](https://github.com/Gaisberg/streamnzb/commit/cced704d80dea4e7fda6306b3d8bdf4994671eec))
+* **unpack:** find a video that starts in a later RAR volume ([51b9aca](https://github.com/Gaisberg/streamnzb/commit/51b9acaf4cc0eefaedd6836f25dc87200c9f12e9))
+* **unpack:** keep multi-volume RARs playing past the first volume ([#473](https://github.com/Gaisberg/streamnzb/issues/473)) ([4999453](https://github.com/Gaisberg/streamnzb/commit/4999453f5e260795b83cc96005b2e2777b2bc358))
+* **unpack:** let the article census read deobfuscated releases ([143b2cb](https://github.com/Gaisberg/streamnzb/commit/143b2cbd3a096d6c8b2dff8f4810d835a5564ad7))
+* **unpack:** prevent caching incomplete pinned archive listings ([#447](https://github.com/Gaisberg/streamnzb/issues/447)) ([1d8f9e5](https://github.com/Gaisberg/streamnzb/commit/1d8f9e508abe5b72f5cb97ded0a076cc7a83febf)), refs [#446](https://github.com/Gaisberg/streamnzb/issues/446)
+* **unpack:** refuse releases whose NZB lacks RAR volumes ([52b1c6d](https://github.com/Gaisberg/streamnzb/commit/52b1c6d1aa403ac11ead09f8790413d98e8db1f6))
+* **unpack:** stop scanning titles like "Birthday.Party" as RAR archives ([77a27fc](https://github.com/Gaisberg/streamnzb/commit/77a27fc131ab35383616f30d6ed518cf760dff99))
+
 ## [6.6.0](https://github.com/Gaisberg/streamnzb/compare/v6.5.0...v6.6.0) (2026-12-07)
 
 
