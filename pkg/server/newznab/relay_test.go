@@ -246,6 +246,7 @@ func TestFeedKeepsWhatTheIndexerSaid(t *testing.T) {
 <item><title>Page guid</title><guid isPermaLink="true">https://idx.test/details/abc</guid>
  <link>http://%[1]s/api?t=get&amp;id=abc&amp;apikey=%[2]s</link>
  <category>TV &gt; HD</category><category>5040</category><author>joe</author><source url="https://src.test/">Src</source>
+ <language>Italian</language><language>Spanish</language>
  <description>see http://%[1]s/api?apikey=%[2]s</description>
  <newznab:attr name="language" value="French"/><newznab:attr name="language" value="German"/></item>
 <item><title>Link guid</title><guid isPermaLink="true">http://%[1]s/api?t=get&amp;id=def&amp;apikey=%[2]s</guid>
@@ -259,6 +260,7 @@ func TestFeedKeepsWhatTheIndexerSaid(t *testing.T) {
 		`<guid isPermaLink="true">https://idx.test/details/abc</guid>`,
 		`<category>TV &gt; HD</category>`, `<category>5040</category>`,
 		`<author>joe</author>`, `<source url="https://src.test/">Src</source>`,
+		`<language>Italian</language>`, `<language>Spanish</language>`,
 		`name="language" value="French"`, `name="language" value="German"`,
 	} {
 		if !strings.Contains(body, want) {

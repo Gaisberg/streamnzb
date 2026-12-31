@@ -69,6 +69,7 @@ type feedItem struct {
 	Categories  []string      `xml:"category"`
 	Author      string        `xml:"author,omitempty"`
 	Source      *feedSource   `xml:"source,omitempty"`
+	Languages   []string      `xml:"language"`
 	Description string        `xml:"description,omitempty"`
 	Enclosure   feedEnclosure `xml:"enclosure"`
 	Attrs       []feedAttr    `xml:"newznab:attr"`
@@ -146,6 +147,7 @@ func buildFeedItems(items []indexer.Item, link itemLinker, redact redactor) []fe
 			Comments:    detailsLink(item, redact),
 			PubDate:     item.PubDate,
 			Categories:  item.Categories,
+			Languages:   item.Languages,
 			Author:      redact.text(item.Author),
 			Description: redact.text(item.Description),
 			Enclosure:   feedEnclosure{URL: downloadURL, Length: size, Type: nzbMediaType},
@@ -228,6 +230,7 @@ type jsonItem struct {
 	Category    any              `json:"category,omitempty"`
 	Author      string           `json:"author,omitempty"`
 	Source      *jsonSource      `json:"source,omitempty"`
+	Language    any              `json:"language,omitempty"`
 	Description string           `json:"description,omitempty"`
 	Enclosure   jsonAttributes   `json:"enclosure"`
 	Attrs       []jsonAttributes `json:"attr"`
@@ -279,7 +282,8 @@ func (f *feed) toJSON() jsonFeed {
 			Link:        item.Link,
 			Comments:    item.Comments,
 			PubDate:     item.PubDate,
-			Category:    jsonCategory(item.Categories),
+			Category:    jsonValues(item.Categories),
+			Language:    jsonValues(item.Languages),
 			Author:      item.Author,
 			Description: item.Description,
 			Enclosure: attributes(
@@ -300,16 +304,16 @@ func (f *feed) toJSON() jsonFeed {
 	return out
 }
 
-// jsonCategory follows the usual XML-to-JSON conversion: a lone element is a
+// jsonValues follows the usual XML-to-JSON conversion: a lone element is a
 // plain value, a repeated one an array.
-func jsonCategory(categories []string) any {
-	switch len(categories) {
+func jsonValues(values []string) any {
+	switch len(values) {
 	case 0:
 		return nil
 	case 1:
-		return categories[0]
+		return values[0]
 	default:
-		return categories
+		return values
 	}
 }
 

@@ -152,9 +152,12 @@ type Item struct {
 	Source      *ItemSource `xml:"source"`
 	Description string      `xml:"description"`
 	Comments    string      `xml:"comments"`
-	Size        int64       `xml:"size"`
-	Enclosure   Enclosure   `xml:"enclosure"`
-	Attributes  []Attribute `xml:"attr"`
+	// Languages are plain <language> elements, which some indexers send in place
+	// of the newznab attribute.
+	Languages  []string    `xml:"language"`
+	Size       int64       `xml:"size"`
+	Enclosure  Enclosure   `xml:"enclosure"`
+	Attributes []Attribute `xml:"attr"`
 
 	SourceIndexer Indexer `xml:"-"`
 
@@ -211,6 +214,9 @@ func (i *Item) ToRelease() *release.Release {
 	// codes the title parser emits lets filters and clients treat every
 	// source alike.
 	languages := i.languageAttribute("language")
+	if len(languages) == 0 {
+		languages = normalizeLanguages(i.Languages)
+	}
 	subtitles := i.languageAttribute("subs")
 	indexerName := i.ActualIndexer
 	if indexerName == "" && i.SourceIndexer != nil {
@@ -291,19 +297,28 @@ func passwordProtected(attr string) bool {
 func (i *Item) languageAttribute(name string) []string {
 	var values []string
 	for _, attr := range i.Attributes {
-		if attr.Name != name {
-			continue
+		if attr.Name == name {
+			values = append(values, attr.Value)
 		}
-		for _, part := range strings.Split(attr.Value, ",") {
+	}
+	return normalizeLanguages(values)
+}
+
+// normalizeLanguages reads values that each name one language or a
+// comma-separated list of them.
+func normalizeLanguages(values []string) []string {
+	var names []string
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
 			if t := strings.TrimSpace(part); t != "" {
-				values = append(values, t)
+				names = append(names, t)
 			}
 		}
 	}
-	if len(values) == 0 {
+	if len(names) == 0 {
 		return nil
 	}
-	return language.NormalizeLanguageSlice(values)
+	return language.NormalizeLanguageSlice(names)
 }
 
 func (i *Item) ReleaseDetailsURL() string {

@@ -1,6 +1,8 @@
 package indexer
 
 import (
+	"encoding/xml"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -142,6 +144,33 @@ func TestToReleaseCarriesPosterAndUsenetDate(t *testing.T) {
 			}
 			if rel.UsenetDate != tt.wantUsenetDate {
 				t.Errorf("UsenetDate = %q, want %q", rel.UsenetDate, tt.wantUsenetDate)
+			}
+		})
+	}
+}
+
+// Some indexers send plain <language> elements in place of the attribute.
+func TestToReleaseReadsLanguageElements(t *testing.T) {
+	cases := map[string]struct {
+		body string
+		want []string
+	}{
+		"elements":                    {`<language>French</language><language>German, Italian</language>`, []string{"fr", "de", "it"}},
+		"the attribute wins":          {`<language>French</language><attr name="language" value="German"/>`, []string{"de"}},
+		"an empty attribute does not": {`<language>French</language><attr name="language" value=""/>`, []string{"fr"}},
+		"neither":                     {``, nil},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var item Item
+			if err := xml.Unmarshal([]byte(`<item>`+tc.body+`</item>`), &item); err != nil {
+				t.Fatal(err)
+			}
+			got := item.ToRelease().Languages
+			slices.Sort(got)
+			slices.Sort(tc.want)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("languages = %v, want %v", got, tc.want)
 			}
 		})
 	}
