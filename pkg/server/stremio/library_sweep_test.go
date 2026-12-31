@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"io"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -14,6 +16,8 @@ import (
 
 	"streamnzb/pkg/core/logger"
 	"streamnzb/pkg/core/persistence"
+	"streamnzb/pkg/playback"
+	"streamnzb/pkg/release"
 	"streamnzb/pkg/session"
 )
 
@@ -25,10 +29,10 @@ const sweepTestTitle = "Sweep.Test.2020.1080p.WEB-DL-GRP"
 var sharedDBUnrestored string
 
 // fakeVerifier is the libraryVerifier the sweep tests substitute for the
-// session manager.
+// playback service.
 type fakeVerifier func(nzb []byte) (bool, error)
 
-func (f fakeVerifier) VerifyLibraryNZB(_ context.Context, nzb []byte, _ *session.AvailReportMeta) (bool, error) {
+func (f fakeVerifier) VerifyLibraryNZB(_ context.Context, nzb []byte, _ *session.AvailReportMeta, _ bool) (bool, error) {
 	return f(nzb)
 }
 
@@ -56,8 +60,8 @@ type sweepFixture struct {
 	verify fakeVerifier
 }
 
-// newSweepFixture stores an eligible "old" NZB whose freshness stamp is older
-// than the TTL, so the real sweep selects it.
+// newSweepFixture stores an eligible "old" NZB that was found missing long
+// enough ago for the real sweep to select it and act on its verdict.
 func newSweepFixture(t *testing.T, verify func(nzb []byte) (bool, error)) *sweepFixture {
 	t.Helper()
 	logger.Init("ERROR")
@@ -92,6 +96,7 @@ func newSweepFixture(t *testing.T, verify func(nzb []byte) (bool, error)) *sweep
 	f.srv = &Server{attemptRecorder: mgr, stopCh: make(chan struct{})}
 	f.id = f.save(t, sweepTestTitle, "old", persistence.LibraryStatusGood)
 	sqliteExec(t, dir, `UPDATE library_nzbs SET last_verified_at = ? WHERE id = ?`, time.Now().Add(-48*time.Hour).Unix(), f.id)
+	f.suspect(t, f.id)
 	return f
 }
 
@@ -106,6 +111,27 @@ func (f *sweepFixture) save(t *testing.T, title, nzb, status string) string {
 		t.Fatalf("store %s: %v", nzb, err)
 	}
 	return item.ID
+}
+
+// suspect marks a row missing since long enough ago that its confirming check
+// is due.
+func (f *sweepFixture) suspect(t *testing.T, id string) {
+	t.Helper()
+	since := time.Now().Add(-persistence.MissingConfirmDelay - time.Hour).Unix()
+	sqliteExec(t, f.dir, `UPDATE library_nzbs SET missing_since = ? WHERE id = ?`, since, id)
+}
+
+// export puts a file on the NFS export that points at a row.
+func (f *sweepFixture) export(t *testing.T, id string) {
+	t.Helper()
+	sqliteExec(t, f.dir, `INSERT INTO export_nodes (id, parent_id, name, kind, item_id, created_at, modified_at) VALUES (900001, 0, 'alias.mkv', 'file', ?, 1, 1)`, id)
+}
+
+// saveSibling stores another file of the fixture's release, checked too
+// recently for the 1h TTL to select it.
+func (f *sweepFixture) saveSibling(t *testing.T) {
+	t.Helper()
+	f.age(t, f.save(t, "Same.Pack.Other.File", "old", persistence.LibraryStatusGood), time.Now().Add(-30*time.Minute).Unix())
 }
 
 // age makes a row stale for the real 1h TTL.
@@ -344,11 +370,6 @@ func TestSweepDoesNotTouchRowsThatLeaveEligibilityDuringVerification(t *testing.
 				t.Fatal(err)
 			}
 		},
-		"pinned": func(f *sweepFixture) {
-			if err := f.ls.SetPinned(f.id, true); err != nil {
-				t.Fatal(err)
-			}
-		},
 		"marked bad by playback": func(f *sweepFixture) {
 			f.ls.MarkStatus(f.id, persistence.LibraryStatusBad, "playback failed")
 		},
@@ -364,10 +385,6 @@ func TestSweepDoesNotTouchRowsThatLeaveEligibilityDuringVerification(t *testing.
 			case "deleted":
 				if len(items) != 0 {
 					t.Fatalf("deleted row came back: %d", len(items))
-				}
-			case "pinned":
-				if len(items) != 1 || items[0].Status != persistence.LibraryStatusGood {
-					t.Fatalf("pinned row was marked bad: %+v", items)
 				}
 			default:
 				if len(items) != 1 || items[0].StatusReason != "playback failed" {
@@ -427,6 +444,7 @@ func TestSweepVerdictAfterDatabaseSwitchNeverTouchesDestinationRow(t *testing.T)
 			closeA()
 			f.save(t, tgtTitle, "src", persistence.LibraryStatusGood)
 			f.age(t, tgtID, time.Now().Add(-30*time.Hour).Unix())
+			f.suspect(t, tgtID)
 
 			startParkedSweep(t, f, p)
 			p.waitParked(t)
@@ -786,5 +804,170 @@ func TestParkedSweepStopWaitsForALiveWorker(t *testing.T) {
 	case <-stopped:
 	case <-time.After(10 * time.Second):
 		t.Fatal("stop did not return after the worker exited")
+	}
+}
+
+// recordingVerifier answers every check with exists and notes what was asked.
+type recordingVerifier struct {
+	exists bool
+	nzbs   []string
+	every  []bool
+}
+
+func (v *recordingVerifier) VerifyLibraryNZB(_ context.Context, nzb []byte, _ *session.AvailReportMeta, everyArticle bool) (bool, error) {
+	v.nzbs, v.every = append(v.nzbs, string(nzb)), append(v.every, everyArticle)
+	return v.exists, nil
+}
+
+func TestSweepRemovesOnlyAfterASecondFullCheck(t *testing.T) {
+	f := newSweepFixture(t, nil)
+	f.export(t, f.id)
+	sqliteExec(t, f.dir, `UPDATE library_nzbs SET missing_since = 0, pinned = 1`)
+	v := &recordingVerifier{}
+
+	f.srv.sweepStaleLibraryItems(time.Hour, v)
+	if got := f.get(t); got.Status != persistence.LibraryStatusGood || got.MissingSince.IsZero() || !f.aliasOf(t, f.id) {
+		t.Fatalf("first miss: status=%q missing=%v exported=%v, want only a mark", got.Status, got.MissingSince, f.aliasOf(t, f.id))
+	}
+	f.srv.sweepStaleLibraryItems(time.Hour, v)
+	if len(v.every) != 1 || v.every[0] {
+		t.Fatalf("checks = %v, want one sampled check and none before the wait is over", v.every)
+	}
+
+	f.suspect(t, f.id)
+	f.srv.sweepStaleLibraryItems(time.Hour, v)
+	if len(v.every) != 2 || !v.every[1] {
+		t.Fatalf("checks = %v, want the second to cover every article", v.every)
+	}
+	if got := f.get(t); got.Status != persistence.LibraryStatusBad || f.aliasOf(t, f.id) {
+		t.Fatalf("confirmed miss: status=%q exported=%v, want bad and gone", got.Status, f.aliasOf(t, f.id))
+	}
+}
+
+func TestSweepClearsTheMarkWhenArticlesAreBack(t *testing.T) {
+	f := newSweepFixture(t, func([]byte) (bool, error) { return true, nil })
+	f.sweep()
+	if got := f.get(t); got.Status != persistence.LibraryStatusGood || !got.MissingSince.IsZero() {
+		t.Fatalf("status=%q missing=%v, want good and unmarked", got.Status, got.MissingSince)
+	}
+}
+
+func TestSweepRemovesNothingWhenMuchOfTheLibraryIsMissing(t *testing.T) {
+	f := newSweepFixture(t, func([]byte) (bool, error) { return false, nil })
+	ids := []string{f.id}
+	for i := range 4 {
+		title := fmt.Sprintf("Other.%d.2020.1080p-GRP", i)
+		id := f.save(t, title, strings.Repeat("x", 100*(i+1)), persistence.LibraryStatusGood)
+		f.suspect(t, id)
+		ids = append(ids, id)
+	}
+	f.sweep()
+	for _, id := range ids {
+		if got := f.item(t, id); got.Status != persistence.LibraryStatusGood || time.Since(got.MissingSince) > time.Minute {
+			t.Fatalf("%s: status=%q missing=%v, want kept and waiting again", id, got.Status, got.MissingSince)
+		}
+	}
+}
+
+func TestSweepChecksTheRestOfAPackNext(t *testing.T) {
+	f := newSweepFixture(t, nil)
+	sqliteExec(t, f.dir, `UPDATE library_nzbs SET missing_since = 0`)
+	f.saveSibling(t)
+	v := &recordingVerifier{}
+	if !f.srv.sweepStaleLibraryItems(time.Hour, v) {
+		t.Fatal("the pack's other file was not made due")
+	}
+	if f.srv.sweepStaleLibraryItems(time.Hour, v) {
+		t.Fatal("still more to do after both files were found missing")
+	}
+	if len(v.nzbs) != 2 {
+		t.Fatalf("checked %d files, want both", len(v.nzbs))
+	}
+}
+
+type failingStream struct{ err error }
+
+func (s failingStream) Read([]byte) (int, error)       { return 0, s.err }
+func (s failingStream) Seek(int64, int) (int64, error) { return 0, nil }
+func (s failingStream) Close() error                   { return nil }
+
+func TestLibraryReadFailureMarksOnlyMissingArticles(t *testing.T) {
+	gone := fmt.Errorf("read: %w", playback.ErrFirstSegmentUnavailable)
+	for _, c := range []struct {
+		name  string
+		err   error
+		sweep bool
+		want  bool
+	}{
+		{"articles gone", gone, true, true},
+		{"sweep disabled", gone, false, false},
+		{"end of file", io.EOF, true, false},
+		{"cancelled", context.Canceled, true, false},
+		{"timeout", context.DeadlineExceeded, true, false},
+		{"other error", errors.New("connection reset"), true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newSweepFixture(t, nil)
+			sqliteExec(t, f.dir, `UPDATE library_nzbs SET missing_since = 0`)
+			f.saveSibling(t)
+			if c.sweep {
+				f.srv.libraryRecheck = make(chan struct{}, 1)
+			}
+			file := &LibraryFile{ReadSeekCloser: failingStream{c.err}, readFailed: func(err error) {
+				f.srv.noteLibraryReadFailure(f.id, sweepTestTitle, err)
+			}}
+			for range 2 {
+				if _, err := file.Read(make([]byte, 1)); !errors.Is(err, c.err) {
+					t.Fatalf("read error = %v", err)
+				}
+			}
+			got := f.get(t)
+			if got.Status != persistence.LibraryStatusGood || got.MissingSince.IsZero() == c.want {
+				t.Fatalf("status=%q missing=%v, want marked=%v", got.Status, got.MissingSince, c.want)
+			}
+			if woken := len(f.srv.libraryRecheck) == 1; woken != c.want {
+				t.Fatalf("sweep woken = %v, want %v", woken, c.want)
+			}
+		})
+	}
+}
+
+// One failed play takes an ordinary row out at once, but not a file another
+// application imported.
+func TestFailedPlayDoesNotRemoveAnExportedRow(t *testing.T) {
+	gone := fmt.Errorf("probe: %w", playback.ErrFirstSegmentUnavailable)
+	for _, c := range []struct {
+		name            string
+		err             error
+		exported, sweep bool
+		wantStatus      string
+	}{
+		{"exported", gone, true, true, persistence.LibraryStatusGood},
+		{"not exported", gone, false, true, persistence.LibraryStatusBad},
+		{"exported, sweep disabled", gone, true, false, persistence.LibraryStatusBad},
+		{"exported, other failure", errors.New("no playable media"), true, true, persistence.LibraryStatusBad},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newSweepFixture(t, nil)
+			sqliteExec(t, f.dir, `UPDATE library_nzbs SET missing_since = 0, details_url = 'https://indexer.example/1'`)
+			if c.exported {
+				f.export(t, f.id)
+			}
+			if c.sweep {
+				f.srv.libraryRecheck = make(chan struct{}, 1)
+			}
+			sess := &session.Session{ID: "failed-play"}
+			sess.SetRelease(&release.Release{Title: sweepTestTitle, DetailsURL: "https://indexer.example/1"})
+			f.srv.sessionManager = session.NewManager(nil, time.Minute)
+			t.Cleanup(f.srv.sessionManager.Shutdown)
+			f.srv.reportBadReleaseOutcome(sess, c.err, true, false)
+			got := f.get(t)
+			if got.Status != c.wantStatus || got.MissingSince.IsZero() == (c.wantStatus == persistence.LibraryStatusGood) {
+				t.Fatalf("status=%q missing=%v, want %q", got.Status, got.MissingSince, c.wantStatus)
+			}
+			if kept := f.aliasOf(t, f.id); kept != (c.wantStatus == persistence.LibraryStatusGood) {
+				t.Fatalf("still exported = %v", kept)
+			}
+		})
 	}
 }

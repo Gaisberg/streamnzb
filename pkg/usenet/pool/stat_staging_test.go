@@ -164,6 +164,27 @@ func TestStatSegmentMissingEverywhereIsDefinitive(t *testing.T) {
 	}
 }
 
+// A remembered miss answers for the providers, except to a caller that is
+// checking whether it still holds.
+func TestStatSegmentFreshStatAsksAgain(t *testing.T) {
+	p, leader, _, cleanup := twoProviderPool(t, true, true)
+	defer cleanup()
+	stat := func(ctx context.Context) int64 {
+		t.Helper()
+		if exists, err := p.StatSegment(ctx, "taken-down", []string{"alt.binaries.test"}); exists || err != nil {
+			t.Fatalf("StatSegment = %v, %v, want a definitive miss", exists, err)
+		}
+		return leader.stats.Load()
+	}
+	first := stat(context.Background())
+	if again := stat(context.Background()); again != first {
+		t.Fatalf("a remembered miss was asked about again (%d STATs, was %d)", again, first)
+	}
+	if fresh := stat(WithFreshStat(context.Background())); fresh != first+1 {
+		t.Fatalf("a fresh check sent %d STATs, want one more than %d", fresh, first)
+	}
+}
+
 func TestStatConcurrencyDerivesFromLeadingProvider(t *testing.T) {
 	small := nntp.NewClientPool("127.0.0.1", 1, false, "u", "p", 16)
 	large := nntp.NewClientPool("127.0.0.1", 2, false, "u", "p", 100)

@@ -148,14 +148,118 @@ func TestLibraryStaleItemsAndVerifiedWriteback(t *testing.T) {
 	if again, _ := ls.StaleItems(time.Now(), 10); len(again) != 0 {
 		t.Fatalf("verified item must not be stale, got %d", len(again))
 	}
-	// Pinned items are never returned as stale.
+	// Pinned items are checked like any other: a pin does not keep articles up.
 	if err := ls.StoreItem(&LibraryItem{ContentType: "movie", ContentID: "tt2", ReleaseTitle: "two", NZBData: []byte("y"), Pinned: true}); err != nil {
 		t.Fatalf("store pinned: %v", err)
 	}
 	ls.db.Exec(`UPDATE library_nzbs SET last_verified_at = 0`) // force stale
-	for _, it := range mustStale(t, ls, future) {
-		if it.ReleaseTitle == "two" {
-			t.Fatal("pinned item must never be swept as stale")
+	if n := len(mustStale(t, ls, future)); n != 2 {
+		t.Fatalf("stale items = %d, want the pinned one too", n)
+	}
+}
+
+// A release found missing stays good and exported, but is not offered for
+// playback, and is due again only once the confirmation wait is over.
+func TestMissingMarkLifecycle(t *testing.T) {
+	ls := newTestLibraryStore(t)
+	store := func(nzb, status string) *LibraryItem {
+		t.Helper()
+		item := &LibraryItem{ContentType: "movie", ContentID: "tt1", ReleaseTitle: "one", NZBData: []byte(nzb), Status: status}
+		if err := ls.StoreItem(item); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ls.GetItem(item.ID)
+		if err != nil || got == nil {
+			t.Fatalf("get: %v %v", got, err)
+		}
+		return got
+	}
+	id := store("x", LibraryStatusGood).ID
+	mark := func() {
+		t.Helper()
+		if ok, err := ls.MarkMissing(id); !ok || err != nil {
+			t.Fatalf("mark: %v %v", ok, err)
+		}
+	}
+	offered := func() int { c, _ := ls.GetCandidates("movie", "tt1", 0, 0, ""); return len(c) }
+
+	mark()
+	if again, _ := ls.MarkMissing(id); again {
+		t.Error("a second read failure must not restart the wait")
+	}
+	if got, _ := ls.GetItem(id); got.Status != LibraryStatusGood || got.MissingSince.IsZero() || offered() != 0 {
+		t.Fatalf("marked row: status=%q since=%v offered=%d", got.Status, got.MissingSince, offered())
+	}
+	ls.MarkStatusByTitle("one", LibraryStatusBad, "play failed")
+	if got, _ := ls.GetItem(id); got.Status != LibraryStatusGood {
+		t.Fatal("a failed play settled a row that is waiting to be confirmed")
+	}
+	future := time.Now().Add(time.Hour)
+	if n := len(mustStale(t, ls, future)); n != 0 {
+		t.Fatalf("due before the wait is over: %d", n)
+	}
+	ls.wdb.Exec(`UPDATE library_nzbs SET missing_since = ?`, time.Now().Add(-MissingConfirmDelay-time.Minute).Unix())
+	if n := len(mustStale(t, ls, time.Unix(0, 0))); n != 1 {
+		t.Fatalf("not due after the wait: %d", n)
+	}
+
+	// Opening the file again re-saves the row as pending; that proves nothing.
+	if got := store("x", LibraryStatusPending); got.MissingSince.IsZero() {
+		t.Error("a pending re-save cleared the mark")
+	}
+	if got := store("other", LibraryStatusPending); !got.MissingSince.IsZero() {
+		t.Error("another NZB kept the old one's mark")
+	}
+	mark()
+	if got := store("other", LibraryStatusGood); !got.MissingSince.IsZero() || offered() != 1 {
+		t.Error("a validated save kept the mark")
+	}
+	mark()
+	ls.MarkStatus(id, LibraryStatusGood, "played")
+	if got, _ := ls.GetItem(id); !got.MissingSince.IsZero() {
+		t.Error("a play that went well kept the mark")
+	}
+}
+
+func TestMissingReleasesCountPacksOnceAndRecheckSiblings(t *testing.T) {
+	ls := newTestLibraryStore(t)
+	save := func(content, title, nzb string) string {
+		item := &LibraryItem{ContentType: "series", ContentID: content, Season: 1, ReleaseTitle: title, NZBData: []byte(nzb), Status: LibraryStatusGood}
+		if err := ls.StoreItem(item); err != nil {
+			t.Fatal(err)
+		}
+		return item.ID
+	}
+	a, b := save("tt1", "Pack [e1]", "pack"), save("tt1", "Pack [e2]", "pack")
+	other := save("tt1", "Other [e1]", "some other nzb")
+	ls.wdb.Exec(`UPDATE library_nzbs SET last_verified_at = ?`, time.Now().Add(-24*time.Hour).Unix())
+	_, _ = ls.MarkMissing(a)
+	if n, err := ls.RecheckSiblings(); n != 1 || err != nil {
+		t.Fatalf("siblings due = %d (%v), want 1", n, err)
+	}
+	due := mustStale(t, ls, time.Now().Add(-48*time.Hour))
+	if len(due) != 1 || due[0].ID != b {
+		t.Fatalf("due = %+v, want only the pack's other file, not %s", due, other)
+	}
+	if ok, err := ls.MarkVerifiedIfSnapshot(due[0], time.Now().Add(time.Second)); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if n, _ := ls.RecheckSiblings(); n != 0 {
+		t.Fatalf("a sibling checked since was made due again (%d)", n)
+	}
+	_, _ = ls.MarkMissing(b)
+	if _, missing, total, err := ls.TooManyMissing(); missing != 1 || total != 2 || err != nil {
+		t.Fatalf("missing %d of %d (%v), want the pack counted once: 1 of 2", missing, total, err)
+	}
+}
+
+func TestTooManyMissing(t *testing.T) {
+	for _, c := range []struct {
+		missing, total int64
+		want           bool
+	}{{4, 4, false}, {5, 25, false}, {5, 24, true}, {40, 200, false}, {41, 200, true}} {
+		if got := tooManyMissing(c.missing, c.total); got != c.want {
+			t.Errorf("tooManyMissing(%d, %d) = %v", c.missing, c.total, got)
 		}
 	}
 }
@@ -950,9 +1054,9 @@ func TestLibrarySnapshotWritebackRejectsReplacementAndEligibilityChange(t *testi
 			_ = ls.DeleteItem(snap.ID)
 			storeSnap(t, ls, "new", "")
 		},
-		"pinned":     func(ls *LibraryStore, snap *LibraryItem) { _ = ls.SetPinned(snap.ID, true) },
-		"marked bad": func(ls *LibraryStore, snap *LibraryItem) { ls.MarkStatus(snap.ID, LibraryStatusBad, "other") },
-		"deleted":    func(ls *LibraryStore, snap *LibraryItem) { _ = ls.DeleteItem(snap.ID) },
+		"read failed": func(ls *LibraryStore, snap *LibraryItem) { _, _ = ls.MarkMissing(snap.ID) },
+		"marked bad":  func(ls *LibraryStore, snap *LibraryItem) { ls.MarkStatus(snap.ID, LibraryStatusBad, "other") },
+		"deleted":     func(ls *LibraryStore, snap *LibraryItem) { _ = ls.DeleteItem(snap.ID) },
 	}
 	for name, fn := range change {
 		t.Run(name, func(t *testing.T) {

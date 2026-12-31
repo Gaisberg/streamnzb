@@ -1715,6 +1715,16 @@ func (p *Pool) fetchSegmentOnce(ctx context.Context, messageID string, segment *
 	return SegmentData{}, fmt.Errorf("fetch segment %s: failed after retries", messageID)
 }
 
+type freshStatContextKey struct{}
+
+// WithFreshStat makes StatSegment ask the providers even about an article it
+// remembers as missing. That memory lasts until the article turns up in a
+// fetch or the process ends, so a check meant to confirm an earlier miss would
+// only be told its own answer.
+func WithFreshStat(ctx context.Context) context.Context {
+	return context.WithValue(ctx, freshStatContextKey{}, true)
+}
+
 // StatSegment checks whether the article exists on any provider (STAT only, no body).
 // Returns (true, nil) if found, (false, nil) if 430 on all providers, (false, err) on other errors.
 // Use this before opening a stream to fail fast when the first segment is missing.
@@ -1723,7 +1733,7 @@ func (p *Pool) StatSegment(ctx context.Context, messageID string, groups []strin
 	if messageID == "" {
 		return false, fmt.Errorf("empty segment message ID")
 	}
-	if p.isKnownMissing(messageID) {
+	if fresh, _ := ctx.Value(freshStatContextKey{}).(bool); !fresh && p.isKnownMissing(messageID) {
 		return false, nil
 	}
 

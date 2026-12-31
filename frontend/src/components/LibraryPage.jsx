@@ -282,6 +282,11 @@ export function LibraryPage({ onPlay } = {}) {
         <PageIntro>Cached NZBs and archive blueprints stored in the local database, ready to play without searching again.</PageIntro>
       </PageToolbar>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {stats?.removal_held && (
+        <p role="alert" className="text-sm text-warning">
+          {stats.missing_releases} of {stats.releases} releases are missing from your providers at once, so none is being removed. Check your providers.
+        </p>
+      )}
       <Card className="flex min-w-0 flex-1 min-h-0 flex-col overflow-hidden">
         <CardContent className="pt-4 md:pt-6 flex min-w-0 flex-1 min-h-0 flex-col gap-4 overflow-hidden">
           {/* Storage Summary */}
@@ -291,6 +296,9 @@ export function LibraryPage({ onPlay } = {}) {
                 Max {stats?.max_items ?? 5000}
                 {(stats?.bad_items ?? 0) > 0 && (
                   <span className="text-destructive"> • {stats.bad_items} bad</span>
+                )}
+                {(stats?.missing_releases ?? 0) > 0 && (
+                  <span className="text-warning"> • {stats.missing_releases} missing, being re-checked</span>
                 )}
                 {(stats?.pending_items ?? 0) > 0 && (
                   <span className="text-warning"> • {stats.pending_items} pending</span>

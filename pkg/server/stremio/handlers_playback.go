@@ -1787,6 +1787,11 @@ func (s *Server) reportBadReleaseOutcome(sess *session.Session, streamErr error,
 			availOutcome = rt.availReporter.ReportBad(sess, streamErr.Error())
 		}
 	}
+	title := ""
+	if rel := sess.Release(); rel != nil && !copyOnly {
+		title = rel.Title
+	}
+	s.noteExportedPlayFailure(sess.ReleaseURL(), title, streamErr)
 	s.applyReportedBadReleaseToCaches(sess, availOutcome, conclusiveBadRelease(streamErr), copyOnly)
 	return availOutcome
 }

@@ -1341,25 +1341,23 @@ func buildLoaderFiles(ctx context.Context, ownerID string, contentFiles []*nzb.F
 	return loaderFiles
 }
 
-// VerifyLibraryNZB parses nzbBytes, builds a loader file for the first selected
-// content file, and STATs its first segment — a cheap liveness check for a cached
-// release, without creating a session. Used by the library freshness sweep to
-// prune releases whose articles have expired. Returns (exists, err); a transient
-// error (nil-pool, timeout) should leave the item untouched for the next sweep.
-func (m *Manager) VerifyLibraryNZB(ctx context.Context, nzbBytes []byte, contentIDs *AvailReportMeta) (bool, error) {
+// LibraryNZBFiles parses a stored NZB and returns loader files, over every
+// provider, for the content files a play would select, without creating a
+// session. The library's freshness check reads them.
+func (m *Manager) LibraryNZBFiles(ctx context.Context, nzbBytes []byte, contentIDs *AvailReportMeta) ([]*loader.File, error) {
 	if m == nil {
-		return false, fmt.Errorf("nil manager")
+		return nil, fmt.Errorf("nil manager")
 	}
 	if len(nzbBytes) == 0 {
-		return false, fmt.Errorf("empty nzb")
+		return nil, fmt.Errorf("empty nzb")
 	}
 	parsed, err := nzb.ParseWithContext(ctx, bytes.NewReader(nzbBytes))
 	if err != nil {
-		return false, fmt.Errorf("parse nzb: %w", err)
+		return nil, fmt.Errorf("parse nzb: %w", err)
 	}
 	contentFiles := selectSessionContentFiles(parsed, contentIDs)
 	if len(contentFiles) == 0 {
-		return false, fmt.Errorf("no content files in nzb")
+		return nil, fmt.Errorf("no content files in nzb")
 	}
 
 	m.mu.RLock()
@@ -1371,14 +1369,14 @@ func (m *Manager) VerifyLibraryNZB(ctx context.Context, nzbBytes []byte, content
 		fetcher = usenetPool.Subset(nil)
 	}
 	if fetcher == nil {
-		return false, fmt.Errorf("no usenet providers available")
+		return nil, fmt.Errorf("no usenet providers available")
 	}
 
-	files := buildLoaderFiles(ctx, "library-verify", contentFiles[:1], fetcher, loader.NewSegmentSizeEstimator())
+	files := buildLoaderFiles(ctx, "library-verify", contentFiles, fetcher, loader.NewSegmentSizeEstimator())
 	if len(files) == 0 {
-		return false, fmt.Errorf("no loader files built")
+		return nil, fmt.Errorf("no loader files built")
 	}
-	return files[0].CheckFirstSegmentExists(ctx)
+	return files, nil
 }
 
 type DeferredSessionCreateOutcome string

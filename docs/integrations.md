@@ -109,7 +109,7 @@ Full reference, including the layout, Plex settings and what the export delibera
 
 The export is filled by the **download client API**: add StreamNZB to Radarr or Sonarr as a **SABnzbd** download client (URL base `/sabnzbd`, a stream token as the API key), and every release they grab is handed to StreamNZB, validated the way preloading validates, stored in the library and published under `downloads/` on the export. The *arr imports it into its own folder on the share with its own naming; Plex sees the file on its next scan. Nothing was downloaded to disk anywhere.
 
-Turn it on under **Integrations → Download Client API**. Full reference, including the *arr settings that matter: [Download client API](sabnzbd.md).
+Turn it on under **Integrations → Download Client API**. The whole path, from search to takedown: [Sonarr and Radarr](sonarr-radarr.md). Full reference: [Download client API](sabnzbd.md).
 
 ## SABnzbd, NZBGet
 

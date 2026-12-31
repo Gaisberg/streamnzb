@@ -302,6 +302,9 @@ var addedColumns = []addedColumn{
 	// Freshness timestamp for the background re-verification sweep. Legacy
 	// rows get 0, which reads as never verified -> stale.
 	{"library_nzbs", "last_verified_at", "{INT} NOT NULL DEFAULT 0"},
+	// When the release's articles were first found missing, 0 while they are
+	// not. The row stays good until a later check confirms it.
+	{"library_nzbs", "missing_since", "{INT} NOT NULL DEFAULT 0"},
 	// ffprobe capability fields promoted to indexed columns so the Library UI
 	// and ranking can filter/sort without parsing media_caps_json. NOT used to
 	// gate or reorder by client — codec compatibility is the client decoder's

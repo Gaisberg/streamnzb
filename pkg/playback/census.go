@@ -457,6 +457,10 @@ func VerifyAllArticlesWithProgress(ctx context.Context, bp unpack.Blueprint, fil
 	if len(vols) == 0 {
 		return fmt.Errorf("%w: the file's articles cannot be enumerated from a %T", ErrArticlesUnverified, bp)
 	}
+	return verifyEveryArticle(ctx, vols, progress)
+}
+
+func verifyEveryArticle(ctx context.Context, vols []statCapableFile, progress func(checked, planned int)) error {
 	order := censusOrder(vols)
 	if len(order) == 0 {
 		return fmt.Errorf("%w: no articles to check", ErrArticlesUnverified)
@@ -505,7 +509,7 @@ func VerifyAllArticlesWithProgress(ctx context.Context, bp unpack.Blueprint, fil
 	if report.Duration > 0 {
 		rate = float64(report.Checked) / report.Duration.Seconds()
 	}
-	logger.Info("Ingest article census finished",
+	logger.Info("Full article census finished",
 		"volumes", len(vols),
 		"planned", report.Planned,
 		"checked", report.Checked,

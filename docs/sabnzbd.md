@@ -10,6 +10,9 @@ by renaming; Plex, pointed at that folder, sees the file on its next scan; and
 Stremio sees the release as a library hit the next time that title is
 searched.
 
+For the whole path from search to takedown, see
+[Sonarr and Radarr](sonarr-radarr.md).
+
 ## Turning it on
 
 Off by default. Turn it on under **System → Integrations → Download Client
@@ -153,8 +156,8 @@ a row update. See
 
 Set it up so:
 
-1. Mount the export on the *arr host and set `SABNZBD_COMPLETE_DIR` to the
-   mount point (or add a Remote Path Mapping in the *arr).
+1. Mount the export on the *arr host, `rw` rather than `ro`, and set
+   `SABNZBD_COMPLETE_DIR` to the mount point (or add a Remote Path Mapping in the *arr).
 2. Make the *arr's **root folder** a folder on the mount — say
    `/mnt/streamnzb/movies` for Radarr and `/mnt/streamnzb/tv` for Sonarr.
    Create them from the *arr; it issues `MKDIR` and the export accepts it.
@@ -215,7 +218,7 @@ a client off.
   with the reason. A job out of time is retried, resuming where it stopped.
 - **Jobs fail with "could not be verified"** — every attempt ended without a
   verdict, usually a provider answering with errors or too slow for the
-  census. The log's `Ingest article census finished` lines show how many
+  census. The log's `Full article census finished` lines show how many
   articles stayed unanswered.
 
 ## Daily shows
@@ -266,11 +269,5 @@ unless `force=true` is added, and `DELETE /api/library/clear` takes
 
 ## When a stored release goes bad
 
-The freshness sweep re-checks stored releases, and a play that hits missing
-articles reports them; either marks the row bad. A bad row's file is then
-removed from the download-client folders on the export at once, so the *arr
-sees a missing file rather than a file that serves zeros. With `ARR_NOTIFY`
-set (`http://sonarr:8989|apikey,http://radarr:7878|apikey`), each listed
-instance is also asked to rescan its files right away, which is what makes
-it notice the loss and search for a replacement; without it the *arr finds
-out on its own next scheduled rescan.
+Its file leaves the export once a second check confirms the articles are gone:
+[When a release is taken down](sonarr-radarr.md#when-a-release-is-taken-down).

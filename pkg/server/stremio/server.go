@@ -98,6 +98,10 @@ type Server struct {
 	stopCh   chan struct{}
 	stopOnce sync.Once
 
+	// libraryRecheck wakes the library freshness sweep ahead of its hour. Set
+	// once at startup, and nil when the sweep is disabled.
+	libraryRecheck chan struct{}
+
 	// beforeSessionStartup, when set (tests only), runs just before a play
 	// request registers its startup on sess.
 	beforeSessionStartup func(sess *session.Session)

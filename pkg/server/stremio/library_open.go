@@ -36,6 +36,8 @@ type LibraryFile struct {
 	// sess is charged with every byte read, as an HTTP serve's monitor
 	// charges it: what makes a play count as an active stream.
 	sess *session.Session
+	// readFailed is told of every read error, io.EOF included.
+	readFailed func(error)
 }
 
 // Read reads from the byte stream and counts what was read toward the
@@ -44,6 +46,9 @@ func (f *LibraryFile) Read(p []byte) (int, error) {
 	n, err := f.ReadSeekCloser.Read(p)
 	if f.sess != nil {
 		f.sess.AddBytesRead(int64(n))
+	}
+	if err != nil && f.readFailed != nil {
+		f.readFailed(err)
 	}
 	return n, err
 }
@@ -183,6 +188,7 @@ func (s *Server) OpenLibraryFile(ctx context.Context, stream *auth.Stream, item 
 	hold.Release()
 	if err != nil {
 		logger.Debug("Library file open failed", "session", sessionID, "title", item.ReleaseTitle, "err", err)
+		s.noteLibraryReadFailure(item.ID, item.ReleaseTitle, err)
 		return nil, err
 	}
 	s.sessionManager.StartPlayback(sess, clientAddr)
@@ -206,6 +212,7 @@ func (s *Server) OpenLibraryFile(ctx context.Context, stream *auth.Stream, item 
 		Size:           prepared.Spec.Size,
 		end:            func() { s.sessionManager.EndPlayback(sess, clientAddr) },
 		sess:           sess,
+		readFailed:     func(err error) { s.noteLibraryReadFailure(item.ID, item.ReleaseTitle, err) },
 	}, nil
 }
 

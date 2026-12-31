@@ -149,6 +149,7 @@ Full reference documentation lives in the [docs](docs/README.md) folder:
 - [NNTP proxy](docs/nntp-proxy.md) — using StreamNZB as a local news server for SABnzbd/NZBGet
 - [Newznab endpoint](docs/newznab.md) — serving your configured indexers to any Newznab-compatible application
 - [Jellyfin endpoint](docs/jellyfin.md) — serving your catalogs and playback to Jellyfin clients (Swiftfin, Infuse, Findroid)
+- [Sonarr and Radarr](docs/sonarr-radarr.md) — how the pieces fit together, from the search to the day a release is taken down
 - [NFS export](docs/nfs.md) — mounting the release library as files for Plex, with Radarr and Sonarr organising it
 - [Download client API](docs/sabnzbd.md) — Radarr and Sonarr filling the library through a SABnzbd-compatible endpoint
 - [AvailNZB](docs/availnzb.md) — community availability database integration

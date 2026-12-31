@@ -54,6 +54,10 @@ type LibraryItem struct {
 	Pinned         bool      `json:"pinned"`
 	Status         string    `json:"status"`
 	StatusReason   string    `json:"status_reason,omitempty"`
+	// MissingSince is when the release's articles were first found missing,
+	// zero while they are not. Set by GetItem, StaleItems and the candidate
+	// lookups, not by listings.
+	MissingSince time.Time `json:"-"`
 
 	// Poster and UsenetDate are the newznab attributes of the release as the
 	// indexer reported them. They are stored so a replay served from the
@@ -84,7 +88,13 @@ type LibraryItem struct {
 	snapshotGen      int64
 	snapshotToken    string
 	snapshotVerified int64
+	snapshotMissing  int64
 }
+
+// MissingConfirmDelay is how long after a release's articles were first found
+// missing the check that may remove it runs. Long enough for a provider fault
+// to pass, short enough that a dead file does not linger.
+const MissingConfirmDelay = 6 * time.Hour
 
 type LibraryStats struct {
 	TotalItems      int64 `json:"total_items"`
@@ -100,7 +110,19 @@ type LibraryStats struct {
 	// may evict, so neither pinned nor exported ones.
 	QuotaItems    int64 `json:"quota_items"`
 	QuotaNZBBytes int64 `json:"quota_nzb_bytes"`
+	// MissingReleases counts releases (NZBs, not files) found missing and
+	// awaiting confirmation, out of Releases not marked bad.
+	MissingReleases int64 `json:"missing_releases"`
+	Releases        int64 `json:"releases"`
 }
+
+// RemovalHeld reports whether so many releases went missing together that a
+// provider fault is likelier than takedowns, in which case none is removed.
+func (st LibraryStats) RemovalHeld() bool { return tooManyMissing(st.MissingReleases, st.Releases) }
+
+// tooManyMissing is five releases or more making up over a fifth of the
+// library. Fewer than five can be one bad night of takedowns in a small one.
+func tooManyMissing(missing, total int64) bool { return missing >= 5 && missing*5 > total }
 
 // ErrLibraryItemExported refuses an unforced delete of a row a file on the
 // NFS export still aliases: the *arr imported that file, and deleting the row
@@ -241,6 +263,7 @@ func (ls *LibraryStore) StoreItem(item *LibraryItem) error {
 			poster = CASE WHEN excluded.poster != '' AND excluded.usenet_date != '' THEN excluded.poster ELSE library_nzbs.poster END,
 			usenet_date = CASE WHEN excluded.poster != '' AND excluded.usenet_date != '' THEN excluded.usenet_date ELSE library_nzbs.usenet_date END,
 			air_date = CASE WHEN excluded.air_date != '' THEN excluded.air_date ELSE library_nzbs.air_date END,
+			missing_since = CASE WHEN excluded.status = 'good' OR (length(excluded.nzb_data) > 0 AND excluded.nzb_data != library_nzbs.nzb_data) THEN 0 ELSE library_nzbs.missing_since END,
 			row_token = excluded.row_token
 	`,
 		item.ID, item.ContentType, item.ContentID, item.ImdbID, item.TmdbID, item.TvdbID, item.KitsuID,
@@ -293,7 +316,7 @@ const candidatesSelectSQL = `
 	       n.status, n.status_reason, n.poster, n.usenet_date, COALESCE(n.air_date, ''),
 	       b.blueprint_json, b.media_file_name, b.media_file_size, b.media_caps_json,
 	       b.video_codec, b.height, b.bit_depth, b.hdr, b.dolby_vision, b.audio_codec,
-	       n.row_token
+	       n.row_token, n.missing_since
 	FROM library_nzbs n
 	LEFT JOIN library_blueprints b ON n.id = b.nzb_id
 	WHERE `
@@ -351,7 +374,8 @@ func (ls *LibraryStore) queryCandidates(contentType, idWhere string, idArgs []an
 	contentType = strings.ToLower(strings.TrimSpace(contentType))
 	// Bad releases stay stored (visible in the Library UI) but are never offered
 	// as playback candidates.
-	query := candidatesSelectSQL + "n.status != 'bad' AND n.content_type = ? AND (" + idWhere + ")"
+	// Nor is one whose articles were found missing, until a check clears it.
+	query := candidatesSelectSQL + "n.status != 'bad' AND n.missing_since = 0 AND n.content_type = ? AND (" + idWhere + ")"
 	args := append([]any{contentType}, idArgs...)
 	if contentType == "series" {
 		if airDate = strings.TrimSpace(airDate); airDate != "" && (season > 0 || episode > 0) {
@@ -400,7 +424,7 @@ func (ls *LibraryStore) queryCandidates(contentType, idWhere string, idArgs []an
 
 func scanCandidateRow(rows *sql.Rows) (*LibraryItem, error) {
 	var item LibraryItem
-	var createdUnix, accessedUnix, verifiedUnix int64
+	var createdUnix, accessedUnix, verifiedUnix, missingUnix int64
 	var pinnedInt int
 	var compressedNZB []byte
 	var imdbID, tmdbID, tvdbID, kitsuID, statusStr, statusReason sql.NullString
@@ -417,7 +441,7 @@ func scanCandidateRow(rows *sql.Rows) (*LibraryItem, error) {
 		&statusStr, &statusReason, &poster, &usenetDate, &airDate,
 		&bpJSON, &mediaName, &mediaSize, &capsJSON,
 		&videoCodec, &height, &bitDepth, &hdr, &dolbyVision, &audioCodec,
-		&item.snapshotToken,
+		&item.snapshotToken, &missingUnix,
 	); err != nil {
 		return nil, err
 	}
@@ -432,6 +456,10 @@ func scanCandidateRow(rows *sql.Rows) (*LibraryItem, error) {
 		item.LastVerifiedAt = time.Unix(verifiedUnix, 0)
 	}
 	item.snapshotVerified = verifiedUnix
+	item.snapshotMissing = missingUnix
+	if missingUnix > 0 {
+		item.MissingSince = time.Unix(missingUnix, 0)
+	}
 	item.Pinned = pinnedInt == 1
 	item.ImdbID = imdbID.String
 	item.TmdbID = tmdbID.String
@@ -485,7 +513,8 @@ func (ls *LibraryStore) GetItem(id string) (*LibraryItem, error) {
 
 // markStatusWhere applies a status verdict to all rows matching the WHERE
 // clause. A good verdict also refreshes last_verified_at: sustained playback is
-// proof the articles exist, so the freshness sweep need not re-check soon.
+// proof the articles exist, so the freshness sweep need not re-check soon and
+// an earlier missing mark is void.
 func (ls *LibraryStore) markStatusWhere(where, status, reason string, matchArg any) {
 	if ls == nil || ls.db == nil {
 		return
@@ -493,7 +522,7 @@ func (ls *LibraryStore) markStatusWhere(where, status, reason string, matchArg a
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	if status == LibraryStatusGood {
-		_, _ = ls.wdb.Exec(`UPDATE library_nzbs SET status = ?, status_reason = ?, last_verified_at = ? WHERE `+where, status, reason, time.Now().Unix(), matchArg)
+		_, _ = ls.wdb.Exec(`UPDATE library_nzbs SET status = ?, status_reason = ?, last_verified_at = ?, missing_since = 0 WHERE `+where, status, reason, time.Now().Unix(), matchArg)
 		return
 	}
 	_, _ = ls.wdb.Exec(`UPDATE library_nzbs SET status = ?, status_reason = ? WHERE `+where, status, reason, matchArg)
@@ -507,26 +536,106 @@ func (ls *LibraryStore) MarkStatus(id, status, reason string) {
 	ls.markStatusWhere("id = ?", status, reason, id)
 }
 
-// MarkStatusByDetailsURL sets the status verdict on every item with the given details URL.
+// MarkStatusByDetailsURL sets the status verdict on every item with the given
+// details URL. A bad verdict leaves rows marked missing alone: those are for
+// the freshness sweep to confirm (see MarkExportedMissing).
 func (ls *LibraryStore) MarkStatusByDetailsURL(detailsURL, status, reason string) {
 	detailsURL = strings.TrimSpace(detailsURL)
 	if detailsURL == "" {
 		return
 	}
-	ls.markStatusWhere("details_url = ?", status, reason, detailsURL)
+	ls.markStatusWhere("details_url = ?"+unlessMissing(status), status, reason, detailsURL)
 }
 
-// MarkStatusByTitle sets the status verdict on every item with the given release title.
+// MarkStatusByTitle sets the status verdict on every item with the given
+// release title, with the same exception as MarkStatusByDetailsURL.
 func (ls *LibraryStore) MarkStatusByTitle(title, status, reason string) {
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return
 	}
-	ls.markStatusWhere("release_title = ?", status, reason, title)
+	ls.markStatusWhere("release_title = ?"+unlessMissing(status), status, reason, title)
 }
 
-// StaleItems returns up to limit non-pinned items last verified before `before`
-// (oldest first), including their NZBData, for the background freshness sweep.
+func unlessMissing(status string) string {
+	if status == LibraryStatusBad {
+		return " AND missing_since = 0"
+	}
+	return ""
+}
+
+// MarkMissing records that a read found the row's articles gone. False when
+// that was already known, or the row is bad or no longer there.
+func (ls *LibraryStore) MarkMissing(id string) (bool, error) {
+	n, err := ls.markMissingWhere("id = ?", id)
+	return n > 0, err
+}
+
+// MarkExportedMissing is MarkMissing for the exported rows of a release that
+// failed to play, found by details URL or title; either may be empty. A file
+// on the export is not taken away over one failed play.
+func (ls *LibraryStore) MarkExportedMissing(detailsURL, title string) (int64, error) {
+	return ls.markMissingWhere(`((details_url = ? AND details_url != '') OR (release_title = ? AND release_title != '')) AND id IN (`+exportedIDsSQL+`)`,
+		strings.TrimSpace(detailsURL), strings.TrimSpace(title))
+}
+
+func (ls *LibraryStore) markMissingWhere(where string, args ...any) (int64, error) {
+	if ls == nil || ls.db == nil {
+		return 0, nil
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	res, err := ls.wdb.Exec(`UPDATE library_nzbs SET missing_since = ? WHERE missing_since = 0 AND status != 'bad' AND `+where, append([]any{time.Now().Unix()}, args...)...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// RecheckSiblings makes the other files of every release marked missing due
+// for a check now, and returns how many there were. The files of a pack are
+// separate rows holding the same NZB, and a takedown rarely spares the rest.
+// Files checked since the mark was made are left alone.
+func (ls *LibraryStore) RecheckSiblings() (int64, error) {
+	if ls == nil || ls.db == nil {
+		return 0, nil
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	res, err := ls.wdb.Exec(`UPDATE library_nzbs SET last_verified_at = 0
+		WHERE missing_since = 0 AND status != 'bad' AND last_verified_at != 0 AND length(nzb_data) > 0 AND EXISTS (
+			SELECT 1 FROM library_nzbs m WHERE m.missing_since > library_nzbs.last_verified_at AND m.status != 'bad'
+			AND m.content_type = library_nzbs.content_type AND m.content_id = library_nzbs.content_id
+			AND length(m.nzb_data) = length(library_nzbs.nzb_data) AND m.nzb_data = library_nzbs.nzb_data)`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// TooManyMissing reports whether removal is held; see LibraryStats.RemovalHeld.
+func (ls *LibraryStore) TooManyMissing() (held bool, missing, total int64, err error) {
+	if ls == nil || ls.db == nil {
+		return false, 0, 0, nil
+	}
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	missing, total, err = ls.missingReleasesLocked()
+	return tooManyMissing(missing, total), missing, total, err
+}
+
+// missingReleasesLocked counts releases rather than rows, so one pack taken
+// down counts once. An NZB is told apart by its title's content id and its
+// stored size, which needs no blob read. The caller must hold ls.mu.
+func (ls *LibraryStore) missingReleasesLocked() (missing, total int64, err error) {
+	const release = `content_id || ':' || CAST(length(nzb_data) AS TEXT)`
+	err = ls.db.QueryRow(`SELECT COUNT(DISTINCT CASE WHEN missing_since > 0 THEN `+release+` END), COUNT(DISTINCT `+release+`) FROM library_nzbs WHERE status != 'bad'`).Scan(&missing, &total)
+	return missing, total, err
+}
+
+// StaleItems returns up to limit items due for the background freshness sweep,
+// oldest check first, including their NZBData: those last verified before
+// `before`, and those found missing at least MissingConfirmDelay ago.
 func (ls *LibraryStore) StaleItems(before time.Time, limit int) ([]*LibraryItem, error) {
 	if ls == nil || ls.db == nil {
 		return nil, nil
@@ -541,8 +650,8 @@ func (ls *LibraryStore) StaleItems(before time.Time, limit int) ([]*LibraryItem,
 	// writeback drops.
 	gen := ls.mgr.dbGen()
 
-	query := candidatesSelectSQL + "n.pinned = 0 AND n.status != 'bad' AND n.last_verified_at < ? ORDER BY n.last_verified_at ASC LIMIT ?"
-	rows, err := ls.db.Query(query, before.Unix(), limit)
+	query := candidatesSelectSQL + "n.status != 'bad' AND ((n.missing_since = 0 AND n.last_verified_at < ?) OR (n.missing_since > 0 AND n.missing_since <= ?)) ORDER BY n.last_verified_at ASC LIMIT ?"
+	rows, err := ls.db.Query(query, before.Unix(), time.Now().Add(-MissingConfirmDelay).Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -562,22 +671,29 @@ func (ls *LibraryStore) StaleItems(before time.Time, limit int) ([]*LibraryItem,
 
 // MarkVerifiedIfSnapshot refreshes the freshness timestamp only if the row still
 // is the snapshot StaleItems returned. applied=false with a nil error means the
-// row was replaced, pinned, marked bad or deleted meanwhile, or the database was
+// row was replaced, marked missing or bad, or deleted meanwhile, or the database was
 // switched or closed, so the caller's verdict is stale and was discarded.
 func (ls *LibraryStore) MarkVerifiedIfSnapshot(item *LibraryItem, t time.Time) (applied bool, err error) {
-	return ls.updateIfSnapshot(item, "last_verified_at = ?", t.Unix())
+	return ls.updateIfSnapshot(item, "last_verified_at = ?, missing_since = 0", t.Unix())
+}
+
+// MarkMissingIfSnapshot is MarkVerifiedIfSnapshot for articles found missing
+// but not confirmed. On a row already marked it starts the wait again.
+func (ls *LibraryStore) MarkMissingIfSnapshot(item *LibraryItem, t time.Time) (applied bool, err error) {
+	return ls.updateIfSnapshot(item, "missing_since = ?", t.Unix())
 }
 
 // MarkBadIfSnapshot is MarkVerifiedIfSnapshot for a confirmed-unavailable verdict.
 func (ls *LibraryStore) MarkBadIfSnapshot(item *LibraryItem, reason string) (applied bool, err error) {
-	return ls.updateIfSnapshot(item, "status = 'bad', status_reason = ?", reason)
+	return ls.updateIfSnapshot(item, "status = 'bad', missing_since = 0, status_reason = ?", reason)
 }
 
 // updateIfSnapshot is one atomic compare-and-update. Generation: same database.
 // id: same row. row_token: same NZB; every StoreItem draws a new one, so a
 // replaced, deleted-and-recreated or re-imported row never matches. last_verified_at
 // as read: nobody verified the row since (playback's good-mark advances it
-// without touching the token). Eligibility: still unpinned and not bad.
+// without touching the token). missing_since as read: no read failed on it
+// since. Eligibility: still not bad.
 func (ls *LibraryStore) updateIfSnapshot(item *LibraryItem, set string, arg any) (bool, error) {
 	if ls == nil || ls.db == nil || item == nil || item.ID == "" {
 		return false, nil
@@ -585,8 +701,8 @@ func (ls *LibraryStore) updateIfSnapshot(item *LibraryItem, set string, arg any)
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	return ls.mgr.execIfGen(item.snapshotGen,
-		`UPDATE library_nzbs SET `+set+` WHERE id = ? AND row_token = ? AND last_verified_at = ? AND pinned = 0 AND status != 'bad'`,
-		arg, item.ID, item.snapshotToken, item.snapshotVerified)
+		`UPDATE library_nzbs SET `+set+` WHERE id = ? AND row_token = ? AND last_verified_at = ? AND missing_since = ? AND status != 'bad'`,
+		arg, item.ID, item.snapshotToken, item.snapshotVerified, item.snapshotMissing)
 }
 
 // SetMediaFile records the media file's name and exact size on a row that
@@ -950,6 +1066,9 @@ func (ls *LibraryStore) GetStats() (LibraryStats, error) {
 	var err error
 	if stats.QuotaItems, stats.QuotaNZBBytes, err = ls.quotaUsageLocked(); err != nil {
 		return LibraryStats{}, fmt.Errorf("library quota usage: %w", err)
+	}
+	if stats.MissingReleases, stats.Releases, err = ls.missingReleasesLocked(); err != nil {
+		return LibraryStats{}, fmt.Errorf("library missing releases: %w", err)
 	}
 
 	for _, q := range []struct {

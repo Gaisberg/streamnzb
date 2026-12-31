@@ -76,6 +76,8 @@ streamnzb-host:/<stream token>  /mnt/streamnzb  nfs  ro,vers=3,tcp,port=2049,mou
 
 Notes on the options:
 
+- `ro` — right for a player. The host Radarr or Sonarr runs on needs `rw`, or
+  they cannot create folders and import.
 - `vers=3,tcp` — the export speaks NFSv3 over TCP only.
 - `port=` and `mountport=` — both must name the export's port.
 - `nolock` — there is no lock manager, and nothing to lock.
@@ -181,9 +183,9 @@ No media is ever written, moved or copied — there is none to move.
   and leaves `library/`, so nothing is listed twice. Point Plex at it only if
   you want your Stremio plays in Plex too.
 - **Only validated releases appear.** A row has to be `good` in the Library;
-  an alias to a row the [freshness sweep](database.md) marked `bad` because
-  its articles expired leaves the listing within thirty seconds, and the *arr
-  sees a missing file to replace.
+  an alias to a row marked `bad` because its articles are gone leaves the
+  listing within thirty seconds, and the *arr sees a missing file. That takes
+  [two checks, hours apart](sonarr-radarr.md#when-a-release-is-taken-down).
 - **File sizes are the media file's exact size.** A row stored before that
   was recorded is measured the first time a client looks the file up, which
   costs one open, and the size is written back to the row.
@@ -245,8 +247,8 @@ each under the mounting stream's connection cap.
 
 A stream that fails mid-read — a provider dropped, articles gone — is closed
 and the read answered with an I/O error; the next read on that file opens it
-afresh. If the release itself is gone the freshness sweep marks it bad and
-the file leaves the listing.
+afresh. If the articles are gone, the release is checked again hours later,
+and the file leaves the listing [if they still are](sonarr-radarr.md#when-a-release-is-taken-down).
 
 ## Security
 
@@ -271,8 +273,9 @@ That is adequate on a network you control and not elsewhere:
 
 ## What it deliberately does not do
 
-- **Write.** Nothing can be added, renamed or deleted through the mount. The
-  library is populated by playing, or by preloading, through StreamNZB.
+- **Take media in.** Files can be renamed and deleted through the mount, but no
+  media can be written to it. The library is filled by the download client
+  API, by playing and by preloading.
 - **NFSv4.** A large protocol with nothing to offer this export. The
   portmapper answers for nothing but this export's two programs.
 - **Search.** A file is a release already in the library. Browsing the
@@ -296,9 +299,9 @@ That is adequate on a network you control and not elsewhere:
   The NFS Export card says whether it is listening.
 - **`Stale file handle`** — the stream's token was regenerated, or the
   stream was deleted. Remount with the current token.
-- **A file is listed but will not play** — the release has gone bad since
-  the listing was cached. The sweep marks it within the hour; `streamnzb.log`
-  has the read error under `NFS read failed`.
+- **A file is listed but will not play** — its articles may be gone. The file
+  stays listed until a second check, at least six hours later, confirms it;
+  `streamnzb.log` has the read error under `NFS read failed`.
 - **Plex is downloading everything** — one of the analysis tasks in the
   table above is still on. The dashboard shows the mount's stream reading at
   full speed with nobody watching.
