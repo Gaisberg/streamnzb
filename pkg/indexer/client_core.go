@@ -372,7 +372,11 @@ func (c *ClientCore) CheckThrottled(displayName string, now time.Time) error {
 		return nil
 	}
 	c.reportDegraded(health.ReasonThrottled, "indexer asked us to back off")
-	return fmt.Errorf("%s is in a rate-limit cooldown for another %s: %w", displayName, until.Sub(now).Round(time.Second), ErrRateLimited)
+	return &UpstreamError{
+		StatusCode: http.StatusTooManyRequests,
+		RetryAfter: until.Sub(now),
+		Err:        fmt.Errorf("%s is in a rate-limit cooldown for another %s: %w", displayName, until.Sub(now).Round(time.Second), ErrRateLimited),
+	}
 }
 
 // reportDegraded records a self-healing limit against this indexer's health.

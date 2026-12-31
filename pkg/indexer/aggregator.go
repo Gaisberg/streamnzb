@@ -186,6 +186,9 @@ func ShouldSkipIndexerForRequest(req SearchRequest, overrides *config.IndexerSea
 }
 
 func (a *Aggregator) Search(ctx context.Context, req SearchRequest) (*SearchResponse, error) {
+	if req.Passthrough != nil {
+		return a.searchPassthrough(ctx, req)
+	}
 	if strings.EqualFold(strings.TrimSpace(req.IndexerMode), "failover") {
 		return a.searchWithFailover(ctx, req)
 	}
@@ -218,41 +221,14 @@ func (a *Aggregator) searchCombined(ctx context.Context, req SearchRequest) (*Se
 		allItems = append(allItems, items...)
 	}
 
-	seenGUID := make(map[string]bool)
-	seenLink := make(map[string]bool)
-	seenTitleSize := make(map[string]bool)
+	seen := make(map[string]bool)
 	uniqueItems := []Item{}
-
 	for _, item := range allItems {
-
-		normalizedTitle := release.NormalizeTitleForDedup(item.Title)
-
-		if item.GUID != "" {
-			if seenGUID[item.GUID] {
+		if key := dedupKey(&item); key != "" {
+			if seen[key] {
 				continue
 			}
-			seenGUID[item.GUID] = true
-			uniqueItems = append(uniqueItems, item)
-			continue
-		}
-
-		if item.Link != "" {
-
-			normalizedLink := normalizeURL(item.Link)
-			if seenLink[normalizedLink] {
-				continue
-			}
-			seenLink[normalizedLink] = true
-			uniqueItems = append(uniqueItems, item)
-			continue
-		}
-
-		titleSizeKey := fmt.Sprintf("%s:%d", normalizedTitle, item.Size)
-		if item.Size > 0 && seenTitleSize[titleSizeKey] {
-			continue
-		}
-		if item.Size > 0 {
-			seenTitleSize[titleSizeKey] = true
+			seen[key] = true
 		}
 		uniqueItems = append(uniqueItems, item)
 	}
@@ -330,6 +306,23 @@ func (a *Aggregator) searchWithFailover(ctx context.Context, req SearchRequest) 
 }
 
 func searchItemsForIndexer(ctx context.Context, idx Indexer, req SearchRequest) ([]Item, error) {
+	resp, err := searchIndexer(ctx, idx, req)
+	if errors.Is(err, errIndexerBlocked) {
+		return []Item{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		return []Item{}, nil
+	}
+	return resp.Channel.Items, nil
+}
+
+// searchIndexer asks one member of the fan-out. A nil response without an
+// error means its settings exclude it from this request; an indexer sitting out
+// on rejected credentials yields errIndexerBlocked.
+func searchIndexer(ctx context.Context, idx Indexer, req SearchRequest) (*SearchResponse, error) {
 	var indexerOverrides *config.IndexerSearchConfig
 	if req.EffectiveByIndexer != nil {
 		indexerOverrides = req.EffectiveByIndexer[idx.Name()]
@@ -347,7 +340,7 @@ func searchItemsForIndexer(ctx context.Context, idx Indexer, req SearchRequest) 
 			"is_id", isIDOnlySearch(reqCopy),
 			"is_text", isTextSearch(reqCopy),
 		)
-		return []Item{}, nil
+		return nil, nil
 	}
 	// A blocked indexer is one whose credentials the server rejected. Asking it
 	// again on every search cannot produce results and only burns a request, so
@@ -355,25 +348,45 @@ func searchItemsForIndexer(ctx context.Context, idx Indexer, req SearchRequest) 
 	if health.Global().Blocked(health.KindIndexer, idx.Name()) {
 		logger.Debug("Indexer skipped: blocked by health state",
 			"stream", reqCopy.StreamLabel, "request", reqCopy.RequestLabel, "indexer", idx.Name())
-		return []Item{}, nil
+		return nil, errIndexerBlocked
 	}
 	resp, err := idx.Search(ctx, reqCopy)
 	ReportHealth(idx.Name(), err)
-	if err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return []Item{}, nil
-	}
-	return resp.Channel.Items, nil
+	return resp, err
 }
 
+// dedupKey identifies a release within a merged result set: by guid, else by
+// download link, else by title and size. "" means it cannot be told apart from
+// another, and is kept.
+func dedupKey(item *Item) string {
+	if item.GUID != "" {
+		return "guid:" + item.GUID
+	}
+	if item.Link != "" {
+		return "link:" + normalizeURL(item.Link)
+	}
+	if item.Size > 0 {
+		return fmt.Sprintf("title:%s:%d", release.NormalizeTitleForDedup(item.Title), item.Size)
+	}
+	return ""
+}
+
+// normalizeURL reduces a download link to what identifies the release. The
+// query stays — for a t=get link it is the only part that differs between
+// releases — minus the credentials, which say who is asking.
 func normalizeURL(rawURL string) string {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
 		return strings.ToLower(strings.TrimSpace(rawURL))
 	}
 
-	normalized := fmt.Sprintf("%s://%s%s", parsed.Scheme, parsed.Host, parsed.Path)
-	return strings.ToLower(strings.TrimSpace(normalized))
+	normalized := strings.ToLower(fmt.Sprintf("%s://%s%s", parsed.Scheme, parsed.Host, parsed.Path))
+	query := parsed.Query()
+	for _, name := range []string{"apikey", "api_key", "r", "i"} {
+		query.Del(name)
+	}
+	if encoded := query.Encode(); encoded != "" {
+		normalized += "?" + encoded
+	}
+	return normalized
 }

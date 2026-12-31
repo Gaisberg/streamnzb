@@ -359,7 +359,7 @@ func TestUnknownFunctionReportsNoSuchFunction(t *testing.T) {
 	up := newUpstream(t)
 	srv := testEndpoint(t, up, nil)
 
-	rec := do(t, srv, APIPath+"?t=details&apikey="+testToken)
+	rec := do(t, srv, APIPath+"?t=register&apikey="+testToken)
 	var doc errorDocument
 	if err := xml.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
 		t.Fatalf("error is not valid XML: %v", err)

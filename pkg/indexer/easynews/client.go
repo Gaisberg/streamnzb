@@ -233,7 +233,12 @@ func (c *Client) Search(ctx context.Context, req indexer.SearchRequest) (*indexe
 			"indexer", c.name,
 			"reason", "no text query",
 		)
-		return &indexer.SearchResponse{Channel: indexer.Channel{Items: []indexer.Item{}}}, nil
+		return &indexer.SearchResponse{Channel: indexer.Channel{Items: []indexer.Item{}}, Skipped: true}, nil
+	}
+	if req.Passthrough != nil && req.Passthrough.Offset > 0 {
+		// A proxied query gets every result on its first page. Repeating them
+		// on the next ones would keep the caller paging forever.
+		return &indexer.SearchResponse{Channel: indexer.Channel{Items: []indexer.Item{}}, Skipped: true}, nil
 	}
 	if err := c.checkAPILimit(); err != nil {
 		return nil, err
@@ -314,9 +319,8 @@ func (c *Client) Search(ctx context.Context, req indexer.SearchRequest) (*indexe
 
 // searchResultLimit is how many accepted results a stream search wants, 0 for
 // the indexer maximum. The per-indexer setting wins, as it does for newznab. A
-// proxied Newznab query gets everything: that endpoint re-sorts the merged
-// results by date and applies the caller's limit itself, so trimming here by
-// relevance would change which releases survive.
+// proxied Newznab query gets everything at once, since there is no second page
+// to find the rest on.
 func searchResultLimit(req indexer.SearchRequest) int {
 	if req.Passthrough != nil {
 		return 0

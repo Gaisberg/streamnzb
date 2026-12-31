@@ -37,14 +37,17 @@ const (
 	jsonMediaType = "application/json; charset=utf-8"
 )
 
-// Newznab API error codes. Only the ones this endpoint can actually produce
-// are listed.
+// Newznab API error codes: the ones this endpoint produces or recognizes from
+// an indexer.
 const (
 	errIncorrectCredentials = 100
 	errMissingParameter     = 200
 	errIncorrectParameter   = 201
 	errNoSuchFunction       = 202
+	errFunctionUnavailable  = 203
 	errNoSuchItem           = 300
+	errRequestLimit         = 500
+	errDownloadLimit        = 501
 	errUnknownError         = 900
 )
 
@@ -113,6 +116,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.handleCaps(w, r)
 	case "search", "tvsearch", "tv-search", "movie", "movie-search", "music", "book":
 		s.handleSearch(w, r, normalizeFunction(function))
+	case "details", "getnfo", "comments":
+		s.handleItem(w, r, function)
+	case "nfo", "info":
+		s.handleItem(w, r, "getnfo")
 	case "get", "getnzb", "nzb":
 		s.handleGet(w, r, s.currentIndexer())
 	default:

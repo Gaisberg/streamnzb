@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -249,6 +250,18 @@ func (c *CachedIndexer) Search(ctx context.Context, req SearchRequest) (*SearchR
 
 func (c *CachedIndexer) DownloadNZB(ctx context.Context, nzbURL string) ([]byte, error) {
 	return c.underlying.DownloadNZB(ctx, nzbURL)
+}
+
+func (c *CachedIndexer) FetchNZB(ctx context.Context, nzbURL string) (*NZBDownload, error) {
+	return FetchNZB(ctx, c.underlying, nzbURL)
+}
+
+func (c *CachedIndexer) QueryItem(ctx context.Context, function, id string, params url.Values) (*ItemResponse, error) {
+	querier, ok := c.underlying.(ItemQuerier)
+	if !ok {
+		return nil, ErrFunctionUnsupported
+	}
+	return querier.QueryItem(ctx, function, id, params)
 }
 
 func (c *CachedIndexer) Ping(ctx context.Context) error {

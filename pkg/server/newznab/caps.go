@@ -70,35 +70,20 @@ type capsSubcat struct {
 	Name string `xml:"name,attr"`
 }
 
-// forwardableParams are the Newznab search parameters this endpoint passes on
-// to indexers. A parameter an indexer accepts but we would drop has no place
-// in our caps: advertising it would promise filtering that never happens.
-var forwardableParams = map[string]bool{
-	"q":        true,
-	"cat":      true,
-	"season":   true,
-	"ep":       true,
-	"imdbid":   true,
-	"tmdbid":   true,
-	"tvdbid":   true,
-	"tvmazeid": true,
-	"traktid":  true,
-	"rid":      true,
-	"genre":    true,
-	"year":     true,
-	"maxage":   true,
-	"minage":   true,
-	"minsize":  true,
-	"maxsize":  true,
-	"group":    true,
-	"author":   true,
-	"title":    true,
-	"artist":   true,
-	"album":    true,
-	"label":    true,
-	"track":    true,
-	"attrs":    true,
-	"extended": true,
+// controlParams are the parameters this endpoint answers for itself: who is
+// asking, for which function, in what format and which page. Everything else is
+// the indexers' business and is forwarded, known here or not. They are left out
+// of the published caps too, bar the paging ones every function lists anyway.
+var controlParams = map[string]bool{
+	"t":        true,
+	"apikey":   true,
+	"api_key":  true,
+	"i":        true, // user id and RSS token, the older credential pair
+	"r":        true,
+	"o":        true,
+	"callback": true,
+	"limit":    true,
+	"offset":   true,
 }
 
 // Base parameters per function: what the endpoint honours regardless of what
@@ -139,7 +124,7 @@ func supportedParams(base []string, published map[string]bool, fallback []string
 	}
 	extra := make([]string, 0, len(published))
 	for name := range published {
-		if forwardableParams[name] && !seen[name] {
+		if !controlParams[name] && !seen[name] {
 			extra = append(extra, name)
 		}
 	}

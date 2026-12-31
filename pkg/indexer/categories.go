@@ -159,9 +159,9 @@ type mergedCategory struct {
 // MergeCaps folds per-indexer capability documents into the one capability set
 // an aggregating endpoint can honestly advertise: a category is offered when
 // any indexer carries it, a search function when any indexer implements it, a
-// parameter when any indexer accepts it. Limits and retention take the best
-// value on offer, because a fan-out is only as constrained as its widest
-// member. When nothing published caps — no indexers, or none that answer
+// parameter when any indexer accepts it. Retention takes the best
+// value on offer. The page size takes the smallest maximum: a caller moves its
+// offset by it, and an indexer serving shorter pages would skip results. When nothing published caps — no indexers, or none that answer
 // t=caps — the standard tree is advertised so clients still have categories to
 // map against.
 func MergeCaps(perIndexer map[string]*Caps) *Caps {
@@ -252,7 +252,7 @@ func MergeCaps(perIndexer map[string]*Caps) *Caps {
 		merged.Searching.MovieSearchSupportedParams = mergeParams(merged.Searching.MovieSearchSupportedParams, caps.Searching.MovieSearchSupportedParams)
 		merged.Searching.AudioSearchSupportedParams = mergeParams(merged.Searching.AudioSearchSupportedParams, caps.Searching.AudioSearchSupportedParams)
 		merged.Searching.BookSearchSupportedParams = mergeParams(merged.Searching.BookSearchSupportedParams, caps.Searching.BookSearchSupportedParams)
-		if caps.Limits.Max > merged.Limits.Max {
+		if caps.Limits.Max > 0 && (merged.Limits.Max == 0 || caps.Limits.Max < merged.Limits.Max) {
 			merged.Limits.Max = caps.Limits.Max
 		}
 		if caps.Limits.Default > merged.Limits.Default {

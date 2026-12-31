@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -22,6 +23,9 @@ type grabRef struct {
 	Indexer string `json:"i"`
 	URL     string `json:"u"`
 	Title   string `json:"t,omitempty"`
+	// ID is the indexer's own id for the release, for the functions that take
+	// one instead of a URL.
+	ID string `json:"g,omitempty"`
 }
 
 var errBadGrabRef = errors.New("newznab: malformed download reference")
@@ -111,23 +115,51 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, idx indexer.I
 		return
 	}
 
-	data, err := source.DownloadNZB(r.Context(), ref.URL)
+	download, err := indexer.FetchNZB(r.Context(), source, ref.URL)
 	if err != nil {
 		logger.Warn("Newznab grab failed", "indexer", ref.Indexer, "title", ref.Title, "err", err)
-		s.writeError(w, r, http.StatusBadGateway, errUnknownError, "NZB download failed")
+		s.writeFailure(w, r, classifyFailure(err, grabRequest))
 		return
 	}
+	data := download.Data
 	logger.Info("Newznab grab", "indexer", ref.Indexer, "title", ref.Title, "bytes", len(data))
 
-	w.Header().Set("Content-Type", "application/x-nzb")
+	relayGrabHeaders(w.Header(), download.Header, newRedactor(s.currentConfig()))
+	w.Header().Set("Content-Type", nzbMediaType)
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", nzbFilename(ref.Title)))
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", nzbFilename(firstNonEmpty(attachmentName(download.Header), ref.Title))))
 	if r.Method == http.MethodHead {
 		return
 	}
 	if _, err := w.Write(data); err != nil {
 		logger.Debug("Newznab grab write failed", "indexer", ref.Indexer, "err", err)
 	}
+}
+
+// relayGrabHeaders copies the X-DNZB-* headers an indexer describes a release
+// with, which download clients read for its name, category and links. A link
+// that carries the indexer account's credentials stays behind.
+func relayGrabHeaders(dst, src http.Header, redact redactor) {
+	for name, values := range src {
+		if !strings.HasPrefix(name, "X-Dnzb-") {
+			continue
+		}
+		for _, value := range values {
+			if redact.text(value) != value || (strings.Contains(value, "://") && redact.exposes(value)) {
+				continue
+			}
+			dst.Add(name, value)
+		}
+	}
+}
+
+// attachmentName is the file name the indexer gave the NZB, "" without one.
+func attachmentName(h http.Header) string {
+	_, params, err := mime.ParseMediaType(h.Get("Content-Disposition"))
+	if err != nil {
+		return ""
+	}
+	return params["filename"]
 }
 
 // nzbFilename renders a release title as a safe attachment filename.
@@ -156,20 +188,24 @@ func nzbFilename(title string) string {
 // were tagged with.
 func findIndexer(idx indexer.Indexer, name string) indexer.Indexer {
 	name = strings.TrimSpace(name)
-	if idx == nil || name == "" {
+	if name == "" {
 		return nil
 	}
-	agg, ok := idx.(*indexer.Aggregator)
-	if !ok {
-		if strings.EqualFold(idx.Name(), name) {
-			return idx
-		}
-		return nil
-	}
-	for _, candidate := range agg.GetIndexers() {
+	for _, candidate := range indexersOf(idx) {
 		if strings.EqualFold(candidate.Name(), name) {
 			return candidate
 		}
 	}
 	return nil
+}
+
+// indexersOf lists the members of the fan-out.
+func indexersOf(idx indexer.Indexer) []indexer.Indexer {
+	if idx == nil {
+		return nil
+	}
+	if agg, ok := idx.(*indexer.Aggregator); ok {
+		return agg.GetIndexers()
+	}
+	return []indexer.Indexer{idx}
 }

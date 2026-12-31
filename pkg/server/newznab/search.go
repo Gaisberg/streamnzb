@@ -51,10 +51,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, function s
 		effectiveCat = defaultCategories[function]
 	}
 
-	forwarded := forwardedParams(query)
-	if offset > 0 {
-		forwarded.Set("offset", strconv.Itoa(offset))
-	}
+	passthrough := &indexer.PassthroughQuery{Function: function, Params: forwardedParams(query), Offset: offset}
 
 	text := strings.TrimSpace(query.Get("q"))
 	season := strings.TrimSpace(query.Get("season"))
@@ -63,7 +60,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, function s
 	// is a plain listing (an RSS sync), and calling that an id search would
 	// drop every indexer whose id search is switched off.
 	searchMode := "text"
-	if text == "" && carriesSearchID(query) {
+	if text == "" && len(passthrough.SearchIDs()) > 0 {
 		searchMode = "id"
 	}
 
@@ -84,38 +81,27 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, function s
 		EffectiveByIndexer: s.effectiveByIndexer(),
 		StreamLabel:        "newznab",
 		RequestLabel:       "newznab " + function,
-		Passthrough:        &indexer.PassthroughQuery{Function: function, Params: forwarded},
+		Passthrough:        passthrough,
 	}
 
 	idx := s.currentIndexer()
 	startedAt := time.Now()
 	var items []indexer.Item
+	total := 0
 	if idx != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), searchTimeout)
 		defer cancel()
 		resp, err := idx.Search(ctx, req)
 		if err != nil {
 			logger.Warn("Newznab search failed", "function", function, "err", err)
-			s.writeError(w, r, http.StatusBadGateway, errUnknownError, "Search failed")
+			s.writeFailure(w, r, classifyFailure(err, searchRequest))
 			return
 		}
 		if resp != nil {
 			items = resp.Channel.Items
+			total = resp.Channel.Response.Total
 		}
 	}
-
-	sortItemsByDate(items)
-	if len(items) > limit {
-		items = items[:limit]
-	}
-
-	base := s.baseURL(r)
-	result := newFeed(s.selfURL(r), base, offset)
-	result.Channel.Items = buildFeedItems(items, linkerFor(s.grabSecret(), base, s.apiKey()))
-	// Newznab's total is the size of the whole result set. A fan-out cannot
-	// know that, and overstating it makes clients page into nothing, so it
-	// reports what has actually been served up to this page.
-	result.Channel.Response.Total = offset + len(result.Channel.Items)
 
 	logger.Info("Newznab search",
 		"function", function,
@@ -126,10 +112,21 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, function s
 		"episode", episode,
 		"limit", limit,
 		"offset", offset,
-		"results", len(result.Channel.Items),
+		"results", len(items),
+		"total", total,
 		"duration_ms", time.Since(startedAt).Milliseconds(),
 	)
 
+	s.writeFeed(w, r, items, offset, total)
+}
+
+// writeFeed renders results in the format the client asked for.
+func (s *Server) writeFeed(w http.ResponseWriter, r *http.Request, items []indexer.Item, offset, total int) {
+	base := s.baseURL(r)
+	result := newFeed(s.selfURL(r), base, offset)
+	result.Channel.Limits = apiLimits(indexersOf(s.currentIndexer()))
+	result.Channel.Items = buildFeedItems(items, linkerFor(s.grabSecret(), base, s.apiKey()), newRedactor(s.currentConfig()))
+	result.Channel.Response.Total = total
 	if wantsJSON(r) {
 		writeJSON(w, http.StatusOK, result.toJSON())
 		return
@@ -137,14 +134,14 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, function s
 	writeXML(w, http.StatusOK, rssMediaType, result)
 }
 
-// forwardedParams copies the search parameters this endpoint proxies. The
-// caller's credentials, output format and paging are deliberately left behind:
-// each indexer gets its own.
+// forwardedParams copies the parameters this endpoint proxies: all of them but
+// the caller's credentials, output format and paging, since each indexer gets
+// its own.
 func forwardedParams(query url.Values) url.Values {
 	forwarded := url.Values{}
 	for key, values := range query {
 		name := strings.ToLower(strings.TrimSpace(key))
-		if !forwardableParams[name] {
+		if controlParams[name] {
 			continue
 		}
 		for _, value := range values {
@@ -155,19 +152,6 @@ func forwardedParams(query url.Values) url.Values {
 		}
 	}
 	return forwarded
-}
-
-// searchIDParams are the identifier parameters that make a query an id search.
-var searchIDParams = []string{"imdbid", "tmdbid", "tvdbid", "tvmazeid", "traktid", "rid"}
-
-// carriesSearchID reports whether the query names any content identifier.
-func carriesSearchID(query url.Values) bool {
-	for _, name := range searchIDParams {
-		if strings.TrimSpace(query.Get(name)) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // newznabClassFor is the content class a proxied query is after. A passthrough

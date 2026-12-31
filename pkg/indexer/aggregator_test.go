@@ -150,3 +150,22 @@ func TestAggregatorWeightsGrabAverageByGrabCount(t *testing.T) {
 		t.Fatalf("AvgResponseMS = %v, want 190", u.AvgResponseMS)
 	}
 }
+
+// A t=get link names its release only in the query, so results without a guid
+// must not be deduped on the path alone.
+func TestAggregatorKeepsGuidlessResultsWithDistinctQueries(t *testing.T) {
+	source := &testIndexer{name: "source", searchFn: func(SearchRequest) (*SearchResponse, error) {
+		return &SearchResponse{Channel: Channel{Items: []Item{
+			{Title: "one", Link: "https://idx.test/api?t=get&id=1&apikey=k"},
+			{Title: "two", Link: "https://idx.test/api?t=get&id=2&apikey=k"},
+			{Title: "two again", Link: "https://IDX.test/api?apikey=other&id=2&t=get"},
+		}}}, nil
+	}}
+	resp, err := NewAggregator(source).Search(context.Background(), SearchRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(resp.Channel.Items); got != 2 {
+		t.Errorf("items = %d, want 2", got)
+	}
+}

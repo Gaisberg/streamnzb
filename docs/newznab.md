@@ -45,8 +45,8 @@ Every enabled indexer answers. Per-stream indexer selections do not apply here �
 `t=caps` is assembled from the capabilities StreamNZB fetched from each configured indexer, not from a fixed list:
 
 - **Categories** are the union of every indexer's categories. Ids that belong to the Newznab standard tree are named from it, so a merged tree reads the same regardless of which indexers are configured; non-standard ids an indexer publishes are carried through under their own names. A subcategory published without its parent is filed under the parent it belongs to.
-- **Search functions** (`search`, `tv-search`, `movie-search`, `audio-search`, `book-search`) are available when any indexer offers them, and their `supportedParams` are the union of what the indexers accept — narrowed to the parameters this endpoint actually forwards, so nothing is advertised that would be silently dropped.
-- **Limits** take the largest page size on offer, and **retention** the longest.
+- **Search functions** (`search`, `tv-search`, `movie-search`, `audio-search`, `book-search`) are available when any indexer offers them, and their `supportedParams` are the union of what the indexers accept — minus the few this endpoint answers for itself (credentials, output format, paging).
+- **Limits** take the smallest maximum page size among the indexers, so that all of them can fill a page, and **retention** the longest.
 - When no indexer published caps at all — none configured, or none that answered `t=caps` — the full Newznab standard category tree is advertised so clients still have something to map categories against.
 
 Refreshing capabilities in **Sources → Indexers** also refreshes what this endpoint reports.
@@ -61,21 +61,30 @@ Refreshing capabilities in **Sources → Indexers** also refreshes what this end
 | `movie` | `q`, `imdbid`, `tmdbid` |
 | `music`, `book` | Forwarded as-is; useful only if an indexer serves those categories |
 | `get` | Downloads the NZB behind a result |
+| `details` | One release with everything its indexer knows about it, languages and subtitles included where the indexer lists them |
+| `getnfo` | The release's NFO; `raw=1` returns the bare text. `nfo` and `info` are accepted too |
+| `comments` | The release's comments |
 
-`o=json` is honoured for search results. Capabilities are always XML — no client reads them any other way.
+The last three take an `id`: either the one in a result's download link, or the indexer's own guid. A guid does not say whose it is, so that form asks every indexer and costs each of them an API hit. Whether they work at all is up to the indexer; one without the function answers "Function not supported by the indexer". Easynews has none of them.
+
+`o=json` is honoured for search results and `details`, and passed on to the indexer for `getnfo` and `comments`. Capabilities are always XML — no client reads them any other way.
 
 ## Behavior
 
-- **Queries are forwarded verbatim.** The function and parameters a client sends reach each indexer unchanged, including `season`/`ep` on a text `tvsearch`. This is deliberately different from how the stream pipeline builds indexer queries: a Newznab client parses release titles itself and expects to see what it asked for.
-- **Results are merged and deduped, not ranked.** Nothing here filters by quality, validates articles or scores releases — that machinery serves playback. The feed is what the indexers returned, deduped across them and ordered newest first.
-- **Ids are forwarded, never translated.** The caps advertise whichever id parameters your indexers publish, so an indexer claiming `rid` (TVRage) or `tvmazeid` makes that id appear on the endpoint too — StreamNZB itself only models IMDb, TVDB and TMDB and cannot convert one id into another. Each indexer is only sent an id its own caps claim: an indexer given an id it does not understand does not fail, it ignores the parameter and answers with its latest listing, which would reach you as results you never asked for. A query that also carries text is always forwarded, since the text search still means what it says.
+- **Queries are forwarded verbatim.** The function and parameters a client sends reach each indexer unchanged, including `season`/`ep` on a text `tvsearch` and parameters StreamNZB has never heard of (`language`, `sort`, …). Only credentials and output format are replaced, and parameters fixed in an indexer's configured URL cannot be overridden, categories aside. Whether an indexer honours a parameter is up to it: one that ignores `language` answers unfiltered. This is deliberately different from how the stream pipeline builds indexer queries: a Newznab client parses release titles itself and expects to see what it asked for.
+- **Results are merged and deduped, not ranked.** Nothing here filters by quality, validates articles or scores releases — that machinery serves playback. The feed is what the indexers returned, merged newest first, or in the indexers' own order when the client sent `sort`. Results are deduped by guid, so the same release listed by two indexers under different guids appears twice.
+- **Results keep what the indexer said about them:** every attribute, all categories, author, source and guid. A guid that is a link containing the account's API key is replaced by a stable id, so clients still recognize a release they have seen. Your API keys are also cut out of descriptions and other text.
+- **Listings can be up to 10 minutes old.** Identical queries within that time are answered from the same cache searches use, RSS polling included.
+- **Ids are forwarded, never translated.** The caps advertise whichever id parameters your indexers publish, so an indexer claiming `rid` (TVRage) or `tvmazeid` makes that id appear on the endpoint too — StreamNZB itself only models IMDb, TVDB and TMDB and cannot convert one id into another. A query with ids and no text only goes to indexers whose caps claim at least one of those ids: an indexer given an id it does not understand does not fail, it ignores the parameter and answers with its latest listing, which would reach you as results you never asked for. A query that also carries text is always forwarded, since the text search still means what it says.
 - **Per-indexer switches still apply.** An indexer with id search disabled is not asked an id search, one with text search disabled is not asked a text search, and content scope (anime / non-anime) is honoured — a query naming category 5070 counts as anime. A query with neither text nor ids is a listing and goes to every indexer.
-- **Download links point back at StreamNZB.** Each result's `link` and `enclosure` are rewritten to a `t=get` URL on this endpoint, with the origin sealed inside an encrypted id. Your indexers' own API keys are never handed to the client. Grabs are fetched through the indexer that published the release, so its daily download budget and grab User-Agent still apply.
+- **Download links point back at StreamNZB.** Each result's `link` and `enclosure` are rewritten to a `t=get` URL on this endpoint, with the origin sealed inside an encrypted id. Your indexers' own API keys are never handed to the client. Grabs are fetched through the indexer that published the release, so its daily download budget and grab User-Agent still apply. The indexer's file name and `X-DNZB-*` headers are passed on, except links containing its credentials.
 - **Rotating the admin token invalidates outstanding download links.** The sealing key is derived from it. Clients simply re-search; nothing else is affected.
-- **`total` is best effort.** A fan-out cannot know the size of the whole result set, so the response reports what has actually been served up to that page rather than a number that would make clients page into nothing.
+- **`limit` and `offset` apply to each indexer.** Every indexer is asked for the same page and everything it answers is returned, so with three indexers `limit=100` can bring 300 results. Nothing is cut, since the next page would not bring it back. A page costs each indexer one API hit. Clients should move `offset` by the limit they asked for, not by the number of results they got. Order is newest first within a page, not across pages. Easynews has no pages here: all of its results come with the first one.
+- **`total` is an estimate.** It adds up what the indexers report, duplicates included.
+- **Failures are reported, not hidden.** When every indexer asked fails, the client gets an error instead of an empty feed: 429 with `Retry-After` when they are rate limited or out of quota, 400 when none of them has the function, 503 when they are down for maintenance, 502 otherwise. If at least one answers, its results are served and the failures are only logged. A failed grab likewise answers 404 or 410 when the release is gone and 429 when the download limit is reached.
+- **Usage is reported** in the feed's `newznab:apilimits` element, summed over the indexers. A maximum is only given when every indexer has a limit.
 
 ## Limits
 
 - The endpoint searches; it does not download media. A client that grabs a release still needs a download client of its own — point it at [SABnzbd or NZBGet backed by the NNTP proxy](nntp-proxy.md) to keep everything in one place.
-- Paging past the first page is approximate: `offset` is forwarded to every indexer, and each answers it independently.
 - Indexer API-hit and download budgets are shared with the addon. A client that searches aggressively spends the same quota playback does; the **Indexers** card on the dashboard shows what is left.

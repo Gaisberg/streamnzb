@@ -1,15 +1,15 @@
 package newznab
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 
 	"streamnzb/pkg/core/logger"
 	"streamnzb/pkg/indexer"
-	"streamnzb/pkg/release"
 )
 
 // Newznab namespaces. Go's encoder has no notion of an output prefix, so the
@@ -35,6 +35,7 @@ type feedChannel struct {
 	Description string        `xml:"description"`
 	Link        string        `xml:"link"`
 	Language    string        `xml:"language,omitempty"`
+	Limits      *feedLimits   `xml:"newznab:apilimits,omitempty"`
 	Response    feedResponse  `xml:"newznab:response"`
 	Items       []feedItem    `xml:"item"`
 }
@@ -50,16 +51,32 @@ type feedResponse struct {
 	Total  int `xml:"total,attr"`
 }
 
+// feedLimits is the account usage element nZEDb-style indexers put in every
+// feed. The maxima are strings so that an unlimited one can be left out.
+type feedLimits struct {
+	APICurrent  string `xml:"apicurrent,attr"`
+	APIMax      string `xml:"apimax,attr,omitempty"`
+	GrabCurrent string `xml:"grabcurrent,attr"`
+	GrabMax     string `xml:"grabmax,attr,omitempty"`
+}
+
 type feedItem struct {
 	Title       string        `xml:"title"`
 	GUID        feedGUID      `xml:"guid"`
 	Link        string        `xml:"link"`
 	Comments    string        `xml:"comments,omitempty"`
 	PubDate     string        `xml:"pubDate,omitempty"`
-	Category    string        `xml:"category,omitempty"`
+	Categories  []string      `xml:"category"`
+	Author      string        `xml:"author,omitempty"`
+	Source      *feedSource   `xml:"source,omitempty"`
 	Description string        `xml:"description,omitempty"`
 	Enclosure   feedEnclosure `xml:"enclosure"`
 	Attrs       []feedAttr    `xml:"newznab:attr"`
+}
+
+type feedSource struct {
+	URL  string `xml:"url,attr"`
+	Name string `xml:",chardata"`
 }
 
 type feedGUID struct {
@@ -107,9 +124,10 @@ func newFeed(selfURL, siteURL string, offset int) *feed {
 type itemLinker func(item *indexer.Item) string
 
 // buildFeedItems rewrites aggregated results into feed items. Every download
-// URL is replaced by one of ours, and the source attributes are carried
-// through untouched so clients keep the metadata their parsers rely on.
-func buildFeedItems(items []indexer.Item, link itemLinker) []feedItem {
+// URL is replaced by one of ours, and everything else is carried through as the
+// indexer wrote it, minus its credentials, so clients keep the metadata their
+// parsers rely on.
+func buildFeedItems(items []indexer.Item, link itemLinker, redact redactor) []feedItem {
 	out := make([]feedItem, 0, len(items))
 	for i := range items {
 		item := &items[i]
@@ -123,21 +141,25 @@ func buildFeedItems(items []indexer.Item, link itemLinker) []feedItem {
 		}
 		converted := feedItem{
 			Title:       item.Title,
-			GUID:        feedGUID{IsPermaLink: "false", Value: guidFor(item, downloadURL)},
+			GUID:        guidFor(item, redact),
 			Link:        downloadURL,
-			Comments:    item.ReleaseDetailsURL(),
+			Comments:    detailsLink(item, redact),
 			PubDate:     item.PubDate,
-			Category:    item.Category,
-			Description: item.Description,
+			Categories:  item.Categories,
+			Author:      redact.text(item.Author),
+			Description: redact.text(item.Description),
 			Enclosure:   feedEnclosure{URL: downloadURL, Length: size, Type: nzbMediaType},
 			Attrs:       make([]feedAttr, 0, len(item.Attributes)+1),
+		}
+		if item.Source != nil {
+			converted.Source = &feedSource{URL: redact.link(item.Source.URL), Name: redact.text(item.Source.Name)}
 		}
 		hasSize := false
 		for _, attr := range item.Attributes {
 			if strings.EqualFold(attr.Name, "size") {
 				hasSize = true
 			}
-			converted.Attrs = append(converted.Attrs, feedAttr{Name: attr.Name, Value: attr.Value})
+			converted.Attrs = append(converted.Attrs, feedAttr{Name: attr.Name, Value: redact.text(attr.Value)})
 		}
 		if !hasSize && size > 0 {
 			converted.Attrs = append(converted.Attrs, feedAttr{Name: "size", Value: strconv.FormatInt(size, 10)})
@@ -147,28 +169,37 @@ func buildFeedItems(items []indexer.Item, link itemLinker) []feedItem {
 	return out
 }
 
-// guidFor keeps the indexer's own guid when it is an opaque id, and falls back
-// to the download URL. A guid that is a link to the source would leak that
-// indexer's API key, so those are replaced.
-func guidFor(item *indexer.Item, downloadURL string) string {
-	guid := strings.TrimSpace(item.GUID)
-	if guid != "" && !strings.Contains(guid, "://") {
-		return guid
+// detailsLink is the release's page on the indexer's site: its comments link,
+// or the guid where that one would expose the account.
+func detailsLink(item *indexer.Item, redact redactor) string {
+	if link := redact.link(item.ReleaseDetailsURL()); link != "" {
+		return link
 	}
-	return downloadURL
+	if strings.Contains(item.GUID, "://") {
+		return redact.link(item.GUID)
+	}
+	return ""
 }
 
-// sortItemsByDate orders a merged result set newest first. The aggregator
-// sorts by size because that is what ranking wants; a feed is read as a
-// chronological listing.
-func sortItemsByDate(items []indexer.Item) {
-	dates := make([]int64, len(items))
-	for i := range items {
-		if t, ok := release.ParseDate(items[i].PubDate); ok {
-			dates[i] = t.Unix()
-		}
+// guidFor keeps the indexer's own guid. Clients recognize a release they have
+// seen by it, so a guid that has to be replaced — because it is missing, or a
+// link carrying the indexer account's credentials — gets a stand-in that is the
+// same on every request, unlike the sealed download URL.
+func guidFor(item *indexer.Item, redact redactor) feedGUID {
+	guid := strings.TrimSpace(item.GUID)
+	isLink := strings.Contains(guid, "://")
+	switch {
+	case guid != "" && !isLink && redact.text(guid) == guid:
+		return feedGUID{IsPermaLink: "false", Value: guid}
+	case isLink && !redact.exposes(guid):
+		return feedGUID{IsPermaLink: "true", Value: guid}
 	}
-	sort.SliceStable(items, func(i, j int) bool { return dates[i] > dates[j] })
+	name := ""
+	if item.SourceIndexer != nil {
+		name = item.SourceIndexer.Name()
+	}
+	sum := sha256.Sum256([]byte(name + "\x00" + firstNonEmpty(guid, item.Link)))
+	return feedGUID{IsPermaLink: "false", Value: hex.EncodeToString(sum[:16])}
 }
 
 // jsonFeed mirrors the RSS document in the "@attributes" shape Newznab's
@@ -179,12 +210,13 @@ type jsonFeed struct {
 }
 
 type jsonChannel struct {
-	Title       string         `json:"title"`
-	Description string         `json:"description"`
-	Link        string         `json:"link"`
-	Language    string         `json:"language,omitempty"`
-	Response    jsonAttributes `json:"response"`
-	Items       []jsonItem     `json:"item"`
+	Title       string          `json:"title"`
+	Description string          `json:"description"`
+	Link        string          `json:"link"`
+	Language    string          `json:"language,omitempty"`
+	Limits      *jsonAttributes `json:"apilimits,omitempty"`
+	Response    jsonAttributes  `json:"response"`
+	Items       []jsonItem      `json:"item"`
 }
 
 type jsonItem struct {
@@ -193,10 +225,17 @@ type jsonItem struct {
 	Link        string           `json:"link"`
 	Comments    string           `json:"comments,omitempty"`
 	PubDate     string           `json:"pubDate,omitempty"`
-	Category    string           `json:"category,omitempty"`
+	Category    any              `json:"category,omitempty"`
+	Author      string           `json:"author,omitempty"`
+	Source      *jsonSource      `json:"source,omitempty"`
 	Description string           `json:"description,omitempty"`
 	Enclosure   jsonAttributes   `json:"enclosure"`
 	Attrs       []jsonAttributes `json:"attr"`
+}
+
+type jsonSource struct {
+	Attributes map[string]string `json:"@attributes"`
+	Name       string            `json:"#text"`
 }
 
 type jsonAttributes struct {
@@ -223,6 +262,16 @@ func (f *feed) toJSON() jsonFeed {
 		),
 		Items: make([]jsonItem, 0, len(f.Channel.Items)),
 	}}
+	if limits := f.Channel.Limits; limits != nil {
+		rendered := attributes("apicurrent", limits.APICurrent, "grabcurrent", limits.GrabCurrent)
+		if limits.APIMax != "" {
+			rendered.Attributes["apimax"] = limits.APIMax
+		}
+		if limits.GrabMax != "" {
+			rendered.Attributes["grabmax"] = limits.GrabMax
+		}
+		out.Channel.Limits = &rendered
+	}
 	for _, item := range f.Channel.Items {
 		converted := jsonItem{
 			Title:       item.Title,
@@ -230,7 +279,8 @@ func (f *feed) toJSON() jsonFeed {
 			Link:        item.Link,
 			Comments:    item.Comments,
 			PubDate:     item.PubDate,
-			Category:    item.Category,
+			Category:    jsonCategory(item.Categories),
+			Author:      item.Author,
 			Description: item.Description,
 			Enclosure: attributes(
 				"url", item.Enclosure.URL,
@@ -239,12 +289,58 @@ func (f *feed) toJSON() jsonFeed {
 			),
 			Attrs: make([]jsonAttributes, 0, len(item.Attrs)),
 		}
+		if item.Source != nil {
+			converted.Source = &jsonSource{Attributes: map[string]string{"url": item.Source.URL}, Name: item.Source.Name}
+		}
 		for _, attr := range item.Attrs {
 			converted.Attrs = append(converted.Attrs, attributes("name", attr.Name, "value", attr.Value))
 		}
 		out.Channel.Items = append(out.Channel.Items, converted)
 	}
 	return out
+}
+
+// jsonCategory follows the usual XML-to-JSON conversion: a lone element is a
+// plain value, a repeated one an array.
+func jsonCategory(categories []string) any {
+	switch len(categories) {
+	case 0:
+		return nil
+	case 1:
+		return categories[0]
+	default:
+		return categories
+	}
+}
+
+// apiLimits totals what the indexers have used and allow today. A maximum is
+// only stated when every indexer has one; nil when neither can be.
+func apiLimits(indexers []indexer.Indexer) *feedLimits {
+	var used indexer.Usage
+	apiBounded, grabBounded := len(indexers) > 0, len(indexers) > 0
+	for _, idx := range indexers {
+		usage := idx.GetUsage()
+		used.APIHitsUsed += usage.APIHitsUsed
+		used.APIHitsLimit += usage.APIHitsLimit
+		used.DownloadsUsed += usage.DownloadsUsed
+		used.DownloadsLimit += usage.DownloadsLimit
+		apiBounded = apiBounded && usage.APIHitsLimit > 0
+		grabBounded = grabBounded && usage.DownloadsLimit > 0
+	}
+	if !apiBounded && !grabBounded {
+		return nil
+	}
+	limits := &feedLimits{
+		APICurrent:  strconv.Itoa(used.APIHitsUsed),
+		GrabCurrent: strconv.Itoa(used.DownloadsUsed),
+	}
+	if apiBounded {
+		limits.APIMax = strconv.Itoa(used.APIHitsLimit)
+	}
+	if grabBounded {
+		limits.GrabMax = strconv.Itoa(used.DownloadsLimit)
+	}
+	return limits
 }
 
 // downloadURL builds the endpoint's own t=get link for a sealed reference.
@@ -274,7 +370,7 @@ func linkerFor(secret, baseURL, apiKey string) itemLinker {
 			logger.Debug("Newznab result dropped", "reason", "no resolvable download source", "title", item.Title, "indexer", name)
 			return ""
 		}
-		id, err := sealGrabRef(secret, grabRef{Indexer: name, URL: source, Title: item.Title})
+		id, err := sealGrabRef(secret, grabRef{Indexer: name, URL: source, Title: item.Title, ID: upstreamID(item)})
 		if err != nil {
 			logger.Warn("Newznab result dropped", "reason", "failed to seal download reference", "title", item.Title, "err", err)
 			return ""

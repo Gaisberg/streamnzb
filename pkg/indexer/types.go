@@ -104,6 +104,7 @@ type SearchRequest struct {
 type PassthroughQuery struct {
 	Function string
 	Params   url.Values
+	Offset   int
 }
 
 // CacheKey renders the query as a stable string for the query cache.
@@ -111,7 +112,7 @@ func (p *PassthroughQuery) CacheKey() string {
 	if p == nil {
 		return ""
 	}
-	return strings.TrimSpace(p.Function) + "?" + p.Params.Encode()
+	return strings.TrimSpace(p.Function) + "?" + p.Params.Encode() + "#" + strconv.Itoa(p.Offset)
 }
 
 type ValidationQueryProfile struct {
@@ -126,6 +127,9 @@ type SearchResponse struct {
 	// Incomplete marks a response missing part of what the indexer had (a later
 	// page failed): still worth returning, never worth caching.
 	Incomplete bool `xml:"-"`
+	// Skipped marks an empty response from a client that never asked its
+	// indexer, because the request is not one it can answer.
+	Skipped bool `xml:"-"`
 }
 
 type NewznabResponse struct {
@@ -143,7 +147,9 @@ type Item struct {
 	Link        string      `xml:"link"`
 	GUID        string      `xml:"guid"`
 	PubDate     string      `xml:"pubDate"`
-	Category    string      `xml:"category"`
+	Categories  []string    `xml:"category"`
+	Author      string      `xml:"author"`
+	Source      *ItemSource `xml:"source"`
 	Description string      `xml:"description"`
 	Comments    string      `xml:"comments"`
 	Size        int64       `xml:"size"`
@@ -159,6 +165,12 @@ type Item struct {
 	QuerySource string `xml:"-"`
 
 	Duration float64 `xml:"-"`
+}
+
+// ItemSource is the RSS <source> element: the channel an item came from.
+type ItemSource struct {
+	URL  string `xml:"url,attr"`
+	Name string `xml:",chardata"`
 }
 
 type Attribute struct {

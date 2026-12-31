@@ -124,3 +124,58 @@ func TestPassthroughSkipsFunctionsTheIndexerDoesNotOffer(t *testing.T) {
 		t.Fatalf("indexer was queried with %v, want the request skipped", *searches)
 	}
 }
+
+// What the configured URL pins is the operator's choice, not the caller's.
+func TestPassthroughCannotOverrideURLParameters(t *testing.T) {
+	var asked url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.Query()
+		fmt.Fprint(w, `<rss><channel></channel></rss>`)
+	}))
+	defer server.Close()
+	client := NewClient(config.IndexerConfig{Name: "Hydra", URL: server.URL + "/api?indexers=mine"}, nil)
+
+	if _, err := client.Search(context.Background(), passthroughRequest("search", url.Values{"q": {"x"}, "indexers": {"other"}})); err != nil {
+		t.Fatal(err)
+	}
+	if got := asked["indexers"]; len(got) != 1 || got[0] != "mine" {
+		t.Errorf("indexers = %v, want the configured one", got)
+	}
+}
+
+// An error document in place of an NZB is a refusal, whatever the status.
+func TestDownloadReportsErrorDocuments(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `<?xml version="1.0"?><error code="300" description="No such item"/>`)
+	}))
+	defer server.Close()
+	client := NewClient(config.IndexerConfig{Name: "Mock", URL: server.URL, DownloadsDay: 5}, nil)
+
+	if _, err := client.DownloadNZB(context.Background(), server.URL+"/x"); err == nil {
+		t.Fatal("DownloadNZB returned the error document as an NZB")
+	}
+	if used := client.GetUsage().DownloadsUsed; used != 0 {
+		t.Errorf("downloads used = %d, want a refused grab not charged", used)
+	}
+}
+
+// Categories in the configured URL are a default, which a caller naming its own
+// replaces.
+func TestPassthroughCategoriesWinOverTheURL(t *testing.T) {
+	var asked url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.Query()
+		fmt.Fprint(w, `<rss><channel></channel></rss>`)
+	}))
+	defer server.Close()
+	client := NewClient(config.IndexerConfig{Name: "Mock", URL: server.URL + "/api?cat=5030,5040"}, nil)
+
+	req := passthroughRequest("tvsearch", url.Values{"q": {"x"}, "cat": {"5040"}})
+	req.Cat, req.Class = "5040", "tv"
+	if _, err := client.Search(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if got := asked["cat"]; len(got) != 1 || got[0] != "5040" {
+		t.Errorf("cat = %v, want the caller's", got)
+	}
+}

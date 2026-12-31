@@ -65,8 +65,8 @@ func TestMergeCapsUnionsCategoriesAndSearching(t *testing.T) {
 	if !merged.Searching.TVSearchSupportedParams["tvdbid"] || !merged.Searching.MovieSearchSupportedParams["imdbid"] {
 		t.Error("supported params should be the union across indexers")
 	}
-	if merged.Limits.Max != 500 || merged.Limits.Default != 100 {
-		t.Errorf("limits = %+v, want max 500 default 100", merged.Limits)
+	if merged.Limits.Max != 100 || merged.Limits.Default != 100 {
+		t.Errorf("limits = %+v, want the smallest max 100, default 100", merged.Limits)
 	}
 	if merged.RetentionDays != 3000 {
 		t.Errorf("retention = %d, want the best on offer (3000)", merged.RetentionDays)

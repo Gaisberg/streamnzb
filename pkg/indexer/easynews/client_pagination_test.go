@@ -690,3 +690,29 @@ func TestAPIHitNeedsAnAnswer(t *testing.T) {
 		}
 	})
 }
+
+// A proxied query has no second page here: the first one carried everything,
+// and serving it again would keep the caller paging forever.
+func TestProxiedSearchHasOnePage(t *testing.T) {
+	server, client := newPageServer(t, 2)
+	req := textRequest("show", 10)
+	req.Passthrough = &indexer.PassthroughQuery{Function: "search"}
+
+	first, err := client.Search(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(first.Channel.Items); got != 2*easynewsPageRows {
+		t.Errorf("first page = %d results, want all %d", got, 2*easynewsPageRows)
+	}
+
+	asked := server.total()
+	req.Passthrough = &indexer.PassthroughQuery{Function: "search", Offset: 10}
+	second, err := client.Search(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Channel.Items) != 0 || !second.Skipped || server.total() != asked {
+		t.Errorf("second page = %d results after %d more requests, want none", len(second.Channel.Items), server.total()-asked)
+	}
+}

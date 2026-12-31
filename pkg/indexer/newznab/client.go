@@ -397,31 +397,40 @@ func (c *Client) SetCaps(caps *indexer.Caps) {
 
 func (c *Client) checkNewznabError(bodyBytes []byte) error {
 	var apiErr APIError
-	if err := xml.Unmarshal(bodyBytes, &apiErr); err == nil && apiErr.Description != "" {
-
-		switch {
-		case apiErr.Code >= 100 && apiErr.Code <= 199:
-			// The 1xx block is newznab's credential range: wrong api key, wrong
-			// user, account suspended. It is a verdict on the account, so it
-			// carries the sentinel that lets the health layer park the indexer.
-			return fmt.Errorf("%s authentication error (code %d): %s: %w", c.Name(), apiErr.Code, apiErr.Description, indexer.ErrAuthFailed)
-		case apiErr.Code == 201:
-			return fmt.Errorf("%s request limit reached (code %d): %s: %w", c.Name(), apiErr.Code, apiErr.Description, indexer.ErrRateLimited)
-		case apiErr.Code >= 200 && apiErr.Code <= 299:
-			return fmt.Errorf("%s request error (code %d): %s", c.Name(), apiErr.Code, apiErr.Description)
-		case apiErr.Code >= 300 && apiErr.Code <= 399:
-			return fmt.Errorf("%s server error (code %d): %s", c.Name(), apiErr.Code, apiErr.Description)
-		default:
-			return fmt.Errorf("%s API error (code %d): %s", c.Name(), apiErr.Code, apiErr.Description)
-		}
+	if err := xml.Unmarshal(bodyBytes, &apiErr); err != nil || apiErr.Description == "" {
+		return nil
 	}
-	return nil
+	return c.apiError(apiErr.Code, apiErr.Description)
 }
 
+// apiError classifies a newznab error code, keeping the code for callers that
+// relay it.
+func (c *Client) apiError(code int, description string) error {
+	var err error
+	switch {
+	case code >= 100 && code <= 199:
+		// The 1xx block is newznab's credential range: wrong api key, wrong
+		// user, account suspended. It is a verdict on the account, so it
+		// carries the sentinel that lets the health layer park the indexer.
+		err = fmt.Errorf("%s authentication error (code %d): %s: %w", c.Name(), code, description, indexer.ErrAuthFailed)
+	case code == 201:
+		err = fmt.Errorf("%s request limit reached (code %d): %s: %w", c.Name(), code, description, indexer.ErrRateLimited)
+	case code >= 200 && code <= 299:
+		err = fmt.Errorf("%s request error (code %d): %s", c.Name(), code, description)
+	case code >= 300 && code <= 399:
+		err = fmt.Errorf("%s server error (code %d): %s", c.Name(), code, description)
+	default:
+		err = fmt.Errorf("%s API error (code %d): %s", c.Name(), code, description)
+	}
+	return &indexer.UpstreamError{Code: code, Err: err}
+}
+
+// emptySearchResponse answers a request this indexer was never asked.
 func emptySearchResponse() *indexer.SearchResponse {
 	resp := &indexer.SearchResponse{
 		XMLName: xml.Name{Local: "rss"},
 		Channel: indexer.Channel{Items: []indexer.Item{}},
+		Skipped: true,
 	}
 	indexer.NormalizeSearchResponse(resp)
 	return resp
@@ -653,12 +662,6 @@ func (c *Client) Search(ctx context.Context, req indexer.SearchRequest) (*indexe
 	return c.executeSearch(ctx, req, params, limit)
 }
 
-// passthroughIDParams are the identifier parameters a proxied query can carry,
-// beyond the three StreamNZB models itself. They are forwarded untouched — no
-// id is ever translated into another — so an indexer only sees one it asked
-// for in its caps.
-var passthroughIDParams = []string{"imdbid", "tmdbid", "tvdbid", "tvmazeid", "traktid", "rid"}
-
 // passthroughSkipReason declines a proxied query this indexer cannot answer,
 // returning a log-ready reason or "" to proceed. It matters more here than for
 // a stream search: an indexer sent an id it does not understand does not fail,
@@ -691,12 +694,7 @@ func passthroughSkipReason(caps *indexer.Caps, req indexer.SearchRequest) string
 		return ""
 	}
 
-	requested := make([]string, 0, len(passthroughIDParams))
-	for _, param := range passthroughIDParams {
-		if strings.TrimSpace(p.Params.Get(param)) != "" {
-			requested = append(requested, param)
-		}
-	}
+	requested := p.SearchIDs()
 	if len(requested) == 0 {
 		return ""
 	}
@@ -708,11 +706,6 @@ func passthroughSkipReason(caps *indexer.Caps, req indexer.SearchRequest) string
 	return "no supported id parameter for caps: " + strings.Join(requested, ",")
 }
 
-// passthroughParams renders a verbatim Newznab query for this indexer: the
-// caller's function and parameters, with this client's credentials, paging and
-// output format layered on. The configured movie/TV category lists only fill
-// in when the caller named no categories at all — a client that asked for
-// specific ones gets exactly those.
 // categoriesFor is the one place a request's content class becomes category
 // ids, in one order of authority:
 //
@@ -758,18 +751,32 @@ func (c *Client) categoriesFor(req indexer.SearchRequest, isMovieSearch, isTVSea
 	return req.Cat
 }
 
+// pinsParam reports whether the configured URL fixes a parameter against a
+// proxied query: NZBHydra2's ?indexers=... is the operator's choice, not the
+// caller's. Categories in the URL are only a default, as they are for a stream
+// search, which always names its own.
+func (c *Client) pinsParam(name string) bool {
+	_, pinned := c.baseParams[name]
+	return pinned && name != "cat"
+}
+
+// passthroughParams renders a verbatim Newznab query for this indexer: the
+// caller's function and parameters, with this client's credentials, paging and
+// output format layered on. The configured movie/TV category lists only fill
+// in when the caller named no categories at all — a client that asked for
+// specific ones gets exactly those.
 func (c *Client) passthroughParams(req indexer.SearchRequest, limit int) url.Values {
 	params := url.Values{}
 	for key, values := range req.Passthrough.Params {
-		params[key] = append([]string(nil), values...)
+		if !c.pinsParam(key) {
+			params[key] = append([]string(nil), values...)
+		}
 	}
 	params.Set("t", req.Passthrough.Function)
 	c.setAPIKey(params)
 	params.Set("o", "xml")
 	params.Set("limit", strconv.Itoa(limit))
-	if params.Get("offset") == "" {
-		params.Set("offset", "0")
-	}
+	params.Set("offset", strconv.Itoa(req.Passthrough.Offset))
 	if params.Get("cat") == "" {
 		isMovie := strings.HasPrefix(req.Cat, "2")
 		if cat := c.categoriesFor(req, isMovie, strings.HasPrefix(req.Cat, "5")); cat != "" {
@@ -807,52 +814,9 @@ func (c *Client) executeSearch(ctx context.Context, req indexer.SearchRequest, p
 		"limit", limit,
 	)
 
-	httpReq, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-	httpReq.Header.Set("User-Agent", c.effectiveQueryHeader())
 	startedAt := time.Now()
-	resp, err := c.client.Do(httpReq)
+	bodyBytes, _, err := c.fetchAPI(ctx, apiURL)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query %s: %w", c.Name(), err)
-	}
-	defer resp.Body.Close()
-
-	c.core.RecordAPIHit(resp.Header)
-
-	bodyBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read %s response: %w", c.Name(), err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		bodyErr := c.checkNewznabError(bodyBytes)
-		// A code-201 error document means the daily quota is spent — a verdict
-		// that holds for hours, unlike a bare transient refusal.
-		if errors.Is(bodyErr, indexer.ErrRateLimited) {
-			c.noteQuotaExhausted(resp.Header, resp.StatusCode)
-		} else if isTransientDownloadStatus(resp.StatusCode) {
-			c.noteThrottled(resp.Header, resp.StatusCode)
-		}
-		if bodyErr != nil {
-			return nil, bodyErr
-		}
-		if isTransientDownloadStatus(resp.StatusCode) {
-			return nil, fmt.Errorf("%s returned status %d: %s: %w", c.Name(), resp.StatusCode, string(bodyBytes), indexer.ErrRateLimited)
-		}
-		if resp.StatusCode == http.StatusUnauthorized {
-			return nil, fmt.Errorf("%s returned status %d: %s: %w", c.Name(), resp.StatusCode, string(bodyBytes), indexer.ErrAuthFailed)
-		}
-		return nil, fmt.Errorf("%s returned status %d: %s", c.Name(), resp.StatusCode, string(bodyBytes))
-	}
-
-	if err := c.checkNewznabError(bodyBytes); err != nil {
-		// Newznab reports quota exhaustion as an error document under HTTP 200,
-		// so the status check above never sees it.
-		if errors.Is(err, indexer.ErrRateLimited) {
-			c.noteQuotaExhausted(resp.Header, resp.StatusCode)
-		}
 		return nil, err
 	}
 
@@ -902,11 +866,65 @@ func (c *Client) executeSearch(ctx context.Context, req indexer.SearchRequest, p
 	return &result, nil
 }
 
+// fetchAPI issues one API request, accounts for it and returns the body, or the
+// indexer's refusal as an error: an HTTP status, or a newznab error document,
+// which arrives under any status including 200.
+func (c *Client) fetchAPI(ctx context.Context, apiURL string) ([]byte, http.Header, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	httpReq.Header.Set("User-Agent", c.effectiveQueryHeader())
+	resp, err := c.client.Do(httpReq)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to query %s: %w", c.Name(), err)
+	}
+	defer resp.Body.Close()
+
+	c.core.RecordAPIHit(resp.Header)
+
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read %s response: %w", c.Name(), err)
+	}
+
+	bodyErr := c.checkNewznabError(bodyBytes)
+	if resp.StatusCode == http.StatusOK && bodyErr == nil {
+		return bodyBytes, resp.Header, nil
+	}
+	// A code-201 error document means the daily quota is spent — a verdict that
+	// holds for hours, unlike a bare transient refusal. Newznab reports it
+	// under HTTP 200 as readily as under an error status.
+	if errors.Is(bodyErr, indexer.ErrRateLimited) {
+		c.noteQuotaExhausted(resp.Header, resp.StatusCode)
+	} else if isTransientDownloadStatus(resp.StatusCode) {
+		c.noteThrottled(resp.Header, resp.StatusCode)
+	}
+	if bodyErr == nil {
+		bodyErr = fmt.Errorf("%s returned status %d: %s", c.Name(), resp.StatusCode, string(bodyBytes))
+		if isTransientDownloadStatus(resp.StatusCode) {
+			bodyErr = fmt.Errorf("%w: %w", bodyErr, indexer.ErrRateLimited)
+		} else if resp.StatusCode == http.StatusUnauthorized {
+			bodyErr = fmt.Errorf("%w: %w", bodyErr, indexer.ErrAuthFailed)
+		}
+	}
+	return nil, nil, indexer.NewUpstreamError(resp.StatusCode, resp.Header, bodyErr)
+}
+
 // maxNZBBytes caps a downloaded NZB. The largest real NZBs (full-season
 // remuxes) are tens of megabytes; this leaves room and still bounds memory.
 const maxNZBBytes = 512 << 20
 
 func (c *Client) DownloadNZB(ctx context.Context, nzbURL string) ([]byte, error) {
+	download, err := c.FetchNZB(ctx, nzbURL)
+	if err != nil {
+		return nil, err
+	}
+	return download.Data, nil
+}
+
+// FetchNZB downloads an NZB along with the headers describing it.
+func (c *Client) FetchNZB(ctx context.Context, nzbURL string) (*indexer.NZBDownload, error) {
 	if err := c.checkDownloadLimit(); err != nil {
 		logger.Warn("Download limit reached for indexer", "indexer", c.Name())
 		return nil, err
@@ -942,21 +960,28 @@ func (c *Client) DownloadNZB(ctx context.Context, nzbURL string) ([]byte, error)
 		// on nothing. Only the headers are ingested, since a 429 is often the
 		// most accurate statement of remaining quota we ever get.
 		c.core.ApplyHeaderUsage(resp.Header)
+		err := fmt.Errorf("%s NZB download returned status %d", c.Name(), resp.StatusCode)
 		if isTransientDownloadStatus(resp.StatusCode) {
 			c.noteThrottled(resp.Header, resp.StatusCode)
-			return nil, fmt.Errorf("%s NZB download returned status %d: %w", c.Name(), resp.StatusCode, indexer.ErrRateLimited)
+			err = fmt.Errorf("%w: %w", err, indexer.ErrRateLimited)
+		} else if resp.StatusCode == http.StatusUnauthorized {
+			err = fmt.Errorf("%w: %w", err, indexer.ErrAuthFailed)
 		}
-		if resp.StatusCode == http.StatusUnauthorized {
-			return nil, fmt.Errorf("%s NZB download returned status %d: %w", c.Name(), resp.StatusCode, indexer.ErrAuthFailed)
-		}
-		return nil, fmt.Errorf("%s NZB download returned status %d", c.Name(), resp.StatusCode)
+		return nil, indexer.NewUpstreamError(resp.StatusCode, resp.Header, err)
 	}
-
-	c.core.RecordGrab(resp.Header)
 
 	// Bounded: the body is buffered whole, and an endless or multi-gigabyte
 	// response must not be able to take the process down with it.
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxNZBBytes+1))
+	if err == nil {
+		// A refused grab comes back as an error document under HTTP 200. It
+		// handed over no NZB, so it is not charged as one.
+		if apiErr := c.checkNewznabError(data); apiErr != nil {
+			c.core.ApplyHeaderUsage(resp.Header)
+			return nil, indexer.NewUpstreamError(resp.StatusCode, resp.Header, apiErr)
+		}
+	}
+	c.core.RecordGrab(resp.Header)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read NZB data from %s: %w", c.Name(), err)
 	}
@@ -967,7 +992,7 @@ func (c *Client) DownloadNZB(ctx context.Context, nzbURL string) ([]byte, error)
 	// response, so the transfer is part of what the caller waited for.
 	c.core.RecordGrabDuration(time.Since(startedAt))
 
-	return data, nil
+	return &indexer.NZBDownload{Data: data, Header: resp.Header}, nil
 }
 
 // 403 is deliberately not treated as an authentication verdict. Private
