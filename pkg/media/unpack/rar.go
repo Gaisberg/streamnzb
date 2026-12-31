@@ -1622,7 +1622,7 @@ func filterRarFiles(files []UnpackableFile) []UnpackableFile {
 			logger.Trace("filterRarFiles: skip 7z", "name", name)
 			continue
 		}
-		if strings.HasSuffix(lower, ExtRar) || strings.Contains(lower, ".part") || IsRarPart(lower) || IsSplitArchivePart(lower) || GetRARVolumeNumber(name) >= 0 {
+		if isRarVolumeName(lower) || GetRARVolumeNumber(name) >= 0 {
 			result = append(result, f)
 		} else {
 			logger.Trace("filterRarFiles: skip non-rar", "name", name)

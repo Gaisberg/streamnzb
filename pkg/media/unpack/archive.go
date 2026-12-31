@@ -308,7 +308,7 @@ func GetMediaStreamForEpisodeWithHints(ctx context.Context, files []UnpackableFi
 	var largestIdx int
 	for i, f := range files {
 		name := strings.ToLower(ExtractFilename(f.Name()))
-		if strings.HasSuffix(name, ExtRar) || strings.Contains(name, ".part") || IsRarPart(name) || IsSplitArchivePart(name) {
+		if isRarVolumeName(name) {
 			continue
 		}
 		if strings.HasSuffix(name, ExtPar2) || strings.HasSuffix(name, ExtNzb) || strings.HasSuffix(name, ExtNfo) || strings.HasSuffix(name, ExtIso) {
@@ -403,7 +403,7 @@ func probeDirectPlayableCandidates(ctx context.Context, files []UnpackableFile) 
 		}
 		name := ExtractFilename(f.Name())
 		lower := strings.ToLower(name)
-		if strings.HasSuffix(lower, ExtRar) || strings.Contains(lower, ".part") || IsRarPart(lower) || IsSplitArchivePart(lower) {
+		if isRarVolumeName(lower) {
 			continue
 		}
 		if strings.HasSuffix(lower, ExtPar2) || strings.HasSuffix(lower, ExtNzb) || strings.HasSuffix(lower, ExtNfo) || strings.HasSuffix(lower, ExtIso) {

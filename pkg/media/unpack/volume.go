@@ -7,12 +7,14 @@ import (
 )
 
 var (
-	rarPartRegex     = regexp.MustCompile(`(?i)\.part(\d+)\.rar$`)
-	rarRnnRegex      = regexp.MustCompile(`(?i)\.r(\d+)$`)
-	rarRollRegex     = regexp.MustCompile(`(?i)\.([s-z])(\d{2})$`)
-	rarFirstRegex    = regexp.MustCompile(`(?i)\.rar$`)
-	sevenZipPartReg  = regexp.MustCompile(`(?i)\.7z\.(\d+)$`)
-	sevenZipFirstReg = regexp.MustCompile(`(?i)\.7z$`)
+	rarPartRegex = regexp.MustCompile(`(?i)\.part(\d+)\.rar$`)
+	// rarPartNumberRegex finds the volume number wherever it is in the name.
+	rarPartNumberRegex = regexp.MustCompile(`(?i)\.part\d+(?:\.|$)`)
+	rarRnnRegex        = regexp.MustCompile(`(?i)\.r(\d+)$`)
+	rarRollRegex       = regexp.MustCompile(`(?i)\.([s-z])(\d{2})$`)
+	rarFirstRegex      = regexp.MustCompile(`(?i)\.rar$`)
+	sevenZipPartReg    = regexp.MustCompile(`(?i)\.7z\.(\d+)$`)
+	sevenZipFirstReg   = regexp.MustCompile(`(?i)\.7z$`)
 	// numericPartRegex matches bare numeric split extensions (.001, .002, …)
 	// — a posting style some groups use for RAR volumes with no .rar anywhere
 	// in the name. `.7z.NNN` is excluded at the call sites; it belongs to the

@@ -63,6 +63,17 @@ func IsSampleFile(name string) bool {
 	return strings.Contains(strings.ToLower(name), "sample")
 }
 
+// isRarVolumeName reports whether a lowercased name is that of a RAR volume. A
+// ".partNN" counts under any extension but a video's: posters rename volumes,
+// and films come in parts too ("Movie.Part1.mkv"). The number has to be there,
+// or every "Birthday.Party" is a volume.
+func isRarVolumeName(lower string) bool {
+	return strings.HasSuffix(lower, ExtRar) ||
+		(rarPartNumberRegex.MatchString(lower) && !IsVideoFile(lower)) ||
+		IsRarPart(lower) ||
+		IsSplitArchivePart(lower)
+}
+
 func IsRarPart(name string) bool {
 	if len(name) < 4 {
 		return false
