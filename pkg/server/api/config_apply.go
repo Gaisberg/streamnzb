@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"path/filepath"
 	"streamnzb/pkg/core/logger"
+	"strings"
 
 	"streamnzb/pkg/core/config"
 	"streamnzb/pkg/core/paths"
@@ -22,6 +24,37 @@ import (
 // server's fault, so the handler answers it with 500, not 400.
 const errConfigWriteFailed = "The configuration could not be written to disk. Check the server log."
 
+// subtitleProvidersAmbiguous reports a patch whose top level could decode the
+// subtitle provider list more than once or under another spelling. The decoder
+// matches member names without regard to case (Unicode folding and escapes
+// included) and merges repeated members into the same slice, so a later row
+// naming no URL would inherit an earlier one, a credential. Exactly one member
+// spelled "subtitle_providers" may carry the list. The raw members are read one
+// by one: a map keeps only the last of a repeated key. A malformed body is left
+// for the patch decoder to refuse. The message never carries a URL.
+func subtitleProvidersAmbiguous(patch []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(patch))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return ""
+	}
+	seen := 0
+	for dec.More() {
+		t, err := dec.Token()
+		key, _ := t.(string)
+		var skipped json.RawMessage
+		if err != nil || dec.Decode(&skipped) != nil {
+			return ""
+		}
+		if !strings.EqualFold(key, "subtitle_providers") {
+			continue
+		}
+		if seen++; key != "subtitle_providers" || seen > 1 {
+			return "Send the subtitle providers once, as subtitle_providers."
+		}
+	}
+	return ""
+}
+
 func (s *Server) applyConfigPatch(patch []byte) (cacheSuffix string, fieldErrors map[string]string, errMessage string) {
 	// One config write at a time, from snapshot to swap: see Server.saveMu.
 	s.saveMu.Lock()
@@ -31,6 +64,10 @@ func (s *Server) applyConfigPatch(patch []byte) (cacheSuffix string, fieldErrors
 	currentCfg := s.config
 	currentLoadedPath := s.config.LoadedPath
 	s.mu.RUnlock()
+
+	if msg := subtitleProvidersAmbiguous(patch); msg != "" {
+		return "", map[string]string{"subtitle_providers": msg}, ""
+	}
 
 	currentJSON, err := json.Marshal(currentCfg)
 	if err != nil {

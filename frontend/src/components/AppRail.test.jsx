@@ -42,7 +42,7 @@ describe('SiteHeader', () => {
   it("lists the active section's pages and marks the current one", () => {
     render(<SiteHeader activePage="filters" accountMenuProps={accountMenuProps} />)
     const tabs = within(screen.getByRole('navigation', { name: 'Streams pages' })).getAllByRole('link')
-    expect(tabs.map((tab) => tab.textContent)).toEqual(['Streams', 'Search plans', 'Filters', 'Formatting', 'Metadata'])
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['Streams', 'Search plans', 'Filters', 'Formatting', 'Metadata', 'Subtitles'])
     expect(tabs[2].getAttribute('aria-current')).toBe('page')
   })
 

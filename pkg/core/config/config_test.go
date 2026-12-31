@@ -1410,3 +1410,55 @@ func TestClearLegacyScrobbleSwitch(t *testing.T) {
 		t.Fatal("migration ran twice")
 	}
 }
+
+// Subtitle providers are off until an administrator adds one, survive a save
+// and reload, and show a non-admin viewer only their names: the manifest URL
+// is the credential (add-ons keep API keys in the path).
+func TestSubtitleProvidersDefaultPersistAndRedact(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg, err := LoadWithPath(path)
+	if err != nil {
+		t.Fatalf("LoadWithPath: %v", err)
+	}
+	if len(cfg.SubtitleProviders) != 0 {
+		t.Fatalf("a fresh config has providers: %v", cfg.SubtitleProviders)
+	}
+	if strings.Contains(mustJSON(t, cfg), "subtitle_providers") {
+		t.Fatal("an empty list must not be written")
+	}
+
+	cfg.SubtitleProviders = []SubtitleProvider{
+		{Name: "One", URL: "https://one.example.com/KEY-ONE/manifest.json"},
+		{Name: "Two", URL: "https://two.example.com/KEY-TWO/manifest.json"},
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	reloaded, err := LoadWithPath(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if !reflect.DeepEqual(reloaded.SubtitleProviders, cfg.SubtitleProviders) {
+		t.Fatalf("providers did not persist: %v", reloaded.SubtitleProviders)
+	}
+
+	out := reloaded.RedactForAPI()
+	if len(out.SubtitleProviders) != 2 || out.SubtitleProviders[0].Name != "One" || out.SubtitleProviders[1].Name != "Two" {
+		t.Fatalf("redacted view lost the names: %v", out.SubtitleProviders)
+	}
+	if body := mustJSON(t, &out); strings.Contains(body, "KEY-") || strings.Contains(body, "example.com") {
+		t.Fatalf("redacted config leaks a provider URL: %s", body)
+	}
+	if reloaded.SubtitleProviders[0].URL == "" {
+		t.Fatal("redaction blanked the live config")
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

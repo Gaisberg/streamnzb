@@ -27,6 +27,7 @@ import (
 	"streamnzb/pkg/search/rules"
 	"streamnzb/pkg/server/stremio"
 	"streamnzb/pkg/services/metadata/certification"
+	"streamnzb/pkg/services/subtitles"
 	"streamnzb/pkg/usenet/nntp"
 )
 
@@ -58,6 +59,7 @@ type configValidationPlan struct {
 	validateDatabase               bool
 	validateTrustedProxyAuth       bool
 	validateCatalogSourceNetworks  bool
+	validateSubtitleProviders      bool
 	validateProxyListener          bool
 	probeProxyListener             bool
 	validateNFSListener            bool
@@ -71,6 +73,7 @@ func fullConfigValidationPlan() configValidationPlan {
 		validateKeepLogFiles:          true,
 		validateTrustedProxyAuth:      true,
 		validateCatalogSourceNetworks: true,
+		validateSubtitleProviders:     true,
 		// A full validation checks the listener settings' format but never
 		// test-binds: the running listeners already hold their ports.
 		validateProxyListener:          true,
@@ -145,6 +148,7 @@ var patchKeysNoCacheImpact = map[string]bool{
 	"ffprobe_path":                        true,
 	"database_driver":                     true,
 	"database_url":                        true,
+	"subtitle_providers":                  true,
 	// Result formatting is applied when a response is rendered from the
 	// cached playlist, so profile edits need no cache invalidation.
 	"format_profiles": true,
@@ -198,6 +202,9 @@ func validationPlanFromPatch(body []byte, currentCfg, nextCfg *config.Config) co
 	_, patchedProxies := raw["trusted_proxies"]
 	if patchedHeader || patchedProxies {
 		plan.validateTrustedProxyAuth = true
+	}
+	if _, ok := raw["subtitle_providers"]; ok {
+		plan.validateSubtitleProviders = true
 	}
 	if _, ok := raw["catalog_source_networks"]; ok {
 		plan.validateCatalogSourceNetworks = true
@@ -517,6 +524,11 @@ func (s *Server) validateConfigWithPlan(cfg *config.Config, plan configValidatio
 	if plan.validateCatalogSourceNetworks && len(cfg.CatalogSourceNetworks) > 0 {
 		if _, err := httpx.ParseNetworks(cfg.CatalogSourceNetworks, "catalog_source_networks"); err != nil {
 			errors["catalog_source_networks"] = err.Error()
+		}
+	}
+	if plan.validateSubtitleProviders {
+		for field, msg := range subtitles.ValidateProviders(cfg.SubtitleProviders) {
+			errors[field] = msg
 		}
 	}
 	if plan.validateDatabase {

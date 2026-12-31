@@ -45,7 +45,7 @@ Each stream configuration defines:
   Only opening it from the start, after the current release has played long
   enough to count as good, moves on to the next release.
 - **Filter Profiles** — General and per-kind (Movies, Shows, Anime films, Anime shows) release filter bindings powered by `jhin` — see [Filters & ranking](filters.md).
-- **Metadata Profile** — Which catalogs, display language and rating limit the stream serves, on both clients. None means the classic stream-only addon on Stremio; on Jellyfin it leaves nothing to browse, since libraries are catalogs — see [Metadata & Catalogs](metadata.md).
+- **Metadata Profile** — Which catalogs, display language and rating limit the stream serves, on both clients. None means the classic stream-only addon on Stremio (its manifest gains one optional `subtitles` resource while [subtitle providers](integrations.md#subtitle-providers) are configured, and nothing else); on Jellyfin it leaves nothing to browse, since libraries are catalogs — see [Metadata & Catalogs](metadata.md).
 - **Format Profile** — how the stream's results render, as Stremio result rows and as Jellyfin media-source names. None means the built-in format — see [Custom result formats](result-formatting.md).
 - **Failover & AvailNZB** — Automatic stream fallback walking and community availability checking. See [AvailNZB](availnzb.md).
 - **Same-release attempts** — Several indexers listing the same release always become one result that keeps the other copies. This caps how many of those copies playback tries before moving on to a different release: `Merge only` (the default) never switches copies, `All copies` walks every one. See [Same-release variants](search-queries.md#same-release-variants).
