@@ -518,36 +518,17 @@ func appendLanguage(list []string, tag string) []string {
 	return append(list, code)
 }
 
-// isRealVideoStream rejects "video" streams that are actually embedded cover art
-// (attached_pic disposition, a still-image codec, or a stream that decoded <=1
-// frame when a forced decode was requested).
+// isRealVideoStream rejects "video" streams that are actually embedded cover art:
+// the attached_pic disposition or a still-image codec.
+//
+// How many frames a forced decode completed says nothing about it. The sample is
+// counted in packets of every track, and bounded by -probesize, so a remux with
+// megabyte frames can finish none and an episode with seventeen audio tracks
+// just one. Rejecting on either count reported them as audio-only. A track that
+// does not decode shows up as a stream error, which outranks ffprobe's exit code
+// upstream of here.
 func isRealVideoStream(st FFprobeStream) bool {
-	if st.Disposition.AttachedPic == 1 {
-		return false
-	}
-	if isStillImageCodec(st.CodecName) {
-		return false
-	}
-	// Exactly one decoded frame is cover art: a still image is one frame, which
-	// is the whole point of the test.
-	//
-	// Zero is a different thing entirely — the decoder produced nothing inside
-	// the sampled interval — and a bounded probe window does that to any
-	// high-bitrate track. A 2160p HEVC remux frame is megabytes, so -probesize
-	// runs out before one completes, while the 1080p h264 file next to it in
-	// the same playlist manages a couple of dozen. Counting that as artwork
-	// reported whole Dolby Vision remuxes as audio-only, and because
-	// preloading probes with StrictFFprobe a false reject silently moved on to
-	// the next candidate: the best releases were the ones being discarded.
-	//
-	// nb_read_frames is only a number when -count_frames was passed, so this
-	// test applies to the forced-decode paths alone; elsewhere it reads "N/A"
-	// and is skipped. A track that genuinely decodes nothing still shows up as
-	// a stream error, which outranks ffprobe's exit code upstream of here.
-	if n, ok := parseIntOK(st.NbReadFrames); ok && n == 1 {
-		return false
-	}
-	return true
+	return st.Disposition.AttachedPic != 1 && !isStillImageCodec(st.CodecName)
 }
 
 // isStillImageCodec reports whether codec is a still-image codec typically used

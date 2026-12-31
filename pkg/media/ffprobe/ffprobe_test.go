@@ -212,9 +212,9 @@ func TestSummarizeStreamsCoverArtIsNotVideo(t *testing.T) {
 // exactly the best releases — silently, because preloading probes with
 // StrictFFprobe and just moves to the next candidate.
 //
-// Zero frames is therefore inconclusive, not disqualifying. Exactly one frame
-// still is: that is what a still image decodes to, which is the whole point of
-// the test. Article holes are unaffected — the probe still reads its full
+// Zero frames is therefore inconclusive, not disqualifying, and so is one: the
+// sample counts packets of every track, so an episode with seventeen audio
+// tracks gets to a single video frame. Article holes are unaffected — the probe still reads its full
 // -probesize of payload, and a 430 surfaces as a stream error, which outranks
 // ffprobe's exit code upstream of here.
 func TestSummarizeStreamsVideoQualification(t *testing.T) {
@@ -237,7 +237,7 @@ func TestSummarizeStreamsVideoQualification(t *testing.T) {
 		{"web-dl completed a handful", video("hevc", "19", 0), true},
 		{"frames not counted at all", video("hevc", "N/A", 0), true},
 		{"frames field absent", video("hevc", "", 0), true},
-		{"exactly one frame is a still image", video("hevc", "1", 0), false},
+		{"many audio tracks left room for one", video("h264", "1", 0), true},
 		{"attached picture", video("hevc", "240", 1), false},
 		{"still image codec", video("mjpeg", "240", 0), false},
 	} {
@@ -264,6 +264,16 @@ func TestSummarizeStreamsVideoQualification(t *testing.T) {
 	}
 	if res.AudioStreams != 2 || res.SubtitleStreams != 1 {
 		t.Fatalf("companion tracks miscounted: %+v", res)
+	}
+
+	// An episode with one decoded frame, many audio tracks and a cover image:
+	// the video counts, the cover does not.
+	streams := []FFprobeStream{video("h264", "1", 0), video("png", "N/A", 1)}
+	for range 17 {
+		streams = append(streams, FFprobeStream{CodecType: "audio", CodecName: "aac"})
+	}
+	if res := summarizeStreams(streams); !res.HasVideo || res.VideoCodec != "h264" || res.AudioStreams != 17 {
+		t.Fatalf("multi-audio episode read as audio-only: %+v", res)
 	}
 }
 
