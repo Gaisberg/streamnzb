@@ -87,6 +87,26 @@ func TestRehydrateFailsClosedOnMissingVolume(t *testing.T) {
 	}
 }
 
+// Plans saved before an unreadable second volume failed the scan put every later
+// part at offset zero, where a RAR volume has its signature. They must re-scan.
+func TestRehydrateRejectsGuessedContinuationOffsets(t *testing.T) {
+	vol1, vol2 := &stubFile{name: "a.part01.rar"}, &stubFile{name: "a.part02.rar"}
+	data, ok := SerializeArchiveBlueprint(&ArchiveBlueprint{
+		MainFileName: "movie.mkv",
+		TotalSize:    2000,
+		Parts: []VirtualPartDef{
+			{VirtualStart: 0, VirtualEnd: 1000, VolFile: vol1, VolOffset: 50},
+			{VirtualStart: 1000, VirtualEnd: 2000, VolFile: vol2},
+		},
+	})
+	if !ok {
+		t.Fatal("serialize failed")
+	}
+	if _, ok := RehydrateArchiveBlueprint(data, []UnpackableFile{vol1, vol2}); ok {
+		t.Fatal("replayed a plan that serves RAR headers as video")
+	}
+}
+
 func TestSerializeSkipsEncryptedAndCompressed(t *testing.T) {
 	enc := &ArchiveBlueprint{MainFileName: "m", AnyEncrypted: true, Parts: []VirtualPartDef{{VolFile: &stubFile{name: "x"}}}}
 	if _, ok := SerializeArchiveBlueprint(enc); ok {
@@ -134,8 +154,8 @@ func TestBlueprintCarriesSegmentMapsAcrossSessions(t *testing.T) {
 		MainFileName: "movie.mkv",
 		TotalSize:    2000,
 		Parts: []VirtualPartDef{
-			{VirtualStart: 0, VirtualEnd: 999, VolFile: vol1},
-			{VirtualStart: 1000, VirtualEnd: 1999, VolFile: vol2},
+			{VirtualStart: 0, VirtualEnd: 999, VolFile: vol1, VolOffset: 50},
+			{VirtualStart: 1000, VirtualEnd: 1999, VolFile: vol2, VolOffset: 60},
 		},
 	}
 	data, ok := SerializeArchiveBlueprint(orig)

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"strings"
@@ -9,15 +10,29 @@ import (
 	"streamnzb/pkg/core/config"
 )
 
+// unbindableHost is reserved for documentation (RFC 5737), so no machine has it.
+const unbindableHost = "192.0.2.77"
+
 func TestValidateBindHost(t *testing.T) {
-	for _, host := range []string{"", "0.0.0.0", "127.0.0.1", "::", "localhost"} {
+	// Real DNS can resolve any name, even a made-up one, to this machine.
+	names := map[string]string{"this-machine": "127.0.0.1", "other-machine": unbindableHost}
+	realLookup := lookupBindHost
+	t.Cleanup(func() { lookupBindHost = realLookup })
+	lookupBindHost = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		if ip, ok := names[host]; ok {
+			return []net.IPAddr{{IP: net.ParseIP(ip)}}, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+
+	for _, host := range []string{"", "0.0.0.0", "127.0.0.1", "::", "this-machine"} {
 		if msg := validateBindHost(host); msg != "" {
 			t.Errorf("%q should be accepted, got %q", host, msg)
 		}
 	}
 	// "a" is what got saved in the field: a name that is no address of this
 	// machine, so the proxy could never bind it.
-	for _, host := range []string{"a", "192.0.2.77", "not a host"} {
+	for _, host := range []string{"a", unbindableHost, "other-machine", "not a host"} {
 		if msg := validateBindHost(host); msg == "" {
 			t.Errorf("%q should be refused", host)
 		}
@@ -66,8 +81,8 @@ func TestValidateConfigRefusesProxyPortInUse(t *testing.T) {
 func TestValidateConfigRefusesUnbindableProxyHost(t *testing.T) {
 	s := &Server{}
 	current := &config.Config{ProxyEnabled: true, ProxyHost: "0.0.0.0", ProxyPort: 1119}
-	next := &config.Config{ProxyEnabled: true, ProxyHost: "a", ProxyPort: 1119}
-	body, _ := json.Marshal(map[string]interface{}{"proxy_host": "a"})
+	next := &config.Config{ProxyEnabled: true, ProxyHost: unbindableHost, ProxyPort: 1119}
+	body, _ := json.Marshal(map[string]interface{}{"proxy_host": unbindableHost})
 	errs := s.validateConfigWithPlan(next, validationPlanFromPatch(body, current, next))
 	if errs["proxy_host"] == "" {
 		t.Fatalf("expected proxy_host to be refused, got %v", errs)
@@ -94,10 +109,10 @@ func TestValidateConfigListenerAndProviderErrorsTogether(t *testing.T) {
 	s := &Server{}
 	current := &config.Config{ProxyEnabled: true, ProxyHost: "0.0.0.0", ProxyPort: 1119}
 	next := &config.Config{
-		ProxyEnabled: true, ProxyHost: "a", ProxyPort: 1119,
+		ProxyEnabled: true, ProxyHost: unbindableHost, ProxyPort: 1119,
 		Providers: []config.Provider{{Enabled: &enabled, Name: "Broken"}},
 	}
-	body, _ := json.Marshal(map[string]interface{}{"proxy_host": "a", "providers": next.Providers})
+	body, _ := json.Marshal(map[string]interface{}{"proxy_host": unbindableHost, "providers": next.Providers})
 	errs := s.validateConfigWithPlan(next, validationPlanFromPatch(body, current, next))
 	if errs["proxy_host"] == "" || errs["providers.0.host"] == "" {
 		t.Fatalf("expected both errors, got %v", errs)

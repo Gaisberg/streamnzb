@@ -27,6 +27,7 @@ export function useAdminRuntime({
   const [wsStatus, setWsStatus] = useState('connecting')
   const [ws, setWs] = useState(null)
   const [version, setVersion] = useState(null)
+  const [ssoUrl, setSsoUrl] = useState(null)
   const authCheckTimeoutRef = useRef(null)
   const activeSocketRef = useRef(null)
   const reconnectTimeoutRef = useRef(null)
@@ -82,7 +83,11 @@ export function useAdminRuntime({
 
   useEffect(() => {
     apiFetch('/api/info', { skipAuthNotify: true })
-      .then((data) => data?.version && setVersion(data.version))
+      .then((data) => {
+        if (data?.version) setVersion(data.version)
+        // Sent only when the server has OIDC login switched on.
+        setSsoUrl(data?.oidc_login_url || null)
+      })
       .catch(() => {})
   }, [])
 
@@ -350,6 +355,7 @@ export function useAdminRuntime({
     wsStatus,
     ws,
     version,
+    ssoUrl,
     logs,
     indexerCaps,
     componentHealth,

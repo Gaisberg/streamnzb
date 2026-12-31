@@ -90,6 +90,16 @@ func (s *Server) EnabledCatalogs(stream *auth.Stream) ([]CatalogDef, error) {
 	return enabledCatalogDefs(profile), nil
 }
 
+// Collections lists the stream's collections that have at least one enabled
+// catalog, in the profile's order.
+func (s *Server) Collections(stream *auth.Stream) ([]Collection, error) {
+	profile := s.metadataProfileFor(stream)
+	if profile == nil {
+		return nil, ErrMetadataDisabled
+	}
+	return profileCollections(profile), nil
+}
+
 // SearchCatalogs lists the hidden search carriers for a stream's profile.
 // Anime has a single primary carrier, while its configured backup remains a
 // fallback inside that carrier rather than a duplicate result source.

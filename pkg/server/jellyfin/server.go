@@ -72,6 +72,8 @@ type QuickConnect interface {
 type Catalog interface {
 	EnabledCatalogs(stream *auth.Stream) ([]stremio.CatalogDef, error)
 	SearchCatalogs(stream *auth.Stream) []stremio.CatalogDef
+	// Collections lists the profile's catalog collections, served as box sets.
+	Collections(stream *auth.Stream) ([]stremio.Collection, error)
 	Genres(stream *auth.Stream, contentType string) ([]stremio.Genre, error)
 	Catalog(ctx context.Context, stream *auth.Stream, catalogID, contentType, search string, skip int) ([]stremio.MetaPreview, error)
 	Meta(ctx context.Context, stream *auth.Stream, contentType, id string) (*stremio.MetaObject, error)

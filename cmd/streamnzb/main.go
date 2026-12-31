@@ -295,6 +295,12 @@ func main() {
 	// Jellyfin Quick Connect requests wait here for the dashboard's approval.
 	quickConnect := &auth.QuickConnect{}
 	apiServer.SetQuickConnect(quickConnect)
+	if settings, err := env.OIDC(); err != nil {
+		logger.Warn("OIDC login is off; password login is unaffected", "err", err)
+	} else if settings != nil {
+		apiServer.SetOIDC(auth.NewOIDC(*settings, nil))
+		logger.Info("OIDC login enabled", "issuer", settings.Issuer, "redirect_uri", settings.RedirectURI)
+	}
 	stremioServer.SetWebHandler(web.Handler())
 	stremioServer.SetAPIHandler(apiServer.Handler())
 	stremioServer.SetOnAttemptRecorded(apiServer.BroadcastNZBAttemptsUpdate)

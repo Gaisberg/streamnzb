@@ -477,3 +477,31 @@ func TestSegmentSizeEstimatorForgetsAClassWithinTolerance(t *testing.T) {
 		t.Fatalf("Forget dropped an unrelated class (%d, %v)", decoded, ok)
 	}
 }
+
+// The incident shape: a poster that declares one size for every full article and
+// a last article barely 1% shorter. The estimator knows the full class from the
+// first volume, but that says nothing about the tail, so the later volumes must
+// measure it rather than inherit the full size and have their tail refused.
+func TestLaterVolumeMeasuresATailThatDiffersFromTheUniformClass(t *testing.T) {
+	ctx := WithSkipGapProbing(context.Background(), true)
+	sizes := []int64{716800, 716800, 716800, 708608}
+	estimator := NewSegmentSizeEstimator()
+
+	for volume := 1; volume <= 2; volume++ {
+		fetcher := &varyingSizeSegmentFetcher{sizes: sizes}
+		f := NewFile(ctx, testNZBFileWithSegments(sizes...), estimator, fetcher)
+		if err := f.EnsureSegmentMapCtx(ctx); err != nil {
+			t.Fatalf("volume %d: EnsureSegmentMapCtx: %v", volume, err)
+		}
+		if got, want := f.Size(), sumInt64(sizes); got != want {
+			t.Fatalf("volume %d mapped to %d bytes, want %d", volume, got, want)
+		}
+		if volume == 2 && !segmentProbeCallsMatch(fetcher.Calls(), []int{4}) {
+			t.Fatalf("volume 2 probed %v, want only its last segment", fetcher.Calls())
+		}
+		buf := make([]byte, 16)
+		if _, err := f.ReadAtCtx(ctx, buf, 3*716800); err != nil {
+			t.Fatalf("volume %d: reading the tail: %v", volume, err)
+		}
+	}
+}

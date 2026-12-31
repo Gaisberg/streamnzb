@@ -32,6 +32,11 @@ func (c *countingCatalog) SearchCatalogs(s *auth.Stream) []stremio.CatalogDef {
 	return c.inner.SearchCatalogs(s)
 }
 
+func (c *countingCatalog) Collections(s *auth.Stream) ([]stremio.Collection, error) {
+	c.n.Add(1)
+	return c.inner.Collections(s)
+}
+
 func (c *countingCatalog) Genres(s *auth.Stream, contentType string) ([]stremio.Genre, error) {
 	c.n.Add(1)
 	return c.inner.Genres(s, contentType)

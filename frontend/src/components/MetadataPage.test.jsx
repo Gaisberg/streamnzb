@@ -133,6 +133,55 @@ describe('MetadataPage catalog names', () => {
     expect(catalogs).toEqual(original)
   })
 
+  describe('with Simkl rows hidden while unlinked', () => {
+    const queue = { id: 'simkl.watching.series', enabled: true, name: 'Queue' }
+    const dropped = { id: 'simkl.dropped.series', enabled: false, name: 'Gave up' }
+    const plan = { id: 'simkl.plantowatch.movie', enabled: true }
+    const trend = { id: 'trend', enabled: true }
+    const popular = { id: 'popular', enabled: true, name: 'Hits' }
+    const top = { id: 'top', enabled: true }
+    const add = (name) => {
+      fireEvent.click(screen.getAllByRole('button', { name: 'Add catalog' })[0])
+      fireEvent.click(screen.getByText(name))
+    }
+
+    it.each([
+      ['add', [queue, trend, dropped, popular, plan], () => add('Top Rated'), [queue, trend, dropped, popular, plan, top]],
+      ['remove', [queue, trend, dropped, popular, plan, top], () => click('Remove Trending'), [queue, dropped, popular, plan, top]],
+      ['reorder', [queue, trend, dropped, popular, plan, top], () => fireEvent.click(screen.getAllByRole('button', { name: 'Move first down' })[0]), [queue, dropped, popular, trend, plan, top]],
+      ['removal of the last visible row', [queue, trend, dropped], () => click('Remove Trending'), [queue, dropped]],
+    ])('keeps them whole and in place on %s', async (_, catalogs, change, expected) => {
+      const { saved } = await renderPage({ catalogs })
+      expect(screen.queryByText('Queue')).toBeNull()
+      change()
+      expect(saved().catalogs).toEqual(expected)
+    })
+
+    it('keeps them when an imported row is added or removed', async () => {
+      const external = { id: 'external.x', name: 'Imported', remote_type: 'movie', remote_id: 'r', manifest_url: 'https://example.com/manifest.json' }
+      apiFetch.mockImplementation(async (path) => {
+        if (path === '/api/metadata/catalogs') return registry
+        if (path === '/api/metadata/sources/inspect') return { name: 'Other', kind: 'manifest', catalogs: [{ name: 'Fresh', remote_type: 'movie', remote_id: 'f' }] }
+        return []
+      })
+      const { saved } = await renderPage({ catalogs: [queue, { id: 'external.x', enabled: true }, dropped, trend], external_catalogs: [external] })
+      click('Remove Imported')
+      expect(saved().catalogs).toEqual([queue, dropped, trend])
+      fireEvent.click(screen.getAllByRole('button', { name: 'Add catalog' })[0])
+      const dialog = within(screen.getByRole('dialog'))
+      fireEvent.change(dialog.getByRole('textbox'), { target: { value: 'https://example.org/manifest.json' } })
+      await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'Check source' })) })
+      fireEvent.click(dialog.getByText('Fresh'))
+      expect(saved().catalogs).toEqual([queue, dropped, trend, { id: expect.stringMatching(/^external\./), enabled: true }])
+    })
+
+    it('still drops unknown ids that a save would refuse', async () => {
+      const { saved } = await renderPage({ catalogs: [queue, { id: 'external.gone', enabled: true }, { id: 'retired', enabled: true, name: 'Old' }, trend, popular] })
+      click('Remove Hits')
+      expect(saved().catalogs).toEqual([queue, trend, { ...popular, enabled: false }])
+    })
+  })
+
   it('drops an unsaved rename when the profile being edited is deleted', async () => {
     const survivor = { name: 'Kids', catalogs: [{ id: 'trend', enabled: true, name: 'Cartoons' }] }
     const onPersist = vi.fn()

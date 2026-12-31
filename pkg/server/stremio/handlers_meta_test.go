@@ -893,6 +893,7 @@ func TestStremioRouteListIncludesMetaAndCatalog(t *testing.T) {
 		"/badtoken/meta/movie/tt1.json",
 		"/badtoken/catalog/movie/tmdb.trending.movie.json",
 		"/badtoken/subtitles/movie/tt1.json",
+		"/badtoken" + NuvioCollectionsPath,
 	} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		rec := httptest.NewRecorder()

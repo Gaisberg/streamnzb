@@ -88,11 +88,15 @@ func (s *Server) genreItem(contentType, name string) *baseItem {
 	}
 }
 
-// genreDefs is the libraries a genre route covers: the one ParentId names,
-// or every library. A ParentId that is not a library covers none.
+// genreDefs is the libraries a genre route covers: the one ParentId names, a
+// collection's own, or every library. Any other ParentId covers none.
 func (s *Server) genreDefs(rq *request) []stremio.CatalogDef {
 	if parent := rq.param("parentId"); parent != "" {
 		id, err := decodeItemID(parent)
+		if err == nil && id.Kind == kindCollection {
+			c, _ := s.collectionByID(rq, id)
+			return c.Defs
+		}
 		if err != nil || id.Kind != kindView {
 			return nil
 		}
@@ -217,7 +221,7 @@ func hasAnyGenre(genres, names []string) bool {
 }
 
 // genreListing serves a listing filtered by genre: within the library
-// ParentId names, or across the first page of every library.
+// or collection ParentId names, or across the first page of every library.
 func (s *Server) genreListing(rq *request, names []string, include []string, start, limit int) queryResult {
 	if len(names) == 0 {
 		result := emptyResult()
@@ -227,7 +231,12 @@ func (s *Server) genreListing(rq *request, names []string, include []string, sta
 	parent := rq.param("parentId")
 	var view *itemID
 	if parent != "" {
-		if id, err := decodeItemID(parent); err == nil && id.Kind == kindView {
+		id, err := decodeItemID(parent)
+		if err == nil && id.Kind == kindCollection {
+			c, _ := s.collectionByID(rq, id)
+			return s.collectionPage(rq, c, names, include, start, limit)
+		}
+		if err == nil && id.Kind == kindView {
 			view = &id
 		}
 	}

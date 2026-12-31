@@ -99,6 +99,12 @@ stream never sees another's.
 ## What a client gets
 
 - **Libraries** — one folder per enabled browse catalog, paged as you scroll.
+- **Collections** — catalogs grouped into [collections](metadata.md#collections)
+  on the metadata profile move into one **Collections** library, listed first,
+  as a box set each with its own tile, background and logo. A box set lists its
+  catalogs' titles together, a page of each in turn, with a title several of
+  them carry listed once, and ends at 500 titles as a library does. It cannot
+  be favourited or marked watched, and search does not return it.
 - **Movies and series** — with seasons, episodes, overviews, years and ratings
   from the same metadata providers the addon uses, with cast and crew, photos
   included.

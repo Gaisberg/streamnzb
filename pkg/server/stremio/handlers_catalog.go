@@ -312,6 +312,9 @@ func parseCatalogPath(path string) (catalogRequest, bool) {
 	if extra != nil {
 		req.Search = strings.TrimSpace(extra.Get("search"))
 		req.Genre = strings.TrimSpace(extra.Get("genre"))
+		if strings.EqualFold(req.Genre, noGenre) {
+			req.Genre = ""
+		}
 		if skip, err := strconv.Atoi(extra.Get("skip")); err == nil && skip > 0 {
 			req.Skip = skip
 		}
@@ -374,7 +377,7 @@ func (s *Server) serveCatalog(ctx context.Context, def CatalogDef, req catalogRe
 	// thinning it by the unfiltered rows above would hide titles that belong
 	// in the genre.
 	switch {
-	case req.Search == "" && req.Genre == "" && catalogUsesCrossDedup(def) && len(metas) > 0:
+	case req.Search == "" && req.Genre == "" && dropsHigherRankedTitles(def) && len(metas) > 0:
 		metas = filterHigherRankedDuplicates(metas, s.higherRankedCatalogIDs(ctx, req.Profile, def), previewIDKeys)
 	case req.Search != "" && def.Kind == "search" && len(metas) > 0:
 		metas = filterHigherRankedDuplicates(metas, s.higherRankedSearchKeys(ctx, req.Profile, def, req.Search), s.canonicalKeysFor(def.Type))
@@ -530,8 +533,12 @@ func previewReleaseTime(released string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func catalogUsesCrossDedup(def CatalogDef) bool {
-	return def.Provider != "external"
+// dropsHigherRankedTitles reports whether a catalog leaves out the titles a
+// higher home row already shows. A list the user chose stays complete, and so
+// does one a collection holds: it opens there without the rows above it, and
+// that includes one kept on the home screen, as both read the same list.
+func dropsHigherRankedTitles(def CatalogDef) bool {
+	return def.Provider != "external" && !def.InCollection
 }
 
 // pagesLocally reports whether a catalog can answer a skip out of a response
@@ -2017,8 +2024,10 @@ func (s *Server) higherRankedCatalogIDs(ctx context.Context, profile *config.Met
 		}
 		// User-pasted catalogs are intentionally excluded from cross-board
 		// deduplication. Never fetch an uncached third-party catalog merely to
-		// build the duplicate set for a built-in board row.
-		if def.Provider == "external" {
+		// build the duplicate set for a built-in board row. Grouped ones are not
+		// board rows at all, and a row must not lose a title to a list that is
+		// folded away.
+		if def.Provider == "external" || def.Grouped {
 			continue
 		}
 		// Best-effort de-duplication only: once the request's own deadline is

@@ -129,6 +129,22 @@ One caveat behind a reverse proxy or tunnel: every request arrives from the prox
 
 Passwords themselves are stored as salted argon2id hashes. Instances created before that change carry the older format and are upgraded silently on the next successful login — there is nothing to do, and no need to re-enter the password.
 
+## Single sign-on fails or the button is missing
+
+The login screen only says that sign-on failed; the reason is in the log.
+
+| Log message | What to check |
+|---|---|
+| `OIDC login is off` (startup) | The named variables. Both URLs must be `https`, without a query string |
+| `OIDC login could not start` | StreamNZB cannot reach the issuer, does not trust its certificate, or `OIDC_ISSUER` differs from the published issuer |
+| `OIDC login refused by the provider` | The provider's own log; often the redirect URI, scopes or access policy |
+| `OIDC login failed` with `provider refused` | Client ID, secret or token endpoint auth method. `invalid_grant`, or a 401 from `userinfo`, can also mean the callback was opened twice: sign in again |
+| `OIDC login failed` naming the groups claim or group | The user's groups, and that the provider sends `groups` as a list. Keycloak may send `/group` with a [leading slash](remote-access.md#keycloak) |
+
+Anyone can cause these by starting sign-ins, so each different message is a warning at most once a minute. Repeats within the minute are logged at Debug.
+
+`no matching login in progress` (logged at Debug) means the login took over ten minutes, the callback was opened again after the sign-in finished, StreamNZB restarted in between, or the browser did not keep the cookie because the sign-in started on a different host from the redirect URI.
+
 ## Force password reset on next startup
 
 If you need to force the admin account to land on the password-change screen after restart, set:
@@ -139,3 +155,28 @@ ADMIN_FORCE_PASSWORD_RESET=true
 
 After the password has been changed, remove or disable this env var.
 When it remains enabled, StreamNZB will keep forcing the password-reset prompt on startup.
+
+This does not sign you in or reset a password you do not know: it only lets a signed-in admin set a new one without the current one.
+
+## Lost admin password
+
+Set `ADMIN_FORCE_PASSWORD_RESET=true` as above and restart. Then, whichever you have:
+
+- **A browser that is still signed in, or a working [SSO login](remote-access.md#single-sign-on-with-openid-connect):** open the dashboard and set a new password on the change screen.
+- **Neither:** use the admin token, the value of `admin_token` in `config.json` in the [data directory](configuration.md#data-directory). The token is what authenticates this request; the env var only waives the current password. Never put it in a URL. This is for an interactive Bash on Linux or WSL, with the Linux `curl` and `jq`. It does not work with the native Windows `curl` in Git Bash, which cannot reliably read the `<(...)` stream. Change the address to yours and paste the whole block, parentheses included. It prompts for the token and for a new password of at least 6 characters, and shows neither:
+
+  ```bash
+  (
+    set +ax; unset token password   # no tracing, nothing exported
+    IFS= read -rsp 'Admin token: ' token; echo
+    IFS= read -rsp 'New password: ' password; echo
+    printf %s "$password" | jq -Rs '{password: .}' |
+      curl --disable -H @<(printf 'Authorization: Bearer %s\n' "$token") \
+        -H 'Content-Type: application/json' --data-binary @- \
+        https://streamnzb.example.com/api/auth/change-password
+  )
+  ```
+
+  `--disable` keeps your default `curl` configuration out of it, which could turn on tracing or turn off certificate checks. The variables are gone when the block ends. A refusal is printed as an `error`; otherwise log in with the new password.
+
+Either way, remove the env var again afterwards.

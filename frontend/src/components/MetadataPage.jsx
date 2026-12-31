@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label"
 import { PasswordInput } from "@/components/ui/password-input"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Slider } from "@/components/ui/slider"
+import { CatalogCollections } from "@/components/CatalogCollections"
 import { EnvOverrideIndicator } from "@/components/EnvOverrideIndicator"
 import { ProfileManager } from "@/components/ProfileManager"
 import { SortableList, SortableRow } from "@/components/SortableList"
@@ -17,6 +18,7 @@ import { SelectionSection } from "@/components/ui/selection-section"
 import { moveItem, uniquePreserveOrder } from "@/lib/lists"
 import { Check, ChevronRight, Info, KeyRound, Link2, Loader2, Pencil, Plus, RotateCcw, Search, ShieldCheck, TriangleAlert, X } from "lucide-react"
 import { apiFetch } from "@/api"
+import { forkCollections } from "@/lib/collections"
 import { nameKey, usageByName } from "@/lib/usage"
 import { cn } from "@/lib/utils"
 
@@ -158,6 +160,22 @@ function effectiveToggles(savedCatalogs) {
   return byID
 }
 
+// isHiddenCatalog spots a saved row the registry leaves out for now: Simkl's,
+// while no account is linked. Any other unknown id is stale, and a save refuses it.
+function isHiddenCatalog(id, registry) {
+  return id.startsWith("simkl.") && !registry.some((def) => def.id === id)
+}
+
+// catalogOrder is the visible rows with the hidden ones in their saved places.
+// List edits start from it, so hidden rows are carried along.
+function catalogOrder(rows, savedCatalogs, registry) {
+  if (savedCatalogs == null) return rows
+  const byID = effectiveToggles(savedCatalogs)
+  return savedCatalogs
+    .filter((toggle) => byID.get(toggle.id) === toggle && (rows.includes(toggle.id) || isHiddenCatalog(toggle.id, registry)))
+    .map((toggle) => toggle.id)
+}
+
 // catalogToggles rebuilds the saved list in the given order without losing
 // names. A renamed built-in that leaves the list is kept disabled, so it comes
 // back with its name. Only registry ids are kept: a save refuses unknown ones.
@@ -166,7 +184,7 @@ function catalogToggles(ids, savedCatalogs, registry) {
   const byID = effectiveToggles(saved)
   const builtIn = new Set(registry.map((def) => def.id))
   return [
-    ...ids.map((id) => ({ ...byID.get(id), id, enabled: true })),
+    ...ids.map((id) => isHiddenCatalog(id, registry) ? byID.get(id) : { ...byID.get(id), id, enabled: true }),
     ...saved
       .filter((toggle) => toggle.name && builtIn.has(toggle.id) && !ids.includes(toggle.id))
       // A duplicate of an enabled entry must not outlive it and supply the name.
@@ -250,7 +268,10 @@ function MetadataProfileEditor({ draft, revision, onChange, registry, registryEr
   const defsByID = useMemo(() => new Map(allDefs.map((def) => [def.id, def])), [allDefs])
   const rows = useMemo(() => seedRows(allDefs, draft.catalogs ?? null), [allDefs, draft.catalogs])
 
-  const setRows = (next) => {
+  const order = useMemo(() => catalogOrder(rows, draft.catalogs, registry), [rows, draft.catalogs, registry])
+
+  // next is an edited copy of order, not of rows, which lacks the hidden ones.
+  const setOrder = (next) => {
     onChange({ ...draft, catalogs: catalogToggles(next, draft.catalogs, registry) })
   }
 
@@ -326,11 +347,11 @@ function MetadataProfileEditor({ draft, revision, onChange, registry, registryEr
       remote_id: catalog.remote_id,
       supports_skip: catalog.supports_skip !== false,
     }]
-    onChange({ ...draft, external_catalogs: next, catalogs: catalogToggles([...rows, next[next.length - 1].id], draft.catalogs, registry) })
+    onChange({ ...draft, external_catalogs: next, catalogs: catalogToggles([...order, next[next.length - 1].id], draft.catalogs, registry) })
   }
 
   const renameExternalCatalog = (id, name) => onChange({ ...draft, external_catalogs: externalRows.map((source) => source.id === id ? { ...source, name } : source) })
-  const removeCatalog = (id) => onChange({ ...draft, catalogs: catalogToggles(rows.filter((rowID) => rowID !== id), draft.catalogs, registry), external_catalogs: externalRows.filter((source) => source.id !== id) })
+  const removeCatalog = (id) => onChange({ ...draft, catalogs: catalogToggles(order.filter((rowID) => rowID !== id), draft.catalogs, registry), external_catalogs: externalRows.filter((source) => source.id !== id) })
   // An empty name drops the override. An unchanged one is not saved, so a
   // never-configured profile keeps following the default list.
   const setCatalogName = (def, name) => {
@@ -391,7 +412,7 @@ function MetadataProfileEditor({ draft, revision, onChange, registry, registryEr
               </Button>
             </div>
           ) : (
-            <SortableList ids={rows} onMove={(from, to) => setRows(moveItem(rows, from, to))}>
+            <SortableList ids={rows} onMove={(from, to) => setOrder(moveItem(order, order.indexOf(rows[from]), order.indexOf(rows[to])))}>
               <div className="space-y-2">
                 {rows.map((id) => {
                   const def = defsByID.get(id)
@@ -504,6 +525,12 @@ function MetadataProfileEditor({ draft, revision, onChange, registry, registryEr
           </div>
         </CardContent>
       </Card>
+
+      <CatalogCollections
+        collections={draft.collections}
+        catalogs={rows.map((id) => defsByID.get(id)).filter(Boolean)}
+        onChange={(next) => onChange({ ...draft, collections: next.length ? next : undefined })}
+      />
 
       <Card className="border border-border bg-card">
         <CardHeader className="pb-3">
@@ -734,7 +761,7 @@ function MetadataProfileEditor({ draft, revision, onChange, registry, registryEr
                     key={def.id}
                     type="button"
                     className="flex w-full items-center justify-between gap-2 rounded-md border border-transparent px-2 py-2 text-left transition-colors hover:border-border hover:bg-muted/40"
-                    onClick={() => setRows([...rows, def.id])}
+                    onClick={() => setOrder([...order, def.id])}
                   >
                     <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="truncate text-sm">{def.name}</span>
@@ -872,6 +899,7 @@ export function MetadataPage({ config, onPersist, isSaving, saveStatus }) {
         usage={usage}
         summarize={(profile) => summarize(profile, registry, certOptions)}
         newProfile={defaultMetadataProfile}
+        normalizeOnDuplicate={forkCollections}
         describeDelete={describeDelete}
         entityLabel="metadata profile"
         emptyText="No metadata profiles yet. Without one, every stream serves streams only."

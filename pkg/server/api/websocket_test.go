@@ -1004,3 +1004,29 @@ func TestClearPatchedFilterProfilesLeavesUnrelatedPatchAlone(t *testing.T) {
 		t.Fatalf("expected filter profiles preserved, got %d", len(cfg.FilterProfiles))
 	}
 }
+
+func TestValidateConfigChecksCollections(t *testing.T) {
+	s := &Server{}
+	validate := func(collections ...config.CatalogCollection) map[string]string {
+		return s.validateConfig(&config.Config{MetadataProfiles: []config.MetadataProfileConfig{{Name: "Default", Collections: collections}}})
+	}
+	valid := config.CatalogCollection{
+		ID: "a", Name: "Films", Shape: "landscape", Poster: "https://img.test/p.png", Background: "http://nas.lan/b.jpg",
+		// A catalog the profile has since dropped keeps its place.
+		Catalogs: []string{"tmdb.popular.movie", "external.gone"},
+	}
+	for key, msg := range validate(valid) {
+		if strings.Contains(key, "collections") {
+			t.Fatalf("valid collection refused: %s: %s", key, msg)
+		}
+	}
+	errs := validate(valid,
+		config.CatalogCollection{ID: "a", Name: "Same id"},
+		config.CatalogCollection{Name: " ", Shape: "round", Poster: "tile.png", Background: "ftp://img.test/b.jpg", Logo: "javascript:alert(1)"},
+	)
+	for _, key := range []string{"1.id", "2.id", "2.name", "2.shape", "2.poster", "2.background", "2.logo"} {
+		if errs["metadata_profiles.0.collections."+key] == "" {
+			t.Errorf("%s was accepted: %#v", key, errs)
+		}
+	}
+}

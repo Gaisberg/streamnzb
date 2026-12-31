@@ -104,6 +104,9 @@ type baseItem struct {
 	Container                string        `json:"Container,omitempty"`
 	Taglines                 []string      `json:"Taglines,omitempty"`
 	Tags                     []string      `json:"Tags,omitempty"`
+	// PrimaryImageAspectRatio is width over height, set on box sets only: their
+	// tile need not be a 2:3 poster.
+	PrimaryImageAspectRatio *float64 `json:"PrimaryImageAspectRatio,omitempty"`
 }
 
 type externalURL struct {
@@ -308,19 +311,24 @@ func (s *Server) setIdentity(item *baseItem, path string) {
 
 // viewItem is the library folder for a catalog.
 func (s *Server) viewItem(def stremio.CatalogDef) *baseItem {
+	return s.libraryItem(viewID(def.ID), def.Name, collectionType(def.Type))
+}
+
+// libraryItem is the skeleton of a library folder.
+func (s *Server) libraryItem(id, name, kind string) *baseItem {
 	item := &baseItem{
-		Name:           def.Name,
+		Name:           name,
 		ServerID:       s.serverID(),
-		ID:             viewID(def.ID),
-		SortName:       strings.ToLower(def.Name),
+		ID:             id,
+		SortName:       strings.ToLower(name),
 		IsFolder:       true,
 		Type:           "CollectionFolder",
-		CollectionType: collectionType(def.Type),
+		CollectionType: kind,
 		LocationType:   "FileSystem",
 		PlayAccess:     "Full",
-		UserData:       &userData{Key: viewID(def.ID), ItemID: viewID(def.ID)},
+		UserData:       &userData{Key: id, ItemID: id},
 	}
-	s.setIdentity(item, "/"+pathSlug(def.Name))
+	s.setIdentity(item, "/"+pathSlug(name))
 	return item
 }
 

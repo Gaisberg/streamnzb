@@ -6,10 +6,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { AlertCircle, Loader2 } from "lucide-react"
 import { apiFetch } from "@/api"
 
-export default function Login({ onLogin, version }) {
+// Why it failed is only in the server log.
+const SSO_ERROR = 'Single sign-on failed. Try again or use your password.'
+
+export default function Login({ onLogin, version, ssoUrl, ssoFailed }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState(ssoFailed ? SSO_ERROR : '')
   const [loading, setLoading] = useState(false)
 
   const handleSubmit = async (e) => {
@@ -102,6 +105,11 @@ export default function Login({ onLogin, version }) {
               )}
             </Button>
           </form>
+          {ssoUrl && (
+            <Button asChild variant="outline" className="mt-4 w-full">
+              <a href={ssoUrl}>Sign in with SSO</a>
+            </Button>
+          )}
         </CardContent>
       </Card>
     </div>

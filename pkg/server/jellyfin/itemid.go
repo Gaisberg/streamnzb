@@ -36,7 +36,8 @@ import (
 // content type in [1] and a hash of its lower-cased name in [2..14],
 // resolved against the genre names the stream's metadata knows. A person has
 // no content type: [2] is the tmdb scheme and [3..8] the TMDB person id, so
-// it decodes with no lookup at all.
+// it decodes with no lookup at all. A collection, like a view, is a hash in
+// [1..14], of its configured id.
 
 type itemKind byte
 
@@ -53,6 +54,10 @@ const (
 	// kindPerson is a TMDB person: scheme tmdb and the person id in the numeric
 	// field, nothing else. Two people who share a name differ in the number.
 	kindPerson
+	// kindCollection is a collection of catalogs, a box set to clients. Like a
+	// view it is a hash, of the collection's id, resolved against the stream's
+	// own collections.
+	kindCollection
 )
 
 type idScheme byte
@@ -86,6 +91,10 @@ type itemID struct {
 	// hash, kept in GenreKey (the id itself) for genreNameOf to resolve.
 	GenreName string
 	GenreKey  string
+	// CollectionID is set when encoding a collection. A decoded one has only
+	// its hash, kept in CollectionKey (the id itself).
+	CollectionID  string
+	CollectionKey string
 }
 
 // checksum keeps a random GUID — a client probing, or an id from a real
@@ -99,11 +108,17 @@ func checksum(b []byte) byte {
 }
 
 func (id itemID) encode() string {
+	if id.CollectionKey != "" {
+		return id.CollectionKey
+	}
 	var b [16]byte
 	b[0] = byte(id.Kind)
 	switch id.Kind {
 	case kindView:
 		h := sha1.Sum([]byte(id.CatalogID))
+		copy(b[1:15], h[:14])
+	case kindCollection:
+		h := sha1.Sum([]byte(id.CollectionID))
 		copy(b[1:15], h[:14])
 	case kindGenre:
 		b[1] = contentTypeCodes[id.ContentType]
@@ -134,7 +149,15 @@ func decodeItemID(s string) (itemID, error) {
 		return itemID{}, errBadItemID
 	}
 	id := itemID{Kind: itemKind(b[0])}
+	if id.Kind == kindCollection {
+		id.CollectionKey = hex.EncodeToString(b)
+		return id, nil
+	}
 	if id.Kind == kindView {
+		if viewID(collectionsCatalogID) == hex.EncodeToString(b) {
+			id.CatalogID = collectionsCatalogID
+			return id, nil
+		}
 		for _, def := range allCatalogs() {
 			if viewID(def.ID) == hex.EncodeToString(b) {
 				id.CatalogID = def.ID
@@ -232,6 +255,11 @@ func genreID(contentType, name string) string {
 // viewID is the id of the library folder for a catalog.
 func viewID(catalogID string) string {
 	return itemID{Kind: kindView, CatalogID: catalogID}.encode()
+}
+
+// collectionID is the id of the box set for a configured collection.
+func collectionID(id string) string {
+	return itemID{Kind: kindCollection, CollectionID: id}.encode()
 }
 
 // itemIDFor builds the id of a movie or series from its Stremio content id.

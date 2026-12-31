@@ -24,6 +24,10 @@ func validatePort(port int) string {
 	return ""
 }
 
+// lookupBindHost resolves a bind host's name. A variable so tests don't depend
+// on the DNS of the machine running them.
+var lookupBindHost = net.DefaultResolver.LookupIPAddr
+
 // validateBindHost checks a listener's bind host is something this machine can
 // bind: empty or an unspecified address (every interface), a loopback, or an
 // address — literal or resolved from a name — assigned to a local interface.
@@ -38,7 +42,7 @@ func validateBindHost(host string) string {
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), bindHostLookupTimeout)
 		defer cancel()
-		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		addrs, err := lookupBindHost(ctx, host)
 		if err != nil || len(addrs) == 0 {
 			return fmt.Sprintf("%q is not an IP address or a name this machine can resolve. Use 0.0.0.0 to listen on every interface", host)
 		}

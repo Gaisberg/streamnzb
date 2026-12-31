@@ -396,10 +396,15 @@ func RehydrateArchiveBlueprint(data []byte, files []UnpackableFile) (*ArchiveBlu
 		Target:       s.Target,
 		Parts:        make([]VirtualPartDef, 0, len(s.Parts)),
 	}
-	for _, sp := range s.Parts {
+	for i, sp := range s.Parts {
 		vol, ok := byName[sp.VolFileName]
 		if !ok {
 			return nil, false // volume set no longer matches; re-scan instead
+		}
+		if i > 0 && sp.VolOffset <= 0 {
+			// Saved when an unreadable second volume was still guessed at
+			// offset zero, which is the RAR signature, never media.
+			return nil, false
 		}
 		bp.Parts = append(bp.Parts, VirtualPartDef{
 			VirtualStart: sp.VirtualStart,

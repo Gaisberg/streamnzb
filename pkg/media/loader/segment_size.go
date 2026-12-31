@@ -144,6 +144,16 @@ func hasUniformNZBSegmentBytes(segments []*Segment) bool {
 	return true
 }
 
+// hasUniformNZBSegmentBytesWithTail is hasUniformNZBSegmentBytes with the last
+// segment held to the same size. Only then does the full-segment class speak for
+// the tail too: a tail of any other size has to be measured, however close it
+// sits. One declared 708,608 beside full articles of 716,800 was mapped as full,
+// and every volume after the first had its tail refused.
+func hasUniformNZBSegmentBytesWithTail(segments []*Segment) bool {
+	return len(segments) > 0 && hasUniformNZBSegmentBytes(segments) &&
+		segments[len(segments)-1].Bytes == segments[0].Bytes
+}
+
 func middleProbeIndex(segmentCount int) int {
 	if segmentCount <= 2 {
 		return 0

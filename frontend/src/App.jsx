@@ -62,6 +62,9 @@ function App() {
   const [currentUser, setCurrentUser] = useState(null)
   const [mustChangePassword, setMustChangePassword] = useState(false)
   const [theme, setTheme] = useState(() => normalizeTheme(localStorage.getItem('theme')))
+  // The server redirects back with ?sso_error after a failed single sign-on.
+  const [openedWithSsoError] = useState(() => new URLSearchParams(window.location.search).has('sso_error'))
+  const [ssoFailed, setSsoFailed] = useState(openedWithSsoError)
   const hasLoggedOutRef = useRef(false)
   const [route, setRoute] = useState(routeFromLocation)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -117,6 +120,7 @@ function App() {
     wsStatus,
     ws,
     version,
+    ssoUrl,
     logs,
     componentHealth,
     refreshComponentHealth,
@@ -161,6 +165,20 @@ function App() {
     return points
   }, [history, connHistory, streamHistory])
 
+  // Dropped from the address bar so a reload or bookmark does not repeat it.
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has('sso_error')) return
+    url.searchParams.delete('sso_error')
+    window.history.replaceState(null, '', url)
+  }, [])
+
+  // Signed in, by whatever way: a failure from before is history, and must not
+  // be waiting on the login screen after a logout.
+  useEffect(() => {
+    if (authenticated) setSsoFailed(false)
+  }, [authenticated])
+
   useEffect(() => {
     const pathParts = window.location.pathname.split('/').filter(p => p !== '')
     const isLegacyPath = pathParts.length > 0 && pathParts[0] !== 'api'
@@ -173,8 +191,10 @@ function App() {
     // it backwards — an admin reaching the UI through a reverse-proxy sub-path
     // was read as a stream client whenever that copy was missing. Asking the
     // server first answers it for both.
+    // A failed single sign-on lands here under a prefix too, and only the login
+    // screen reports it.
     const applyUnauthenticated = () => {
-      if (isLegacyPath) {
+      if (isLegacyPath && !openedWithSsoError) {
         hasLoggedOutRef.current = false
         setAuthenticated(true)
         setCurrentUser('legacy')
@@ -202,7 +222,7 @@ function App() {
       .finally(() => {
         setAuthChecked(true)
       })
-  }, [])
+  }, [openedWithSsoError])
 
   const handleLogin = (username, mustChange) => {
     hasLoggedOutRef.current = false
@@ -300,7 +320,7 @@ function App() {
   }
 
   if (!authenticated) {
-    return <Login onLogin={handleLogin} version={version} />
+    return <Login onLogin={handleLogin} version={version} ssoUrl={ssoUrl} ssoFailed={ssoFailed} />
   }
 
   if (mustChangePassword && currentUser) {
