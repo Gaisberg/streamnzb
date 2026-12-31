@@ -138,7 +138,11 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	if s.strmServer != nil {
 		version = s.strmServer.Version()
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"version": version})
+	out := map[string]string{"version": version}
+	if s.oidc != nil {
+		out["oidc_login_url"] = s.oidc.LoginURL()
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleAuthCheck(w http.ResponseWriter, r *http.Request) {
