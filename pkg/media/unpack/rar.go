@@ -1258,6 +1258,18 @@ type continuationProbe struct {
 	firstPackedSize int64 // opening block packed span on the first volume (parts[0])
 }
 
+// continuationProbeAttempts bounds how often the second volume's header is asked
+// for. A read refused over a wrong segment map discards that map, so asking again
+// mostly works; the loader rebuilds a file's map at most twice, so a fourth
+// attempt has nothing new to read.
+const continuationProbeAttempts = 3
+
+// errNoContinuation says the second volume does not carry on the target file.
+var errNoContinuation = errors.New("rar: next volume does not continue the file")
+
+// probeContinuation reads where the file's data sits in the volumes after the
+// first. It fails rather than guess: every later volume is laid out from this
+// one answer, and offset zero is the RAR header, served as video.
 func probeContinuation(ctx context.Context, allRarFiles []UnpackableFile, startIdx int, targetName string, password string) (continuationProbe, error) {
 	if err := contextErr(ctx); err != nil {
 		return continuationProbe{}, err
@@ -1282,14 +1294,22 @@ func probeContinuation(ctx context.Context, allRarFiles []UnpackableFile, startI
 	if password != "" {
 		listOpts = append(listOpts, rar.Password(password))
 	}
-	infos, err := rar.ListArchiveInfo(firstName, listOpts...)
-	if err != nil {
+	var infos []rar.ArchiveFileInfo
+	var err error
+	for attempt := 1; attempt <= continuationProbeAttempts; attempt++ {
+		infos, err = rar.ListArchiveInfo(firstName, listOpts...)
+		if err == nil {
+			break
+		}
 		if ctxErr := contextErr(ctx); ctxErr != nil {
 			return continuationProbe{}, ctxErr
 		}
+		logger.Debug("Continuation probe failed", "second_volume", secondName, "attempt", attempt, "err", err)
+	}
+	if err != nil {
+		// Only the attempt that decided the outcome counts as interrupted.
 		noteInterrupt(ctx, err)
-		logger.Debug("Continuation probe failed, falling back to zero offset", "err", err)
-		return continuationProbe{}, nil
+		return continuationProbe{}, fmt.Errorf("read continuation volume %s: %w", secondName, err)
 	}
 
 	// Gather every part of the target file across all returned entries, in the
@@ -1330,7 +1350,7 @@ func probeContinuation(ctx context.Context, allRarFiles []UnpackableFile, startI
 			"second_part_packed", targetParts[1].PackedSize)
 		return probe, nil
 	}
-	return continuationProbe{}, nil
+	return continuationProbe{}, fmt.Errorf("%w: %s", errNoContinuation, secondName)
 }
 
 func normalizeContinuationProbe(parts []rar.FilePartInfo) continuationProbe {

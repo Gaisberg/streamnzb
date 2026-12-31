@@ -650,7 +650,7 @@ func (f *File) PrimeUniformSegmentMapFromEstimator() bool {
 	if f == nil || len(f.segments) == 0 || f.estimator == nil {
 		return false
 	}
-	if !hasUniformNZBSegmentBytes(f.segments) {
+	if !hasUniformNZBSegmentBytesWithTail(f.segments) {
 		return false
 	}
 	// A read already caught an inherited size lying about this file; rebuilding
