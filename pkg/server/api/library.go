@@ -285,6 +285,8 @@ func (s *Server) handleLibraryStats(w http.ResponseWriter, r *http.Request) {
 		"pending_items":     stats.PendingItems,
 		"bad_items":         stats.BadItems,
 		"exported_items":    stats.ExportedItems,
+		"quota_items":       stats.QuotaItems,
+		"quota_nzb_bytes":   stats.QuotaNZBBytes,
 		"max_items":         maxItems,
 		"max_size_mb":       maxSizeMB,
 	})

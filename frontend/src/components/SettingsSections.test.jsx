@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { GeneralSettingsSection } from '@/components/GeneralSettingsSection'
 import { IntegrationsSettingsSection } from '@/components/IntegrationsSettingsSection'
 import { AdvancedSettingsSection } from '@/components/AdvancedSettingsSection'
@@ -26,4 +26,18 @@ describe('settings sections before the config loads', () => {
       )).not.toThrow()
     })
   }
+})
+
+describe('library limits', () => {
+  afterEach(cleanup)
+
+  it('saves the storage limit on its own', async () => {
+    const onPersist = vi.fn().mockResolvedValue({})
+    render(<AdvancedSettingsSection initialValues={{ library_max_size_mb: 250 }} envOverrides={[]} onPersist={onPersist} saveStatus={{}} onClearCache={vi.fn()} />)
+    const input = screen.getByLabelText(/Max NZB Storage/)
+    expect(input.value).toBe('250')
+    fireEvent.change(input, { target: { value: '5000' } })
+    fireEvent.blur(input)
+    await waitFor(() => expect(onPersist).toHaveBeenCalledWith({ library_max_size_mb: 5000 }, 'library'))
+  })
 })

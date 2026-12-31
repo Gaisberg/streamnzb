@@ -96,6 +96,10 @@ type LibraryStats struct {
 	PendingItems    int64 `json:"pending_items"`
 	BadItems        int64 `json:"bad_items"`
 	ExportedItems   int64 `json:"exported_items"`
+	// QuotaItems and QuotaNZBBytes are what the quota measures: the rows it
+	// may evict, so neither pinned nor exported ones.
+	QuotaItems    int64 `json:"quota_items"`
+	QuotaNZBBytes int64 `json:"quota_nzb_bytes"`
 }
 
 // ErrLibraryItemExported refuses an unforced delete of a row a file on the
@@ -108,7 +112,14 @@ type LibraryStore struct {
 	wdb *connRef // write handle
 	mu  sync.RWMutex
 	mgr *StateManager // database generation and guarded writes (dbGen, execIfGen)
+
+	// quotaHolds counts the imports in progress (HoldQuota); heldQuota is the
+	// last enforcement they put off. Both are guarded by mu.
+	quotaHolds int
+	heldQuota  *quotaLimits
 }
+
+type quotaLimits struct{ maxItems, maxSizeMB int }
 
 func NewLibraryStore(mgr *StateManager, db, wdb *connRef) *LibraryStore {
 	return &LibraryStore{db: db, wdb: wdb, mgr: mgr}
@@ -936,6 +947,11 @@ func (ls *LibraryStore) GetStats() (LibraryStats, error) {
 		return LibraryStats{}, fmt.Errorf("library totals: %w", err)
 	}
 
+	var err error
+	if stats.QuotaItems, stats.QuotaNZBBytes, err = ls.quotaUsageLocked(); err != nil {
+		return LibraryStats{}, fmt.Errorf("library quota usage: %w", err)
+	}
+
 	for _, q := range []struct {
 		dst   *int64
 		label string
@@ -963,34 +979,75 @@ func (ls *LibraryStore) GetStats() (LibraryStats, error) {
 // quota.
 const notExportedSQL = `id NOT IN (` + exportedIDsSQL + `)`
 
+// evictableSQL selects the rows the quota may evict, which are also the only
+// ones it counts. Counting a row it cannot evict would let imported releases
+// use up the budget, and every new row would then go the moment it is stored.
+const evictableSQL = `pinned = 0 AND ` + notExportedSQL
+
 // exportedIDsSQL lists the library ids a file on the export aliases.
 const exportedIDsSQL = `SELECT item_id FROM export_nodes WHERE item_id IS NOT NULL AND item_id <> ''`
 
+// quotaUsageLocked measures the rows the quota counts. The caller must hold
+// ls.mu.
+func (ls *LibraryStore) quotaUsageLocked() (items, nzbBytes int64, err error) {
+	err = ls.db.QueryRow(`SELECT COUNT(*), COALESCE(CAST(SUM(length(nzb_data)) AS BIGINT), 0) FROM library_nzbs WHERE `+evictableSQL).Scan(&items, &nzbBytes)
+	return items, nzbBytes, err
+}
+
+// HoldQuota puts eviction off until release is called. An import holds it from
+// its first stored row until its files are published: until then nothing marks
+// the rows as exported, and evicting one fails the import. The last release
+// runs the enforcement that was put off. Calling release again does nothing.
+func (ls *LibraryStore) HoldQuota() (release func()) {
+	if ls == nil {
+		return func() {}
+	}
+	ls.mu.Lock()
+	ls.quotaHolds++
+	ls.mu.Unlock()
+	return sync.OnceFunc(func() {
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		ls.quotaHolds--
+		if held := ls.heldQuota; held != nil && ls.quotaHolds == 0 {
+			ls.heldQuota = nil
+			ls.enforceQuotaLocked(held.maxItems, held.maxSizeMB)
+		}
+	})
+}
+
+// EnforceQuota evicts the least recently used rows beyond either limit; a limit
+// of zero or less is not applied. Only evictable rows count (evictableSQL).
 func (ls *LibraryStore) EnforceQuota(maxItems int, maxSizeMB int) error {
 	if ls == nil || ls.db == nil {
 		return nil
 	}
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
+	if ls.quotaHolds > 0 {
+		ls.heldQuota = &quotaLimits{maxItems: maxItems, maxSizeMB: maxSizeMB}
+		return nil
+	}
+	ls.enforceQuotaLocked(maxItems, maxSizeMB)
+	return nil
+}
 
-	// 1. Count-based: evict the oldest non-pinned rows beyond maxItems.
+func (ls *LibraryStore) enforceQuotaLocked(maxItems int, maxSizeMB int) {
+	// 1. Count-based: evict the oldest rows beyond maxItems.
 	if maxItems > 0 {
-		var count int
-		_ = ls.db.QueryRow(`SELECT COUNT(*) FROM library_nzbs WHERE pinned = 0 AND ` + notExportedSQL).Scan(&count)
-		if count > maxItems {
-			ls.deleteItemsLocked(ls.oldestNonPinnedIDsLocked(count - maxItems))
+		count, _, _ := ls.quotaUsageLocked()
+		if count > int64(maxItems) {
+			ls.deleteItemsLocked(ls.oldestEvictableIDsLocked(int(count) - maxItems))
 		}
 	}
 
-	// 2. Size-based: evict oldest non-pinned rows until the stored footprint
-	//    (compressed nzb_data bytes) is within budget. Pinned rows are never
-	//    evicted, so if they alone exceed the budget we stop early.
+	// 2. Size-based: evict the oldest rows until the stored footprint
+	//    (compressed nzb_data bytes) is within budget.
 	if maxSizeMB > 0 {
 		limit := int64(maxSizeMB) * 1024 * 1024
-		var total int64
-		_ = ls.db.QueryRow(`SELECT COALESCE(CAST(SUM(length(nzb_data)) AS BIGINT), 0) FROM library_nzbs`).Scan(&total)
+		_, total, _ := ls.quotaUsageLocked()
 		if total > limit {
-			rows, err := ls.db.Query(`SELECT id, length(nzb_data) FROM library_nzbs WHERE pinned = 0 AND ` + notExportedSQL + ` ORDER BY last_accessed_at ASC`)
+			rows, err := ls.db.Query(`SELECT id, length(nzb_data) FROM library_nzbs WHERE ` + evictableSQL + ` ORDER BY last_accessed_at ASC`)
 			if err == nil {
 				var ids []string
 				for total > limit && rows.Next() {
@@ -1006,16 +1063,15 @@ func (ls *LibraryStore) EnforceQuota(maxItems int, maxSizeMB int) error {
 			}
 		}
 	}
-	return nil
 }
 
-// oldestNonPinnedIDsLocked returns up to n non-pinned ids, oldest-accessed first.
+// oldestEvictableIDsLocked returns up to n evictable ids, oldest-accessed first.
 // The caller must hold ls.mu.
-func (ls *LibraryStore) oldestNonPinnedIDsLocked(n int) []string {
+func (ls *LibraryStore) oldestEvictableIDsLocked(n int) []string {
 	if n <= 0 {
 		return nil
 	}
-	rows, err := ls.db.Query(`SELECT id FROM library_nzbs WHERE pinned = 0 AND `+notExportedSQL+` ORDER BY last_accessed_at ASC LIMIT ?`, n)
+	rows, err := ls.db.Query(`SELECT id FROM library_nzbs WHERE `+evictableSQL+` ORDER BY last_accessed_at ASC LIMIT ?`, n)
 	if err != nil {
 		return nil
 	}

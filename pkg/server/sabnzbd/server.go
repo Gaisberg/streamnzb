@@ -111,10 +111,13 @@ type Options struct {
 	// calls it once, before the first job runs: a job cut short by a stop
 	// leaves its row pending, and no retry comes back for it.
 	DiscardUnvalidated func(sources []string) (int, error)
-	Publish            PublishFunc
-	ExportEnabled      func() bool
-	State              State
-	Version            string
+	// HoldLibrary keeps the library quota from evicting anything until the
+	// returned func is called. A job holds it until its files are published.
+	HoldLibrary   func() (release func())
+	Publish       PublishFunc
+	ExportEnabled func() bool
+	State         State
+	Version       string
 }
 
 type jobStatus string
@@ -915,6 +918,9 @@ func (s *Server) nextJob(now time.Time) (*job, time.Duration) {
 func (s *Server) process(j *job) {
 	ctx := j.ctxForProcess
 	defer j.cancel()
+	if s.opts.HoldLibrary != nil {
+		defer s.opts.HoldLibrary()()
+	}
 	contentType := contentTypeForCategory(j.Category)
 	var items []*persistence.LibraryItem
 	var err error

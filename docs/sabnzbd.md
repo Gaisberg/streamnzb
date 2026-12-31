@@ -230,12 +230,21 @@ import still goes through.
 
 ## The library quota
 
-The library keeps at most `library_max_items` rows and `library_max_size_mb`
-of stored NZBs, evicting the least recently played first. A row a download
-client's folder on the export still points at is never evicted: the *arr
-imported it as a file, and the file disappearing would be a silent loss in
-its library. Rows shown only under the generated `library/` tree remain
-subject to the quota.
+The library has two limits, both under **System → Advanced → Library & Pre-Indexer Engine**:
+**Max Cached Items** (`library_max_items`, default 5000) and **Max NZB
+Storage** (`library_max_size_mb`, default 250), the space the compressed NZBs
+take in the database. Whichever is reached first applies, evicting the least
+recently played releases.
+
+A row a download client's folder on the export still points at is never
+evicted: the *arr imported it as a file, and the file disappearing would be a
+silent loss in its library. Such rows, and pinned ones, do not count towards
+either limit, so a large imported library never crowds out new releases; the
+database can grow past the storage limit by what they take. Rows shown only
+under the generated `library/` tree remain subject to the quota.
+
+Nothing is evicted while a job is importing, so a big season pack is always
+published whole. The limits are applied again when the job ends.
 
 ## Deleting from the Library page
 

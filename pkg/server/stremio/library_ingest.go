@@ -884,7 +884,7 @@ func (s *Server) ingestedLibraryItem(contentType, contentID string, season, epis
 			return item, nil
 		}
 	}
-	return nil, fmt.Errorf("validated release was not stored (library auto-save may be off and the save failed)")
+	return nil, fmt.Errorf("validated release is missing from the library; the log has the reason if saving it failed")
 }
 
 // discardPendingIngestRow deletes the row an ingest stored as pending and

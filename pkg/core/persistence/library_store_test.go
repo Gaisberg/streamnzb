@@ -1,6 +1,7 @@
 package persistence
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -509,6 +510,77 @@ func TestEnforceQuotaSparesExportedRows(t *testing.T) {
 		if (item != nil) != want {
 			t.Errorf("%s present=%v, want %v", id, item != nil, want)
 		}
+	}
+}
+
+// Imported and pinned rows larger than the whole budget must not make the
+// quota evict every new row as it is stored.
+func TestEnforceQuotaCountsOnlyEvictableRows(t *testing.T) {
+	m := openTestManager(t)
+	ls, es := m.LibraryStore(), m.ExportStore()
+	_ = es.EnsureRoots()
+	big := make([]byte, 2*1024*1024)
+	if _, err := rand.Read(big); err != nil {
+		t.Fatal(err)
+	}
+	store := func(id string, nzb []byte, pinned bool) {
+		t.Helper()
+		if err := ls.StoreItem(&LibraryItem{ID: id, ContentType: "movie", ContentID: id, ReleaseTitle: id, NZBData: nzb, Pinned: pinned, Status: LibraryStatusGood}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store("imported", big, false)
+	store("pinned", big, true)
+	store("new", []byte("<nzb/>"), false)
+	downloads, _, _ := es.Child(0, ExportRootDownloads)
+	job, _ := es.Mkdir(downloads.ID, "job")
+	if _, err := es.AddFile(job.ID, "movie.mkv", "imported"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.EnforceQuota(1, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"imported", "pinned", "new"} {
+		if item, _ := ls.GetItem(id); item == nil {
+			t.Errorf("%s was evicted", id)
+		}
+	}
+	stats, err := ls.GetStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.TotalItems != 3 || stats.QuotaItems != 1 || stats.QuotaNZBBytes <= 0 || stats.QuotaNZBBytes > 1024 {
+		t.Errorf("stats = %+v, want the quota to count the new row only", stats)
+	}
+}
+
+func TestHoldQuotaPutsEvictionOffUntilTheLastRelease(t *testing.T) {
+	ls := openTestManager(t).LibraryStore()
+	first, second := ls.HoldQuota(), ls.HoldQuota()
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("tt%d", i)
+		if err := ls.StoreItem(&LibraryItem{ID: id, ContentType: "movie", ContentID: id, ReleaseTitle: id, NZBData: []byte("<nzb/>")}); err != nil {
+			t.Fatal(err)
+		}
+		if err := ls.EnforceQuota(1, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := func() int64 {
+		stats, err := ls.GetStats()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stats.TotalItems
+	}
+	first()
+	first() // a second call must not release the other hold
+	if n := rows(); n != 3 {
+		t.Fatalf("rows while held = %d, want 3", n)
+	}
+	second()
+	if n := rows(); n != 1 {
+		t.Fatalf("rows after the last release = %d, want 1", n)
 	}
 }
 

@@ -68,6 +68,29 @@ function clearDescription(stats) {
   return `${base} "Clear Non-Exported" deletes ${total - exported} and keeps the ${exported} exported over NFS. "Clear Everything" deletes all ${total}, and the ${exported} exported ones disappear from the Radarr or Sonarr library that imported them.`
 }
 
+// QuotaBar shows how much of a library limit the releases it counts use up.
+function QuotaBar({ label, used, max }) {
+  const percent = max > 0 ? Math.min(100, Math.round(((used ?? 0) / max) * 100)) : 0
+  return (
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuenow={percent}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      className="mt-1.5 h-1.5 w-full rounded-full bg-secondary overflow-hidden"
+    >
+      <div
+        className={cn(
+          'h-full transition-all',
+          percent >= 90 ? 'bg-destructive' : percent >= 75 ? 'bg-warning' : 'bg-primary'
+        )}
+        style={{ width: `${percent}%` }}
+      />
+    </div>
+  )
+}
+
 function SummaryTile({ label, value, tone, children }) {
   return (
     <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2">
@@ -226,9 +249,7 @@ export function LibraryPage({ onPlay } = {}) {
   const totalPages = Math.ceil(total / limit) || 1
   // A delete or a narrower filter can leave the current page past the end.
   if (page > totalPages) setPage(totalPages)
-  const quotaPercent = stats && stats.max_items > 0
-    ? Math.min(100, Math.round((stats.total_items / stats.max_items) * 100))
-    : 0
+  const maxNzbBytes = (stats?.max_size_mb ?? 250) * 1024 * 1024
   const hasActiveFilters = Boolean(debouncedSearch) || contentType !== 'all' || statusFilter !== 'all' || pinnedOnly
 
   return (
@@ -278,18 +299,11 @@ export function LibraryPage({ onPlay } = {}) {
                   <span> • {stats.exported_items} exported</span>
                 )}
               </div>
-              <div className="mt-1.5 h-1.5 w-full rounded-full bg-secondary overflow-hidden">
-                <div
-                  className={cn(
-                    'h-full transition-all',
-                    quotaPercent >= 90 ? 'bg-destructive' : quotaPercent >= 75 ? 'bg-warning' : 'bg-primary'
-                  )}
-                  style={{ width: `${quotaPercent}%` }}
-                />
-              </div>
+              <QuotaBar label="Item limit used" used={stats?.quota_items} max={stats?.max_items} />
             </SummaryTile>
             <SummaryTile label="NZB Storage" value={formatBytes(stats?.total_nzb_bytes)}>
-              <div className="text-xs text-muted-foreground">Gzip compressed NZB XML</div>
+              <div className="text-xs text-muted-foreground">Max {formatBytes(maxNzbBytes)}, exported and pinned not counted</div>
+              <QuotaBar label="Storage limit used" used={stats?.quota_nzb_bytes} max={maxNzbBytes} />
             </SummaryTile>
             <SummaryTile label="Media Footprint" value={formatBytes(stats?.total_size_bytes)}>
               <div className="text-xs text-muted-foreground">Total media release size</div>

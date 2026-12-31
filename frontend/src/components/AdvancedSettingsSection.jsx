@@ -345,9 +345,14 @@ export const AdvancedSettingsSection = React.memo(function AdvancedSettingsSecti
               />
             )}
           </FormSettingRow>
-          <FormSettingRow control={control} name="library_max_items" label="Max Cached Items" description={<>Maximum releases to store before LRU eviction deletes oldest entries. Default 5000.</>}>
+          <FormSettingRow control={control} name="library_max_items" label="Max Cached Items" description={<>Most releases to keep. Past this or the storage limit below, whichever is reached first, the least recently used are deleted. Pinned releases and those Radarr or Sonarr imported are never deleted and do not count. Default 5000.</>}>
             {(field) => (
               <Input type="number" min={10} max={100000} {...field} onChange={e => field.onChange(Number(e.target.value))} onBlur={blurCommit(field, 'library_max_items')} className={`h-9 font-mono text-xs ${controlMediumClass}`} />
+            )}
+          </FormSettingRow>
+          <FormSettingRow control={control} name="library_max_size_mb" label="Max NZB Storage (MB)" description={<>Most database space the stored NZB files may take, compressed. This is not the size of the media, which is never stored. The same releases are exempt. Default 250.</>}>
+            {(field) => (
+              <Input type="number" min={10} {...field} onChange={e => field.onChange(Number(e.target.value))} onBlur={blurCommit(field, 'library_max_size_mb')} className={`h-9 font-mono text-xs ${controlMediumClass}`} />
             )}
           </FormSettingRow>
         </SettingsCard>

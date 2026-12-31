@@ -493,3 +493,31 @@ func TestStatsCountJobsAndReasons(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// Until a job's files are published nothing marks its rows as exported, so
+// the library quota has to stay held through both steps, and be let go after.
+func TestJobHoldsTheLibraryUntilPublished(t *testing.T) {
+	var held atomic.Bool
+	var duringIngest, duringPublish bool
+	released := make(chan struct{})
+	s := New(Options{
+		HoldLibrary: func() func() {
+			held.Store(true)
+			return func() { held.Store(false); close(released) }
+		},
+		Ingest: func(context.Context, *auth.Stream, stremio.IngestRequest) ([]*persistence.LibraryItem, error) {
+			duringIngest = held.Load()
+			return []*persistence.LibraryItem{{ID: "x"}}, nil
+		},
+		Publish: func(_ context.Context, jobName string, _ *persistence.LibraryItem) (string, bool) {
+			duringPublish = held.Load()
+			return "/downloads/" + jobName, true
+		},
+		CompleteDir: func() string { return "/mnt" },
+	})
+	s.process(&job{Name: "Movie.2026-GRP", cancel: func() {}, ctxForProcess: context.Background()})
+	<-released
+	if !duringIngest || !duringPublish {
+		t.Fatalf("held during ingest = %v, during publish = %v, want both", duringIngest, duringPublish)
+	}
+}

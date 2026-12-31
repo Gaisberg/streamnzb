@@ -459,7 +459,8 @@ func main() {
 		Categories: func() []string {
 			return strings.Split(apiServer.Config().SabnzbdCategories, ",")
 		},
-		Ingest: stremioServer.IngestLibraryRelease,
+		Ingest:      stremioServer.IngestLibraryRelease,
+		HoldLibrary: func() func() { return stateMgr.LibraryStore().HoldQuota() },
 		DiscardUnvalidated: func(sources []string) (int, error) {
 			return stateMgr.LibraryStore().DeleteUnvalidatedIngests(sources)
 		},
