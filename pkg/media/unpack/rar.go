@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -331,9 +332,9 @@ func ScanArchive(ctx context.Context, files []UnpackableFile, password string, t
 		settled := false
 		defer func() { scan.end(settled) }()
 		scanVols := scanVolumesParallel
-		if mode == "pinned" {
-			// A pinned scan reads every volume to find one entry's header;
-			// a volume lost in transit can be the one that holds it.
+		if mode != "fast" {
+			// This scan reads every volume to find one entry's header; a
+			// volume lost in transit can be the one that holds it.
 			scanVols = scanVolumesRetryingFailures
 		}
 		parts, diagnostics, err := scanVols(scanCtx, scanFirstVols, password)
@@ -378,7 +379,8 @@ func ScanArchive(ctx context.Context, files []UnpackableFile, password string, t
 		}
 
 		bp, err := buildBlueprint(ctx, parts, rarFiles, password, target)
-		if err != nil && errors.Is(err, errPinnedEntryNotInScan) && diagnostics.failedScans > 0 {
+		unread := diagnostics.failedScans > 0
+		if unread && (errors.Is(err, errPinnedEntryNotInScan) || (mode != "fast" && (errors.Is(err, errNoMediaInScan) || errors.Is(err, errMediaPartsShort)))) {
 			// The entry may be in a volume that could not be read: no
 			// verdict on whether the archive holds it. Left open for the rest
 			// of the attempt: a later pass may never reopen what this one could
@@ -386,6 +388,16 @@ func ScanArchive(ctx context.Context, files []UnpackableFile, password string, t
 			// limit, a compressed header, a fallback), and nothing settles it.
 			scan.listing.Store(true)
 			return nil, fmt.Errorf("%w: %d volume header(s) unreadable: %w", ErrArchiveListingIncomplete, diagnostics.failedScans, err)
+		}
+		// Once every volume was read, what is not there is not in the release,
+		// rather than missed by a scan cut short.
+		if !unread && len(scanFirstVols) == len(rarFiles) && NestDepthFromContext(ctx) == 0 {
+			if errors.Is(err, errNoMediaInScan) && !slices.ContainsFunc(parts, func(p filePart) bool { return IsArchiveFile(p.name) }) {
+				return nil, fmt.Errorf("%w (%d entries in %d volume(s))", ErrNoMediaInArchive, len(parts), len(rarFiles))
+			}
+			if errors.Is(err, errMediaPartsShort) {
+				return nil, fmt.Errorf("%w: %w", ErrArchiveVolumesMissing, err)
+			}
 		}
 		return bp, err
 	}
@@ -397,6 +409,11 @@ func ScanArchive(ctx context.Context, files []UnpackableFile, password string, t
 	if errors.Is(err, errPinnedEntryNotInScan) {
 		// The wanted entry starts in a later volume; its header is there.
 		return runScan(rarFiles, "pinned")
+	}
+	if (errors.Is(err, errNoMediaInScan) || errors.Is(err, errMediaPartsShort)) && len(firstVols) < len(rarFiles) {
+		// The volumes scanned hold only extras (subtitles or tools packed ahead of
+		// the video, which starts in a later volume) or only some of its parts.
+		return runScan(rarFiles, "full")
 	}
 
 	// Fast failover mode is always enabled: obfuscated sets can have random volume
@@ -721,6 +738,11 @@ func buildBlueprint(ctx context.Context, parts []filePart, allRarFiles []Unpacka
 	}
 
 	if scannedSize < targetSize && len(allRarFiles) > len(mainParts) {
+		if slices.ContainsFunc(mainParts, func(p filePart) bool { return p.volName != mainParts[0].volName }) {
+			// The later volumes were listed too: laying them out from the first
+			// one would add them a second time.
+			return nil, fmt.Errorf("%w: found %d of %d bytes of %s", errMediaPartsShort, scannedSize, targetSize, bestName)
+		}
 		mainParts, err = aggregateRemainingVolumes(ctx, mainParts, allRarFiles, bestName, targetSize, password)
 		if err != nil {
 			return nil, err
@@ -840,6 +862,22 @@ func mediaEntryNames(parts []filePart) []string {
 // that the volumes scanned so far do not contain a header for; ScanArchive
 // answers it by scanning every volume.
 var errPinnedEntryNotInScan = errors.New("rar: pinned entry not among the scanned headers")
+
+// errNoMediaInScan says the volumes scanned so far name neither a video nor an
+// archive that could hold one; ScanArchive answers it by scanning every volume.
+var errNoMediaInScan = errors.New("no video or nested archive found")
+
+// ErrNoMediaInArchive is the verdict once every volume was read: the archive
+// holds nothing to play.
+var ErrNoMediaInArchive = errors.New("archive holds no video")
+
+// errMediaPartsShort says the volumes, as far as they were read, do not add up
+// to the whole video; ScanArchive answers it by scanning every volume.
+var errMediaPartsShort = errors.New("volumes hold only part of the video")
+
+// ErrArchiveVolumesMissing is the verdict once every volume was read: the NZB
+// lacks volumes that hold the rest of the video.
+var ErrArchiveVolumesMissing = errors.New("release is missing archive volumes")
 
 // EnumerateArchiveMedia lists the media files stored in a RAR set by reading
 // the file headers of every volume, not just the first ones. A download-client
@@ -1405,7 +1443,7 @@ func tryNestedArchive(ctx context.Context, parts []filePart, allRarFiles []Unpac
 	}
 
 	if len(sets) == 0 {
-		return nil, errors.New("no video or nested archive found")
+		return nil, errNoMediaInScan
 	}
 
 	candidates := make([]namedEpisodeCandidate, 0, len(sets))

@@ -1891,6 +1891,10 @@ func availOutcomeForFailure(err error) availnzb.ReportOutcome {
 	// local bad-release verdict is durable; the shared database is left alone.
 	case errors.Is(err, unpack.ErrCompressedArchive):
 		return availnzb.SkippedOutcome("Not reported to AvailNZB because the release is compressed rather than unavailable; its articles are fine, it just cannot be streamed.")
+	case errors.Is(err, unpack.ErrNoMediaInArchive):
+		return availnzb.SkippedOutcome("The archive holds no video. Not reported to AvailNZB because its articles are available.")
+	case errors.Is(err, unpack.ErrArchiveVolumesMissing):
+		return availnzb.SkippedOutcome("This NZB is missing parts of the archive. Not reported to AvailNZB because another NZB of the same release may be complete.")
 	case errors.Is(err, unpack.ErrArchiveFastProbe):
 		return availnzb.SkippedOutcome("Not reported to AvailNZB because fast mode used heuristic archive probing.")
 	case strings.Contains(strings.ToLower(errMsg), "playback startup timeout"):

@@ -1,6 +1,7 @@
 package unpack
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -726,5 +727,131 @@ func TestEnumerateArchiveMediaRetriesThenReportsIncomplete(t *testing.T) {
 	}
 	if got := opened.Load(); got != 2*oneScan {
 		t.Fatalf("volumes opened %d times, want %d: each failed volume asked once more", got, 2*oneScan)
+	}
+}
+
+// Subtitles and tools can fill the first volume, with the video starting in a
+// later one.
+func TestScanFindsAVideoThatStartsInALaterVolume(t *testing.T) {
+	video := bytes.Repeat([]byte{7}, 4096)
+	vol := func(n int, entries ...rarEntry) UnpackableFile {
+		return &memoryUnpackableFile{name: fmt.Sprintf("Movie.part%02d.rar", n), data: rar5Files(entries...)}
+	}
+	extras := vol(1, rarEntry{"EXTRA/NO.SUP", []byte("subs")}, rarEntry{"EXTRA/ImgBurn.exe", []byte("tool")})
+	open := func(files ...UnpackableFile) (string, Blueprint, error) {
+		stream, name, _, bp, err := GetMediaStreamForEpisode(context.Background(), files, nil, "", EpisodeTarget{File: "Movie.part01.rar"})
+		if err == nil {
+			got, _ := io.ReadAll(stream)
+			_ = stream.Close()
+			if !bytes.Equal(got, video) {
+				t.Fatalf("served %d bytes that are not the video", len(got))
+			}
+		}
+		return name, bp, err
+	}
+
+	if name, _, err := open(extras, vol(2, rarEntry{"EXTRA/DK.SUP", []byte("subs")}), vol(3, rarEntry{"Movie.mkv", video})); err != nil || name != "Movie.mkv" {
+		t.Fatalf("got %q, %v; want the video in the third volume", name, err)
+	}
+
+	// Nothing anywhere is a verdict; a volume that could not be read is not.
+	_, _, err := open(extras, vol(2, rarEntry{"EXTRA/DK.SUP", []byte("subs")}))
+	if !errors.Is(err, ErrNoMediaInArchive) || errors.Is(err, ErrArchiveFastProbe) {
+		t.Fatalf("no video in any volume: %v, want a definitive verdict", err)
+	}
+	broken := rar5Files(rarEntry{"Movie.mkv", video})
+	for i := 8; i < 40; i++ {
+		broken[i] ^= 0xff
+	}
+	_, bp, err := open(extras, &memoryUnpackableFile{name: "Movie.part02.rar", data: broken})
+	if err == nil || errors.Is(err, ErrNoMediaInArchive) || !errors.Is(err, ErrArchiveFastProbe) || bp != nil {
+		t.Fatalf("unreadable volume: blueprint %T, err %v; want no verdict and nothing cached", bp, err)
+	}
+}
+
+// rar5Part is a piece of a stored file: whether it carries on from the volume
+// before, and into the next.
+type rar5Part struct {
+	name       string
+	total      int
+	data       []byte
+	from, into bool
+}
+
+func rar5PartVolume(index int, parts ...rar5Part) []byte {
+	out := append([]byte("Rar!\x1A\x07"), 0x01, 0x00)
+	if index == 0 {
+		out = append(out, rarBlock(1, 0, 0, rarVint(0x01))...)
+	} else {
+		out = append(out, rarBlock(1, 0, 0, append(rarVint(0x03), rarVint(uint64(index))...))...)
+	}
+	end := uint64(0)
+	for _, p := range parts {
+		var body []byte
+		for _, v := range []int{0, p.total, 0, 0, 0, len(p.name)} { // stored: method 0
+			body = append(body, rarVint(uint64(v))...)
+		}
+		flags := uint64(0x0002)
+		if p.from {
+			flags |= 0x0008
+		}
+		if p.into {
+			flags |= 0x0010
+			end = 0x0001
+		}
+		out = append(out, rarBlock(2, flags, int64(len(p.data)), append(body, p.name...))...)
+		out = append(out, p.data...)
+	}
+	return append(out, rarBlock(5, 0, 0, rarVint(end))...)
+}
+
+// The video starts in the second volume, behind the rest of a subtitle that
+// began in the first. Whole, it plays; with a volume missing from the NZB it is
+// refused for good, not served with a hole or tried again.
+func TestVideoBehindASplitExtraPlaysOnlyWhenComplete(t *testing.T) {
+	video := make([]byte, 4*4096)
+	for i := range video {
+		video[i] = byte(i*7 + i/4096)
+	}
+	subs := bytes.Repeat([]byte{9}, 2000)
+	set := func() []UnpackableFile {
+		files := []UnpackableFile{
+			&memoryUnpackableFile{name: "Movie.part01.rar", data: rar5PartVolume(0, rar5Part{"X/UK.sup", len(subs), subs[:1500], false, true})},
+			&memoryUnpackableFile{name: "Movie.part02.rar", data: rar5PartVolume(1, rar5Part{"X/UK.sup", len(subs), subs[1500:], true, false},
+				rar5Part{"Movie.mkv", len(video), video[:4096], false, true})},
+		}
+		for i := 1; i < 4; i++ {
+			files = append(files, &memoryUnpackableFile{name: fmt.Sprintf("Movie.part%02d.rar", i+2),
+				data: rar5PartVolume(i+1, rar5Part{"Movie.mkv", len(video), video[i*4096 : (i+1)*4096], true, i < 3})})
+		}
+		return files
+	}
+	open := func(files []UnpackableFile) ([]byte, error) {
+		stream, _, _, _, err := GetMediaStreamForEpisode(context.Background(), files, nil, "", EpisodeTarget{})
+		if err != nil {
+			return nil, err
+		}
+		defer stream.Close()
+		return io.ReadAll(stream)
+	}
+
+	if got, err := open(set()); err != nil || !bytes.Equal(got, video) {
+		t.Fatalf("complete set: %d of %d bytes, err %v", len(got), len(video), err)
+	}
+	for missing := 2; missing < 5; missing++ {
+		files := set()
+		files = append(files[:missing:missing], files[missing+1:]...)
+		if got, err := open(files); !errors.Is(err, ErrArchiveVolumesMissing) || errors.Is(err, ErrArchiveFastProbe) {
+			t.Errorf("without volume %d: %d bytes, err %v; want a definitive refusal", missing+1, len(got), err)
+		}
+	}
+	// A volume that is there but cannot be read is no verdict.
+	files := set()
+	broken := files[3].(*memoryUnpackableFile)
+	for i := 8; i < 40; i++ {
+		broken.data[i] ^= 0xff
+	}
+	if got, err := open(files); err == nil || errors.Is(err, ErrArchiveVolumesMissing) || !errors.Is(err, ErrArchiveFastProbe) {
+		t.Errorf("unreadable volume: %d bytes, err %v; want no verdict", len(got), err)
 	}
 }

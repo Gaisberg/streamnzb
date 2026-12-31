@@ -3,12 +3,14 @@ package stremio
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"streamnzb/pkg/core/persistence"
 	"streamnzb/pkg/media/nzb"
+	"streamnzb/pkg/media/unpack"
 	"streamnzb/pkg/search/parser"
 )
 
@@ -220,6 +222,20 @@ func TestLibraryRowIsPinnedByTheReleasesOwnFileName(t *testing.T) {
 	} {
 		if got := libraryItemReportMeta(&persistence.LibraryItem{MediaFileName: real, BlueprintJSON: c.blueprint}).File; got != c.want {
 			t.Errorf("%s: pinned to %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// An archive read in full that holds no video, or not all of it, fails at once,
+// not after retries. Its articles are fine, so AvailNZB is not told otherwise.
+func TestIngestRejectsAnArchiveWithoutTheWholeVideo(t *testing.T) {
+	for _, verdict := range []error{unpack.ErrNoMediaInArchive, unpack.ErrArchiveVolumesMissing} {
+		err := fmt.Errorf("RAR scan failed: %w", verdict)
+		if got := ingestFailure(err); !errors.Is(got, ErrIngestRejected) {
+			t.Errorf("got %v, want a rejection", got)
+		}
+		if availOutcomeForFailure(err).Status != availOutcomeForFailure(unpack.ErrCompressedArchive).Status {
+			t.Errorf("%v would be reported to AvailNZB", verdict)
 		}
 	}
 }

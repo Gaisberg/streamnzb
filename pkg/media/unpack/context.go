@@ -91,7 +91,7 @@ func markArchiveFastProbe(err error) error {
 // reproducible from the same bytes on every provider, every retry, forever.
 // The fast-probe caveat exists for scans that may simply not have looked hard
 // enough, which is not what these say.
-var definitiveArchiveErrs = []error{ErrCompressedArchive}
+var definitiveArchiveErrs = []error{ErrCompressedArchive, ErrNoMediaInArchive, ErrArchiveVolumesMissing}
 
 func isDefinitiveArchiveErr(err error) bool {
 	for _, sentinel := range definitiveArchiveErrs {
