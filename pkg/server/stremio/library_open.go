@@ -15,6 +15,7 @@ import (
 	"streamnzb/pkg/core/logger"
 	"streamnzb/pkg/core/persistence"
 	"streamnzb/pkg/indexer"
+	"streamnzb/pkg/media/unpack"
 	"streamnzb/pkg/services/metadata/kitsu"
 	"streamnzb/pkg/services/metadata/tvdb"
 	"streamnzb/pkg/session"
@@ -78,7 +79,9 @@ var ErrLibraryItemUnplayable = errors.New("library item is not playable")
 // has no episode number to select by, and without the pin a replay would
 // open the largest file in the NZB instead. For an archived release the
 // media name is the inner file, which matches no NZB file, and selection
-// falls back to the episode as before.
+// falls back to the episode as before. The row's own name can be one the ingest
+// restored over a hash, which nothing in the release carries, so the name in
+// the stored blueprint goes first.
 func libraryItemReportMeta(item *persistence.LibraryItem) *session.AvailReportMeta {
 	return &session.AvailReportMeta{
 		ImdbID:  item.ImdbID,
@@ -87,7 +90,7 @@ func libraryItemReportMeta(item *persistence.LibraryItem) *session.AvailReportMe
 		KitsuID: item.KitsuID,
 		Season:  item.Season,
 		Episode: item.Episode,
-		File:    strings.TrimSpace(item.MediaFileName),
+		File:    strings.TrimSpace(firstNonEmptyString(unpack.StoredMediaName(item.BlueprintJSON), item.MediaFileName)),
 	}
 }
 

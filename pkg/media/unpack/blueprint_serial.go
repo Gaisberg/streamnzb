@@ -60,6 +60,22 @@ func SerializeBlueprint(bp interface{}, files []UnpackableFile) ([]byte, bool) {
 	return serializeDirectBlueprint(bp, files)
 }
 
+// StoredMediaName is the name of the file a stored blueprint opens, as the
+// release itself has it, or "" when the blueprint does not say.
+func StoredMediaName(blueprintJSON string) string {
+	var plan struct {
+		MainFileName string `json:"main_file_name"` // archives
+		FileName     string `json:"file_name"`      // a bare file
+	}
+	if blueprintJSON == "" || json.Unmarshal([]byte(blueprintJSON), &plan) != nil {
+		return ""
+	}
+	if plan.MainFileName != "" {
+		return plan.MainFileName
+	}
+	return plan.FileName
+}
+
 // serializableSevenZipBlueprint is a split 7z plan at rest: the volumes by
 // NZB subject, the selected entry's place in the packed stream, and, for an
 // encrypted set, the AES parameters with the derived key, so a replay opens

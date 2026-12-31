@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"streamnzb/pkg/core/persistence"
 	"streamnzb/pkg/media/nzb"
 	"streamnzb/pkg/search/parser"
 )
@@ -203,6 +204,22 @@ func TestIsDiscEntry(t *testing.T) {
 	for _, n := range no {
 		if isDiscEntry(n) {
 			t.Errorf("%q should not be a disc entry", n)
+		}
+	}
+}
+
+// A file whose hashed name the ingest replaced is still opened by the name the
+// release has for it.
+func TestLibraryRowIsPinnedByTheReleasesOwnFileName(t *testing.T) {
+	const real = "Movie.2017.1080p.BluRay.x264-GRP.mkv"
+	for _, c := range []struct{ name, blueprint, want string }{
+		{"restored name over an archive entry", `{"kind":"rar","main_file_name":"2e732f7b3b944074.mkv"}`, "2e732f7b3b944074.mkv"},
+		{"restored name over a bare file", `{"kind":"direct","file_name":"9a1c44d0e7b2.mkv"}`, "9a1c44d0e7b2.mkv"},
+		{"no stored blueprint", "", real},
+		{"unreadable blueprint", "{", real},
+	} {
+		if got := libraryItemReportMeta(&persistence.LibraryItem{MediaFileName: real, BlueprintJSON: c.blueprint}).File; got != c.want {
+			t.Errorf("%s: pinned to %q, want %q", c.name, got, c.want)
 		}
 	}
 }
