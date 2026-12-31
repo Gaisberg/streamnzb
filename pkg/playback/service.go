@@ -857,7 +857,7 @@ func (p *Service) Preload(ctx context.Context, sess *session.Session) (bool, err
 			}
 		}
 		if err := VerifyAllArticlesWithProgress(ctx, bp, unpackFiles, onProgress); err != nil {
-			logger.Warn("Ingest rejected release via article census", "slot", sess.ID, "file", name, "err", err)
+			logPreloadFailure("Ingest rejected release via article census", sess.ID, name, err)
 			if streamReader != nil {
 				streamReader.Close()
 			}
@@ -868,14 +868,14 @@ func (p *Service) Preload(ctx context.Context, sess *session.Session) (bool, err
 		err := VerifySelectedFileArticles(censusCtx, bp)
 		cancelCensus()
 		if err != nil {
-			logger.Warn("Preloading rejected release via article census", "slot", sess.ID, "file", name, "err", err)
+			logPreloadFailure("Preloading rejected release via article census", sess.ID, name, err)
 			if streamReader != nil {
 				streamReader.Close()
 			}
 			return false, fmt.Errorf("preloading rejected stream: %w", err)
 		}
 	} else if err := VerifySelectedFileArticlesDense(ctx, bp); err != nil {
-		logger.Warn("Preloading rejected release via dense article STAT", "slot", sess.ID, "file", name, "err", err)
+		logPreloadFailure("Preloading rejected release via dense article STAT", sess.ID, name, err)
 		if streamReader != nil {
 			streamReader.Close()
 		}
@@ -889,7 +889,7 @@ func (p *Service) Preload(ctx context.Context, sess *session.Session) (bool, err
 		FailInconclusive: ingestValidation(ctx),
 	})
 	if err != nil {
-		logger.Warn("Preloading rejected audio-only or unplayable stream via FFprobe", "slot", sess.ID, "name", name, "err", err)
+		logPreloadFailure("Preloading rejected audio-only or unplayable stream via FFprobe", sess.ID, name, err)
 		if streamReader != nil {
 			streamReader.Close()
 		}
@@ -913,6 +913,17 @@ func (p *Service) Preload(ctx context.Context, sess *session.Session) (bool, err
 
 	logger.Info("Preloading successfully completed", "slot", sess.ID, "title", releaseTitle, "file", name, "size", size)
 	return true, nil
+}
+
+// logPreloadFailure logs why a validation step failed. One that was cancelled (a
+// play took over, the server is stopping) or ran out of time found nothing wrong
+// with the release, so it is not logged as a rejection.
+func logPreloadFailure(rejection, slot, file string, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		logger.Debug("Preloading was interrupted before the release could be checked", "slot", slot, "file", file, "err", err)
+		return
+	}
+	logger.Warn(rejection, "slot", slot, "file", file, "err", err)
 }
 
 // MediaCapabilitiesFromProbe converts an ffprobe result into the
