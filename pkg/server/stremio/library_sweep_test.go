@@ -2,6 +2,7 @@ package stremio
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -854,10 +855,15 @@ func TestSweepClearsTheMarkWhenArticlesAreBack(t *testing.T) {
 
 func TestSweepRemovesNothingWhenMuchOfTheLibraryIsMissing(t *testing.T) {
 	f := newSweepFixture(t, func([]byte) (bool, error) { return false, nil })
-	ids := []string{f.id}
+	ids, nzb := []string{f.id}, ""
 	for i := range 4 {
 		title := fmt.Sprintf("Other.%d.2020.1080p-GRP", i)
-		id := f.save(t, title, strings.Repeat("x", 100*(i+1)), persistence.LibraryStatusGood)
+		// Releases are told apart by their compressed size, so the content must
+		// not compress away.
+		for j := range 2 {
+			nzb += fmt.Sprintf("%x", sha256.Sum256([]byte{byte(i), byte(j)}))
+		}
+		id := f.save(t, title, nzb, persistence.LibraryStatusGood)
 		f.suspect(t, id)
 		ids = append(ids, id)
 	}
