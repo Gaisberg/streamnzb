@@ -53,7 +53,8 @@ Settings in the *arr that matter:
    to minutes and downloads a few megabytes.
 3. A release that passes appears in `downloads/` and is reported completed. One
    that fails is reported failed with the reason, and the *arr blocklists it
-   and tries the next. A check without a clear answer is retried later.
+   and tries the next. A RAR release whose NZB lacks some of its volumes fails
+   this way too. A check without a clear answer is retried later.
 4. The *arr renames the file into its root folder. From then on the release is
    **exported**: the library's size limits never evict it, and deleting it on
    the Library page asks first.

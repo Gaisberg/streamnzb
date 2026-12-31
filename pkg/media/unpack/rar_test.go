@@ -855,3 +855,70 @@ func TestVideoBehindASplitExtraPlaysOnlyWhenComplete(t *testing.T) {
 		t.Errorf("unreadable volume: %d bytes, err %v; want no verdict", len(got), err)
 	}
 }
+
+// A video that starts in the first volume is laid out from the first two. When
+// that cannot add up, every volume's header decides: a missing volume is refused
+// for good, uneven volumes play. A set that adds up costs no extra reads.
+func TestVolumesThatDoNotAddUpAreReadBeforePlaying(t *testing.T) {
+	video := make([]byte, 8*4096)
+	for i := range video {
+		video[i] = byte(i*7 + i/4096)
+	}
+	// set splits the video at the given sizes, then adds a volume of extras.
+	set := func(extras bool, sizes ...int) (files []UnpackableFile, third *refusingVolume) {
+		off := 0
+		for i, n := range sizes {
+			vol := &memoryUnpackableFile{name: fmt.Sprintf("Movie.part%02d.rar", i+1),
+				data: rar5PartVolume(i, rar5Part{"Movie.mkv", len(video), video[off : off+n], i > 0, i < len(sizes)-1})}
+			off += n
+			if i == 2 {
+				third = &refusingVolume{memoryUnpackableFile: vol}
+				files = append(files, third)
+				continue
+			}
+			files = append(files, vol)
+		}
+		if extras {
+			files = append(files, &memoryUnpackableFile{name: fmt.Sprintf("Movie.part%02d.rar", len(sizes)+1),
+				data: rar5PartVolume(len(sizes), rar5Part{"X/UK.sup", 3000, make([]byte, 3000), false, false})})
+		}
+		return files, third
+	}
+	even := []int{4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096}
+	shortTail := []int{5000, 5000, 5000, 5000, 5000, 5000, 2768}
+	open := func(files []UnpackableFile) ([]byte, error) {
+		stream, _, size, _, err := GetMediaStreamForEpisode(context.Background(), files, nil, "", EpisodeTarget{})
+		if err != nil {
+			return nil, err
+		}
+		defer stream.Close()
+		return io.ReadAll(io.LimitReader(stream, size))
+	}
+
+	for name, sizes := range map[string][]int{"even": even, "short tail": shortTail, "uneven": {4096, 4096, 8000, 8000, 8576}} {
+		for _, extras := range []bool{false, true} {
+			files, _ := set(extras && name != "uneven", sizes...)
+			if got, err := open(files); err != nil || !bytes.Equal(got, video) {
+				t.Errorf("%s, extras %v: %d of %d bytes, err %v; want the video", name, extras, len(got), len(video), err)
+			}
+		}
+	}
+	for name, sizes := range map[string][]int{"even": even, "short tail": shortTail} {
+		for _, extras := range []bool{false, true} {
+			for missing := 1; missing < len(sizes); missing++ {
+				files, _ := set(extras, sizes...)
+				files = append(files[:missing:missing], files[missing+1:]...)
+				if got, err := open(files); !errors.Is(err, ErrArchiveVolumesMissing) || errors.Is(err, ErrArchiveFastProbe) {
+					t.Errorf("%s, extras %v, without volume %d: %d bytes, err %v; want a definitive refusal", name, extras, missing+1, len(got), err)
+				}
+			}
+		}
+	}
+
+	// Planning a set that adds up never touches the third volume.
+	files, third := set(false, even...)
+	third.failures, third.err = 1<<30, errors.New("not to be read")
+	if _, err := ScanArchive(context.Background(), files, "", EpisodeTarget{}); err != nil || third.refused != 0 {
+		t.Errorf("planning a complete set read a later volume %d times, err %v", third.refused, err)
+	}
+}

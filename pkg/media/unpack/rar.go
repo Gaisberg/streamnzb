@@ -412,7 +412,8 @@ func ScanArchive(ctx context.Context, files []UnpackableFile, password string, t
 	}
 	if (errors.Is(err, errNoMediaInScan) || errors.Is(err, errMediaPartsShort)) && len(firstVols) < len(rarFiles) {
 		// The volumes scanned hold only extras (subtitles or tools packed ahead of
-		// the video, which starts in a later volume) or only some of its parts.
+		// the video, which starts in a later volume), or the video does not fit the
+		// volumes there are: one is missing, or they differ in size.
 		return runScan(rarFiles, "full")
 	}
 
@@ -737,10 +738,10 @@ func buildBlueprint(ctx context.Context, parts []filePart, allRarFiles []Unpacka
 		targetSize = roundUpTo16(headerSize)
 	}
 
-	if scannedSize < targetSize && len(allRarFiles) > len(mainParts) {
-		if slices.ContainsFunc(mainParts, func(p filePart) bool { return p.volName != mainParts[0].volName }) {
-			// The later volumes were listed too: laying them out from the first
-			// one would add them a second time.
+	if scannedSize < targetSize {
+		if len(allRarFiles) <= len(mainParts) || slices.ContainsFunc(mainParts, func(p filePart) bool { return p.volName != mainParts[0].volName }) {
+			// There are no more volumes, or they were listed too: laying them out
+			// from the first one would add them a second time.
 			return nil, fmt.Errorf("%w: found %d of %d bytes of %s", errMediaPartsShort, scannedSize, targetSize, bestName)
 		}
 		mainParts, err = aggregateRemainingVolumes(ctx, mainParts, allRarFiles, bestName, targetSize, password)
@@ -1050,7 +1051,32 @@ func aggregateRemainingVolumes(ctx context.Context, mainParts []filePart, allRar
 
 	mainParts = applyContinuationProbeToMainParts(mainParts, probe)
 
-	return aggregateRemainingVolumesFromStart(ctx, mainParts, allRarFiles, startIdx, name, headerSize, probe)
+	laidOut, err := aggregateRemainingVolumesFromStart(ctx, mainParts, allRarFiles, startIdx, name, headerSize, probe)
+	if err != nil {
+		return nil, err
+	}
+	if len(laidOut) > len(mainParts) && !layoutFits(laidOut[len(laidOut)-1].packedSize, probe.packedSize, allRarFiles[startIdx:]) {
+		return nil, fmt.Errorf("%w: %d volume(s) do not account for the %d bytes of %s", errMediaPartsShort, len(allRarFiles)-startIdx, headerSize, name)
+	}
+	return laidOut, nil
+}
+
+// layoutFits reports whether a layout worked out from the first two volumes can
+// be right. It gives the last volume whatever the others leave over, so a set
+// with a volume missing asks it for more than a volume holds. The names catch a
+// gap that volumes of extras after the video would hide. It reads nothing; when
+// it says no, the volumes' own headers decide.
+func layoutFits(lastPacked, volumePacked int64, vols []UnpackableFile) bool {
+	if volumePacked > 0 && lastPacked > volumePacked {
+		return false
+	}
+	for i := 1; i < len(vols); i++ {
+		prev, n := GetRARVolumeNumber(vols[i-1].Name()), GetRARVolumeNumber(vols[i].Name())
+		if prev >= 0 && n > prev+1 {
+			return false
+		}
+	}
+	return true
 }
 
 // applyContinuationProbeToMainParts aligns the first-volume block with metadata from
@@ -1388,7 +1414,7 @@ func probeContinuation(ctx context.Context, allRarFiles []UnpackableFile, startI
 			"second_part_packed", targetParts[1].PackedSize)
 		return probe, nil
 	}
-	return continuationProbe{}, fmt.Errorf("%w: %s", errNoContinuation, secondName)
+	return continuationProbe{}, fmt.Errorf("%w: %w: %s", errMediaPartsShort, errNoContinuation, secondName)
 }
 
 func normalizeContinuationProbe(parts []rar.FilePartInfo) continuationProbe {

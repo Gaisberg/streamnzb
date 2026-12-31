@@ -153,8 +153,8 @@ func TestUnreadableContinuationFailsTheScan(t *testing.T) {
 			second.data[i] ^= 0xff
 		}
 		bp, err := ScanArchive(context.Background(), files, "", EpisodeTarget{})
-		if !errors.Is(err, errNoContinuation) {
-			t.Fatalf("got plan %+v, err %v; want errNoContinuation", bp, err)
+		if !errors.Is(err, ErrArchiveListingIncomplete) || errors.Is(err, ErrArchiveVolumesMissing) {
+			t.Fatalf("got plan %+v, err %v; want a failure without a verdict", bp, err)
 		}
 	})
 }
