@@ -198,6 +198,21 @@ func (s *Server) resolveImage(rq *request, rawID, kind string) string {
 	if err != nil || id.Kind == kindView || id.Kind == kindGenre {
 		return ""
 	}
+	if id.Kind == kindCollection {
+		if rq.stream == nil {
+			return ""
+		}
+		c, _ := s.collectionByID(rq, id)
+		switch kind {
+		case "primary":
+			return c.Poster
+		case "backdrop", "thumb": // as setImages advertises them
+			return c.Background
+		case "logo":
+			return c.Logo
+		}
+		return ""
+	}
 	if id.Kind == kindPerson {
 		if rq.stream == nil || (kind != "primary" && kind != "thumb") {
 			return ""

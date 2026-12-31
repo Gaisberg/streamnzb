@@ -809,6 +809,7 @@ func (s *Server) validateConfigWithPlan(cfg *config.Config, plan configValidatio
 					errors[path+".remote_type"] = "Only movie, series, anime, or tv browse catalogs are supported"
 				}
 			}
+			validateCollections(mp.Collections, fmt.Sprintf("metadata_profiles.%d.collections", i), errors)
 			for j, toggle := range mp.Catalogs {
 				if !knownCatalogIDs[toggle.ID] && !externalIDs[toggle.ID] {
 					errors[fmt.Sprintf("metadata_profiles.%d.catalogs.%d", i, j)] = "Unknown catalog id"
@@ -1075,4 +1076,39 @@ func anyKey(raw map[string]json.RawMessage, keys ...string) bool {
 		}
 	}
 	return false
+}
+
+// validateCollections checks a metadata profile's collections. Catalog ids are
+// not checked: one the profile does not enable is ignored on read, by design
+// (see config.CatalogCollection).
+func validateCollections(collections []config.CatalogCollection, path string, errors map[string]string) {
+	ids := make(map[string]bool, len(collections))
+	for i, c := range collections {
+		field := func(name string) string { return fmt.Sprintf("%s.%d.%s", path, i, name) }
+		id := strings.TrimSpace(c.ID)
+		if id == "" {
+			errors[field("id")] = "ID is required"
+		} else if ids[id] {
+			errors[field("id")] = "ID must be unique"
+		}
+		ids[id] = true
+		name := strings.TrimSpace(c.Name)
+		if name == "" {
+			errors[field("name")] = "Every collection needs a name"
+		}
+		if c.Shape != "" && !slices.Contains(config.CollectionShapes(), c.Shape) {
+			errors[field("shape")] = fmt.Sprintf("Unknown shape %q; choose from %s", c.Shape, strings.Join(config.CollectionShapes(), ", "))
+		}
+		for _, image := range []struct{ field, url string }{
+			{"poster", c.Poster}, {"background", c.Background}, {"logo", c.Logo},
+		} {
+			raw := strings.TrimSpace(image.url)
+			if raw == "" {
+				continue
+			}
+			if u, err := url.Parse(raw); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				errors[field(image.field)] = fmt.Sprintf("The %s image of collection %q is not a valid http(s) URL", image.field, name)
+			}
+		}
+	}
 }

@@ -38,7 +38,7 @@ func genreStubTMDB(t *testing.T) (*tmdb.Client, func() []*url.URL) {
 			u := *r.URL
 			seen = append(seen, &u)
 			mu.Unlock()
-			fmt.Fprint(w, `{"page":1,"total_pages":1,"total_results":1,"results":[{"id":7,"title":"Row"}]}`)
+			fmt.Fprint(w, `{"page":1,"total_pages":1,"total_results":1,"results":[{"id":7,"title":"Row","poster_path":"/row.jpg"}]}`)
 		}
 	}))
 	t.Cleanup(ts.Close)

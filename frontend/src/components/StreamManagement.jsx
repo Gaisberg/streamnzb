@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch"
 import { CONTENT_KINDS } from "@/lib/profiles"
 import { MAX_ADDON_NAME_LENGTH, applyFilterSortingMode, buildIndexerOverrides, buildStreamDraft, streamFieldErrors, buildStreamStateFromDraft, defaultAddonName, filterSortingLabel, generalCompactValues, getInitialStreamDraft, indexerModeLabel, mapStreamsByUsername, metadataSummaryValues, nextStreamName, normalizeStreamDraft, resultsModeLabel, VARIANT_ATTEMPTS_UNLIMITED, variantAttemptsLabel, preloadAttemptsLabel, streamsFromMap, tabHasError } from '@/lib/streams'
 import { uniquePreserveOrder } from "@/lib/lists"
+import { nameKey } from "@/lib/usage"
 import { isAvailNZBEnabled } from "@/lib/availnzb"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
@@ -712,9 +713,10 @@ function StreamEditor({
 // URL its token addresses, and the Jellyfin login the same stream answers to.
 // It sits above the settings because it is what a freshly created stream is
 // for — the thing you copy into a client before configuring anything.
-function StreamEndpoints({
+export function StreamEndpoints({
   stream,
   manifestUrl,
+  nuvioCollectionsUrl,
   jellyfinUrl,
   nfsMountCommand,
   windowsMountCommand,
@@ -730,7 +732,11 @@ function StreamEndpoints({
 }) {
   return (
       <div className="grid gap-3 lg:grid-cols-2">
-        <EndpointPanel title="Stremio" icon={Puzzle}>
+        <EndpointPanel
+          title="Stremio"
+          icon={Puzzle}
+          hint={nuvioCollectionsUrl ? "Nuvio on TV imports its collections from the second URL. The phone app takes the text that URL opens, and replaces the collections it already has. Import again after changing a collection." : undefined}
+        >
           <EndpointRow label="Manifest" value={manifestUrl}>
             <CopyButton
               copied={copiedKey === `manifest-${stream.username}`}
@@ -746,6 +752,15 @@ function StreamEndpoints({
               <TooltipContent>Regenerate token</TooltipContent>
             </Tooltip>
           </EndpointRow>
+          {nuvioCollectionsUrl ? (
+            <EndpointRow label="Collections" value={nuvioCollectionsUrl}>
+              <CopyButton
+                copied={copiedKey === `nuvio-collections-${stream.username}`}
+                onCopy={() => onCopy(`nuvio-collections-${stream.username}`, nuvioCollectionsUrl)}
+                label="Copy Nuvio collections URL"
+              />
+            </EndpointRow>
+          ) : null}
         </EndpointPanel>
 
         <EndpointPanel title="Jellyfin" icon={Tv} hint="Sign in from Swiftfin, Infuse or Findroid with these. The stream token works as the password too.">
@@ -987,6 +1002,12 @@ function StreamManagement({ globalConfig, movieSearchQueries = [], seriesSearchQ
     ? globalConfig.addon_base_url.replace(/\/$/, '')
     : window.location.origin
   const getManifestUrl = (token) => `${endpointBaseUrl}/${token}/manifest.json`
+  // Null while the stream's metadata profile has no collections, when the
+  // endpoint has nothing to serve either.
+  const nuvioCollectionsUrlFor = (stream) => {
+    const profile = (globalConfig?.metadata_profiles || []).find((mp) => nameKey(mp.name) === nameKey(stream.metadata_profile_name))
+    return profile?.collections?.length ? `${endpointBaseUrl}/${stream.token}/nuvio-collections.json` : null
+  }
   // The Jellyfin endpoint is one URL for every stream; what differs per stream
   // is the login, which is the stream name and its password (or token).
   const jellyfinUrl = `${endpointBaseUrl}/jellyfin`
@@ -1416,6 +1437,7 @@ function StreamManagement({ globalConfig, movieSearchQueries = [], seriesSearchQ
                 <StreamEndpoints
                   stream={selectedStream}
                   manifestUrl={getManifestUrl(selectedStream.token)}
+                  nuvioCollectionsUrl={nuvioCollectionsUrlFor(selectedStream)}
                   jellyfinUrl={jellyfinUrl}
                   nfsMountCommand={nfsMountCommandFor(selectedStream.token)}
                   windowsMountCommand={windowsMountCommandFor(selectedStream.token)}

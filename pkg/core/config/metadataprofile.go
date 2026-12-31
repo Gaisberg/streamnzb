@@ -28,6 +28,10 @@ type MetadataProfileConfig struct {
 	// stream, subtitle, or configuration resources.
 	ExternalCatalogs []ExternalCatalogConfig `json:"external_catalogs,omitempty"`
 
+	// Collections group catalogs of this profile under one named tile with its
+	// own artwork. Empty means none, which is what every older config has.
+	Collections []CatalogCollection `json:"collections,omitempty"`
+
 	// Per-media-type meta sources, in priority order: the first one that can
 	// serve a title is used, and the rest are fallbacks tried in order. Movies,
 	// series and anime are fully independent — choosing sources for one never
@@ -132,6 +136,41 @@ type ExternalCatalogConfig struct {
 	// Nil is a legacy row saved before this field existed and retains the old
 	// behavior until it is re-added through the inspected-source flow.
 	SupportsSkip *bool `json:"supports_skip,omitempty"`
+}
+
+// CatalogCollection is a named group of a profile's catalogs. Jellyfin clients
+// see it as a box set and Nuvio imports it as a folder; Stremio has no such
+// thing and only loses the grouped rows from its home screen.
+type CatalogCollection struct {
+	// ID is a locally generated stable key. Jellyfin item ids and Nuvio folder
+	// ids derive from it, so a rename keeps both.
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Catalogs are catalog ids in display order. An id the profile does not
+	// currently enable is ignored rather than refused, so a catalog that is
+	// removed and added again returns to its collection.
+	Catalogs []string `json:"catalogs"`
+	// Poster is the tile, drawn in Shape; Background and Logo dress the
+	// collection's own page. All are http(s) image URLs, all optional.
+	Poster     string `json:"poster,omitempty"`
+	Background string `json:"background,omitempty"`
+	Logo       string `json:"logo,omitempty"`
+	// Shape is one of CollectionShapes; empty means poster.
+	Shape string `json:"shape,omitempty"`
+	// KeepRows leaves the catalogs on the home screen as well.
+	KeepRows bool `json:"keep_rows,omitempty"`
+}
+
+// The tile shapes a collection may have.
+const (
+	CollectionShapePoster    = "poster"
+	CollectionShapeLandscape = "landscape"
+	CollectionShapeSquare    = "square"
+)
+
+// CollectionShapes lists the shapes for validation.
+func CollectionShapes() []string {
+	return []string{CollectionShapePoster, CollectionShapeLandscape, CollectionShapeSquare}
 }
 
 // Metadata source orders. Each list is the media type's sources in priority

@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label"
 import { PasswordInput } from "@/components/ui/password-input"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Slider } from "@/components/ui/slider"
+import { CatalogCollections } from "@/components/CatalogCollections"
 import { EnvOverrideIndicator } from "@/components/EnvOverrideIndicator"
 import { ProfileManager } from "@/components/ProfileManager"
 import { SortableList, SortableRow } from "@/components/SortableList"
@@ -17,6 +18,7 @@ import { SelectionSection } from "@/components/ui/selection-section"
 import { moveItem, uniquePreserveOrder } from "@/lib/lists"
 import { Check, ChevronRight, Info, KeyRound, Link2, Loader2, Pencil, Plus, RotateCcw, Search, ShieldCheck, TriangleAlert, X } from "lucide-react"
 import { apiFetch } from "@/api"
+import { forkCollections } from "@/lib/collections"
 import { nameKey, usageByName } from "@/lib/usage"
 import { cn } from "@/lib/utils"
 
@@ -505,6 +507,12 @@ function MetadataProfileEditor({ draft, revision, onChange, registry, registryEr
         </CardContent>
       </Card>
 
+      <CatalogCollections
+        collections={draft.collections}
+        catalogs={rows.map((id) => defsByID.get(id)).filter(Boolean)}
+        onChange={(next) => onChange({ ...draft, collections: next.length ? next : undefined })}
+      />
+
       <Card className="border border-border bg-card">
         <CardHeader className="pb-3">
           <CardTitle className="flex items-center gap-2 text-base font-semibold">
@@ -872,6 +880,7 @@ export function MetadataPage({ config, onPersist, isSaving, saveStatus }) {
         usage={usage}
         summarize={(profile) => summarize(profile, registry, certOptions)}
         newProfile={defaultMetadataProfile}
+        normalizeOnDuplicate={forkCollections}
         describeDelete={describeDelete}
         entityLabel="metadata profile"
         emptyText="No metadata profiles yet. Without one, every stream serves streams only."
